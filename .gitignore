@@ -1,0 +1,22 @@
+node_modules
+.DS_Store
+*.local
+.env
+.output
+__pycache__/
+*.pyc
+
+.cad/
+
+# What this machine makes for itself and keeps: OrcaSlicer and Python build123d
+# (pnpm setup:orca, pnpm setup:build123d), Playwright's output, and what builds
+# and packs leave.
+.cache/
+
+# Editor and assistant state
+.claude/*
+
+# The desktop app built (packages/desktop/build.ts).
+packages/desktop/out/
+
+/private/

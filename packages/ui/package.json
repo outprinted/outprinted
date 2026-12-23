@@ -1,0 +1,20 @@
+{
+  "name": "@platform/ui",
+  "description": "Generic browser UI primitives and page helpers: buttons, inputs, switches, dialogs, menus, popovers, tabs, toasts, undo, alerts, Markdown with highlighted code, brand marks, fetch and storage helpers, long-job chimes, and file attachments",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.tsx": "./*.tsx",
+    "./*.test.ts": null
+  },
+  "dependencies": {
+    "@platform/shared": "workspace:*",
+    "lucide-react": "catalog:",
+    "radix-ui": "^1.7.0",
+    "react": "catalog:",
+    "streamdown": "^2.8.3",
+    "tailwind-merge": "^3.7.0"
+  }
+}

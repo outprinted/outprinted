@@ -1,0 +1,543 @@
+{"version":"2.4.2","printer":{"printer_model":"","nozzle_diameter":"0.4","gcode_flavor":"marlin","machine_max_junction_deviation":"0.01","single_extruder_multi_material":"1","purge_in_prime_tower":"1","auxiliary_fan":"0","support_air_filtration":"1","support_chamber_temp_control":"1","enable_long_retraction_when_cut":"0","retraction_length":"0.8","z_hop":"0.4","z_hop_types":"Slope Lift","retract_lift_above":"0","retract_lift_below":"0","retract_lift_enforce":"All Surfaces","retraction_speed":"30","deretraction_speed":"0","retract_restart_extra":"0","retraction_minimum_travel":"2","wipe_distance":"1","retract_when_changing_layer":"0","wipe":"0","retract_before_wipe":"100%","long_retractions_when_cut":"0","retraction_distances_when_cut":"18"},"process":[
+{"name":"Quality","groups":[
+{"name":"Layer heights","options":[
+{"key":"layer_height","label":"Layer height","otherwise":"0.2","kind":"number","unit":"mm","min":0},
+{"key":"initial_layer_print_height","label":"Initial layer print height","otherwise":"0.2","print":true,"kind":"number","unit":"mm","min":0}
+]},
+{"name":"Line widths","options":[
+{"key":"line_width","label":"Line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"initial_layer_line_width","label":"Initial layer line width","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"outer_wall_line_width","label":"Outer wall line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"inner_wall_line_width","label":"Inner wall line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"top_surface_line_width","label":"Top surface line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"sparse_infill_line_width","label":"Sparse infill line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"internal_solid_infill_line_width","label":"Internal solid infill line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"support_line_width","label":"Support line width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"bridge_line_width","label":"Bridge line width","advanced":true,"otherwise":"100%","kind":"number","unit":"mm","min":0,"max":10,"percent":"or"}
+]},
+{"name":"Seams","options":[
+{"key":"seam_position","label":"Seam position","otherwise":"aligned","kind":"choice","choices":[["nearest","Nearest"],["aligned","Aligned"],["aligned_back","Aligned back"],["back","Back"],["random","Random"]]},
+{"key":"staggered_inner_seams","label":"Staggered inner seams","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"seam_gap","label":"Seam gap","advanced":true,"otherwise":"10%","kind":"number","unit":"mm","min":0,"percent":"or"},
+{"key":"seam_slope_type","label":"Seam slope type","advanced":true,"otherwise":"none","kind":"choice","choices":[["none","None"],["external","External"],["all","All"]]},
+{"key":"seam_slope_conditional","label":"Seam slope conditional","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"scarf_angle_threshold","label":"Scarf angle threshold","advanced":true,"otherwise":"155","kind":"number","unit":"°","min":0,"max":180,"whole":true},
+{"key":"scarf_overhang_threshold","label":"Scarf overhang threshold","advanced":true,"otherwise":"40%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"scarf_joint_speed","label":"Scarf joint speed","advanced":true,"otherwise":"100%","kind":"number","unit":"mm/s","min":1,"percent":"or"},
+{"key":"seam_slope_start_height","label":"Seam slope start height","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"percent":"or"},
+{"key":"seam_slope_entire_loop","label":"Seam slope entire loop","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"seam_slope_min_length","label":"Seam slope min length","advanced":true,"otherwise":"20","kind":"number","unit":"mm","min":0},
+{"key":"seam_slope_steps","label":"Seam slope steps","advanced":true,"otherwise":"10","kind":"number","unit":"","min":1,"whole":true},
+{"key":"scarf_joint_flow_ratio","label":"Scarf joint flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"seam_slope_inner_walls","label":"Seam slope inner walls","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"role_based_wipe_speed","label":"Role based wipe speed","advanced":true,"otherwise":"1","kind":"switch"},
+{"key":"wipe_speed","label":"Wipe speed","advanced":true,"otherwise":"80%","kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"wipe_on_loops","label":"Wipe on loops","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"wipe_before_external_loop","label":"Wipe before external loop","advanced":true,"otherwise":"0","kind":"switch"}
+]},
+{"name":"Accuracy","options":[
+{"key":"slice_closing_radius","label":"Slice closing radius","advanced":true,"otherwise":"0.049","kind":"number","unit":"mm","min":0},
+{"key":"resolution","label":"Resolution","advanced":true,"otherwise":"0.01","print":true,"kind":"number","unit":"mm","min":0},
+{"key":"enable_arc_fitting","label":"Enable arc fitting","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"xy_hole_compensation","label":"XY hole compensation","advanced":true,"otherwise":"0","kind":"number","unit":"mm"},
+{"key":"xy_contour_compensation","label":"XY contour compensation","advanced":true,"otherwise":"0","kind":"number","unit":"mm"},
+{"key":"elefant_foot_compensation","label":"Elephant foot compensation","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"elefant_foot_layers_density","label":"Elephant foot layers density","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":50,"max":100,"percent":"only"},
+{"key":"elefant_foot_compensation_layers","label":"Elephant foot compensation layers","advanced":true,"otherwise":"1","kind":"number","unit":"layers","min":1,"whole":true},
+{"key":"precise_outer_wall","label":"Precise outer wall","otherwise":"1","kind":"switch"},
+{"key":"precise_z_height","label":"Precise Z height","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"hole_to_polyhole","label":"Hole to polyhole","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"hole_to_polyhole_threshold","label":"Hole to polyhole threshold","advanced":true,"otherwise":"0.01","kind":"number","unit":"mm","max":10,"percent":"or"},
+{"key":"hole_to_polyhole_twisted","label":"Hole to polyhole twisted","advanced":true,"otherwise":"1","kind":"switch"}
+]},
+{"name":"Top ironing","options":[
+{"key":"ironing_type","label":"Ironing type","advanced":true,"otherwise":"no ironing","kind":"choice","choices":[["no ironing","No ironing"],["top","Top"],["topmost","Topmost"],["solid","Solid"]]},
+{"key":"ironing_pattern","label":"Ironing pattern","advanced":true,"otherwise":"rectilinear","kind":"choice","choices":[["rectilinear","Rectilinear"],["concentric","Concentric"]]},
+{"key":"ironing_flow","label":"Ironing flow","advanced":true,"otherwise":"10%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"ironing_spacing","label":"Ironing spacing","advanced":true,"otherwise":"0.1","kind":"number","unit":"mm","min":0,"max":1},
+{"key":"ironing_inset","label":"Ironing inset","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"ironing_angle","label":"Ironing angle","advanced":true,"otherwise":"0","kind":"number","unit":"°","min":0,"max":359},
+{"key":"ironing_angle_fixed","label":"Ironing angle fixed","advanced":true,"otherwise":"0","kind":"switch"}
+]},
+{"name":"Z contouring","options":[
+{"key":"zaa_enabled","label":"Z contouring enabled","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"zaa_minimize_perimeter_height","label":"Z contouring minimize perimeter height","advanced":true,"otherwise":"35","kind":"number","unit":"°","min":0,"max":90},
+{"key":"zaa_min_z","label":"Z contouring min Z","advanced":true,"otherwise":"0.05","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"zaa_dont_alternate_fill_direction","label":"Z contouring dont alternate fill direction","advanced":true,"otherwise":"0","kind":"switch"}
+]},
+{"name":"Wall generator","options":[
+{"key":"wall_generator","label":"Wall generator","advanced":true,"otherwise":"arachne","kind":"choice","choices":[["classic","Classic"],["arachne","Arachne"]]},
+{"key":"wall_transition_angle","label":"Wall transition angle","advanced":true,"otherwise":"10","kind":"number","unit":"°","min":1,"max":59},
+{"key":"wall_transition_filter_deviation","label":"Wall transition filter deviation","advanced":true,"otherwise":"25%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"wall_transition_length","label":"Wall transition length","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"wall_distribution_count","label":"Wall distribution count","advanced":true,"otherwise":"1","kind":"number","unit":"","min":1,"whole":true},
+{"key":"initial_layer_min_bead_width","label":"Initial layer min bead width","advanced":true,"otherwise":"85%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"min_bead_width","label":"Min bead width","advanced":true,"otherwise":"85%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"min_feature_size","label":"Min feature size","advanced":true,"otherwise":"25%","kind":"number","unit":"%","min":0,"percent":"only"},
+{"key":"min_length_factor","label":"Min length factor","advanced":true,"otherwise":"0.5","kind":"number","unit":"mm","min":0,"max":25},
+{"key":"wall_maximum_resolution","label":"Wall maximum resolution","advanced":true,"otherwise":"0.5","kind":"number","unit":"mm","min":0.005,"max":0.5},
+{"key":"wall_maximum_deviation","label":"Wall maximum deviation","advanced":true,"otherwise":"0.025","kind":"number","unit":"mm","min":0.005,"max":0.05}
+]},
+{"name":"Walls and flow","options":[
+{"key":"wall_sequence","label":"Wall sequence","advanced":true,"otherwise":"inner wall/outer wall","kind":"choice","choices":[["inner wall/outer wall","Inner wall outer wall"],["outer wall/inner wall","Outer wall inner wall"],["inner-outer-inner wall","Inner outer inner wall"]]},
+{"key":"is_infill_first","label":"Is infill first","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"wall_direction","label":"Wall direction","advanced":true,"otherwise":"ccw","kind":"choice","choices":[["ccw","Counterclockwise"],["cw","Clockwise"]]},
+{"key":"print_flow_ratio","label":"Print flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0.01,"max":2},
+{"key":"top_solid_infill_flow_ratio","label":"Top solid infill flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"bottom_solid_infill_flow_ratio","label":"Bottom solid infill flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"set_other_flow_ratios","label":"Set other flow ratios","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"first_layer_flow_ratio","label":"First layer flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"outer_wall_flow_ratio","label":"Outer wall flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"inner_wall_flow_ratio","label":"Inner wall flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"overhang_flow_ratio","label":"Overhang flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"sparse_infill_flow_ratio","label":"Sparse infill flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"internal_solid_infill_flow_ratio","label":"Internal solid infill flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"gap_fill_flow_ratio","label":"Gap fill flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"support_flow_ratio","label":"Support flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"support_interface_flow_ratio","label":"Support interface flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"only_one_wall_first_layer","label":"Only one wall first layer","otherwise":"0","kind":"switch"},
+{"key":"only_one_wall_top","label":"Only one wall top","otherwise":"0","kind":"switch"},
+{"key":"min_width_top_surface","label":"Min width top surface","advanced":true,"otherwise":"300%","kind":"number","unit":"mm","min":0,"max":15,"percent":"or"},
+{"key":"reduce_crossing_wall","label":"Reduce crossing wall","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"max_travel_detour_distance","label":"Max travel detour distance","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"mm","min":0,"max":1000,"percent":"or"},
+{"key":"small_area_infill_flow_compensation","label":"Small area infill flow compensation","advanced":true,"otherwise":"0","kind":"switch"}
+]},
+{"name":"Bridging","options":[
+{"key":"bridge_flow","label":"Bridge flow","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"internal_bridge_flow","label":"Internal bridge flow","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"bridge_density","label":"Bridge density","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":10,"max":125,"percent":"only"},
+{"key":"internal_bridge_density","label":"Internal bridge density","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":10,"max":125,"percent":"only"},
+{"key":"thick_bridges","label":"Thick bridges","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"thick_internal_bridges","label":"Thick internal bridges","advanced":true,"otherwise":"1","kind":"switch"},
+{"key":"enable_extra_bridge_layer","label":"Enable extra bridge layer","advanced":true,"otherwise":"disabled","kind":"choice","choices":[["disabled","Disabled"],["external_bridge_only","External bridge only"],["internal_bridge_only","Internal bridge only"],["apply_to_all","Apply to all"]]},
+{"key":"dont_filter_internal_bridges","label":"Dont filter internal bridges","advanced":true,"otherwise":"disabled","kind":"choice","choices":[["disabled","Disabled"],["limited","Limited"],["nofilter","Nofilter"]]},
+{"key":"counterbore_hole_bridging","label":"Counterbore hole bridging","advanced":true,"otherwise":"none","kind":"choice","choices":[["none","None"],["partiallybridge","Partiallybridge"],["sacrificiallayer","Sacrificiallayer"]]}
+]},
+{"name":"Overhangs","options":[
+{"key":"detect_overhang_wall","label":"Detect overhang wall","advanced":true,"otherwise":"1","kind":"switch"},
+{"key":"make_overhang_printable","label":"Make overhang printable","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"make_overhang_printable_angle","label":"Make overhang printable angle","advanced":true,"otherwise":"55","kind":"number","unit":"°","min":0,"max":90},
+{"key":"make_overhang_printable_hole_size","label":"Make overhang printable hole size","advanced":true,"otherwise":"0","kind":"number","unit":"mm²","min":0},
+{"key":"extra_perimeters_on_overhangs","label":"Extra perimeters on overhangs","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"overhang_reverse","label":"Overhang reverse","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"overhang_reverse_internal_only","label":"Overhang reverse internal only","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"overhang_reverse_threshold","label":"Overhang reverse threshold","advanced":true,"otherwise":"50%","kind":"number","unit":"mm","min":0,"max":20,"percent":"or"}
+]}
+]},
+{"name":"Strength","groups":[
+{"name":"Walls","options":[
+{"key":"wall_loops","label":"Wall loops","otherwise":"2","kind":"number","unit":"","min":0,"max":1000,"whole":true},
+{"key":"alternate_extra_wall","label":"Alternate extra wall","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"detect_thin_wall","label":"Detect thin wall","advanced":true,"otherwise":"0","kind":"switch"}
+]},
+{"name":"Shells","options":[
+{"key":"top_shell_layers","label":"Top shell layers","otherwise":"4","kind":"number","unit":"layers","min":0,"whole":true},
+{"key":"top_shell_thickness","label":"Top shell thickness","otherwise":"0.6","kind":"number","unit":"mm","min":0},
+{"key":"top_surface_density","label":"Top surface density","otherwise":"100%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"top_surface_pattern","label":"Top surface pattern","otherwise":"monotonicline","kind":"choice","choices":[["monotonic","Monotonic"],["monotonicline","Monotonicline"],["rectilinear","Rectilinear"],["alignedrectilinear","Alignedrectilinear"],["concentric","Concentric"],["hilbertcurve","Hilbertcurve"],["archimedeanchords","Archimedeanchords"],["octagramspiral","Octagramspiral"]]},
+{"key":"bottom_shell_layers","label":"Bottom shell layers","otherwise":"3","kind":"number","unit":"layers","min":0,"whole":true},
+{"key":"bottom_shell_thickness","label":"Bottom shell thickness","otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"bottom_surface_density","label":"Bottom surface density","otherwise":"100%","kind":"number","unit":"%","min":10,"max":100,"percent":"only"},
+{"key":"bottom_surface_pattern","label":"Bottom surface pattern","otherwise":"monotonic","kind":"choice","choices":[["monotonic","Monotonic"],["monotonicline","Monotonicline"],["rectilinear","Rectilinear"],["alignedrectilinear","Alignedrectilinear"],["concentric","Concentric"],["hilbertcurve","Hilbertcurve"],["archimedeanchords","Archimedeanchords"],["octagramspiral","Octagramspiral"]]},
+{"key":"top_bottom_infill_wall_overlap","label":"Top bottom infill wall overlap","advanced":true,"otherwise":"25%","kind":"number","unit":"%","percent":"only"}
+]},
+{"name":"Infill","options":[
+{"key":"sparse_infill_density","label":"Sparse infill density","otherwise":"20%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"fill_multiline","label":"Fill multiline","otherwise":"1","kind":"number","unit":"","min":1,"max":10,"whole":true},
+{"key":"sparse_infill_pattern","label":"Sparse infill pattern","otherwise":"crosshatch","kind":"choice","choices":[["rectilinear","Rectilinear"],["alignedrectilinear","Alignedrectilinear"],["zigzag","Zigzag"],["crosszag","Crosszag"],["lockedzag","Lockedzag"],["line","Line"],["grid","Grid"],["triangles","Triangles"],["tri-hexagon","Tri hexagon"],["cubic","Cubic"],["adaptivecubic","Adaptivecubic"],["quartercubic","Quartercubic"],["supportcubic","Supportcubic"],["lightning","Lightning"],["honeycomb","Honeycomb"],["3dhoneycomb","3dhoneycomb"],["lateral-honeycomb","Lateral honeycomb"],["lateral-lattice","Lateral lattice"],["crosshatch","Crosshatch"],["tpmsd","Tpmsd"],["tpmsfk","Tpmsfk"],["gyroid","Gyroid"],["concentric","Concentric"],["hilbertcurve","Hilbertcurve"],["archimedeanchords","Archimedeanchords"],["octagramspiral","Octagramspiral"]]},
+{"key":"gyroid_optimized","label":"Gyroid optimized","otherwise":"0","kind":"switch"},
+{"key":"infill_direction","label":"Infill direction","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":0,"max":360},
+{"key":"sparse_infill_rotate_template","label":"Sparse infill rotate template","advanced":true,"otherwise":"","kind":"text"},
+{"key":"skin_infill_density","label":"Skin infill density","advanced":true,"otherwise":"25%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"skeleton_infill_density","label":"Skeleton infill density","advanced":true,"otherwise":"25%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"infill_lock_depth","label":"Infill lock depth","advanced":true,"otherwise":"1","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"skin_infill_depth","label":"Skin infill depth","advanced":true,"otherwise":"2","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"skin_infill_line_width","label":"Skin infill line width","advanced":true,"otherwise":"100%","kind":"number","unit":"mm","min":0,"percent":"or"},
+{"key":"skeleton_infill_line_width","label":"Skeleton infill line width","advanced":true,"otherwise":"100%","kind":"number","unit":"mm","min":0,"percent":"or"},
+{"key":"symmetric_infill_y_axis","label":"Symmetric infill y axis","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"infill_shift_step","label":"Infill shift step","advanced":true,"otherwise":"0.4","kind":"number","unit":"mm","min":0,"max":10},
+{"key":"lateral_lattice_angle_1","label":"Lateral lattice angle 1","advanced":true,"otherwise":"-45","kind":"number","unit":"°","min":-75,"max":75},
+{"key":"lateral_lattice_angle_2","label":"Lateral lattice angle 2","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":-75,"max":75},
+{"key":"infill_overhang_angle","label":"Infill overhang angle","advanced":true,"otherwise":"60","kind":"number","unit":"°","min":15,"max":75},
+{"key":"lightning_overhang_angle","label":"Lightning overhang angle","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":5,"max":85},
+{"key":"lightning_prune_angle","label":"Lightning prune angle","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":5,"max":85},
+{"key":"lightning_straightening_angle","label":"Lightning straightening angle","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":5,"max":85},
+{"key":"infill_anchor_max","label":"Infill anchor max","advanced":true,"otherwise":"20","kind":"number","unit":"mm","max":1000,"percent":"or"},
+{"key":"infill_anchor","label":"Infill anchor","advanced":true,"otherwise":"400%","kind":"number","unit":"mm","max":1000,"percent":"or"},
+{"key":"internal_solid_infill_pattern","label":"Internal solid infill pattern","otherwise":"monotonic","kind":"choice","choices":[["monotonic","Monotonic"],["monotonicline","Monotonicline"],["rectilinear","Rectilinear"],["alignedrectilinear","Alignedrectilinear"],["concentric","Concentric"],["hilbertcurve","Hilbertcurve"],["archimedeanchords","Archimedeanchords"],["octagramspiral","Octagramspiral"]]},
+{"key":"solid_infill_direction","label":"Solid infill direction","advanced":true,"otherwise":"45","kind":"number","unit":"°","min":0,"max":360},
+{"key":"solid_infill_rotate_template","label":"Solid infill rotate template","advanced":true,"otherwise":"","kind":"text"},
+{"key":"gap_fill_target","label":"Gap fill target","advanced":true,"otherwise":"nowhere","kind":"choice","choices":[["everywhere","Everywhere"],["topbottom","Topbottom"],["nowhere","Nowhere"]]},
+{"key":"filter_out_gap_fill","label":"Filter out gap fill","advanced":true,"otherwise":"0","kind":"number","unit":"mm"},
+{"key":"infill_wall_overlap","label":"Infill wall overlap","advanced":true,"otherwise":"15%","kind":"number","unit":"%","percent":"only"}
+]},
+{"name":"More","options":[
+{"key":"align_infill_direction_to_model","label":"Align infill direction to model","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"extra_solid_infills","label":"Extra solid infills","advanced":true,"otherwise":"","kind":"text"},
+{"key":"bridge_angle","label":"Bridge angle","advanced":true,"otherwise":"0","kind":"number","unit":"°","min":0,"max":180},
+{"key":"internal_bridge_angle","label":"Internal bridge angle","advanced":true,"otherwise":"0","kind":"number","unit":"°","min":0,"max":180},
+{"key":"relative_bridge_angle","label":"Relative bridge angle","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"minimum_sparse_infill_area","label":"Minimum sparse infill area","advanced":true,"otherwise":"15","kind":"number","unit":"mm²","min":0},
+{"key":"infill_combination","label":"Infill combination","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"infill_combination_max_layer_height","label":"Infill combination max layer height","advanced":true,"otherwise":"100%","kind":"number","unit":"mm","min":0,"percent":"or"},
+{"key":"detect_narrow_internal_solid_infill","label":"Detect narrow internal solid infill","advanced":true,"otherwise":"1","kind":"switch"},
+{"key":"ensure_vertical_shell_thickness","label":"Ensure vertical shell thickness","advanced":true,"otherwise":"ensure_all","kind":"choice","choices":[["none","None"],["ensure_critical_only","Ensure critical only"],["ensure_moderate","Ensure moderate"],["ensure_all","Ensure all"]]}
+]}
+]},
+{"name":"Speed","groups":[
+{"name":"First layer","options":[
+{"key":"initial_layer_speed","label":"Initial layer speed","advanced":true,"otherwise":"30","print":true,"kind":"number","unit":"mm/s","min":1},
+{"key":"initial_layer_infill_speed","label":"Initial layer infill speed","advanced":true,"otherwise":"60","print":true,"kind":"number","unit":"mm/s","min":1},
+{"key":"initial_layer_travel_speed","label":"Initial layer travel speed","advanced":true,"otherwise":"100%","print":true,"kind":"number","unit":"mm/s","min":1,"percent":"or"},
+{"key":"slow_down_layers","label":"Slow down layers","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"layers","min":0,"whole":true}
+]},
+{"name":"Print speeds","options":[
+{"key":"outer_wall_speed","label":"Outer wall speed","advanced":true,"otherwise":"60","kind":"number","unit":"mm/s","min":1},
+{"key":"inner_wall_speed","label":"Inner wall speed","advanced":true,"otherwise":"60","kind":"number","unit":"mm/s","min":1},
+{"key":"small_perimeter_speed","label":"Small perimeter speed","advanced":true,"otherwise":"50%","kind":"number","unit":"mm/s","min":1,"percent":"or"},
+{"key":"small_perimeter_threshold","label":"Small perimeter threshold","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"sparse_infill_speed","label":"Sparse infill speed","advanced":true,"otherwise":"100","kind":"number","unit":"mm/s","min":1},
+{"key":"internal_solid_infill_speed","label":"Internal solid infill speed","advanced":true,"otherwise":"100","kind":"number","unit":"mm/s","min":1},
+{"key":"top_surface_speed","label":"Top surface speed","advanced":true,"otherwise":"100","kind":"number","unit":"mm/s","min":1},
+{"key":"gap_infill_speed","label":"Gap infill speed","advanced":true,"otherwise":"30","kind":"number","unit":"mm/s","min":1},
+{"key":"ironing_speed","label":"Ironing speed","advanced":true,"otherwise":"20","kind":"number","unit":"mm/s","min":1},
+{"key":"support_speed","label":"Support speed","advanced":true,"otherwise":"80","kind":"number","unit":"mm/s","min":1},
+{"key":"support_interface_speed","label":"Support interface speed","advanced":true,"otherwise":"80","kind":"number","unit":"mm/s","min":1}
+]},
+{"name":"Overhang speeds","options":[
+{"key":"enable_overhang_speed","label":"Enable overhang speed","advanced":true,"otherwise":"1","kind":"switch"},
+{"key":"slowdown_for_curled_perimeters","label":"Slowdown for curled perimeters","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"overhang_1_4_speed","label":"Overhang 1 4 speed","advanced":true,"otherwise":"0","kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"overhang_2_4_speed","label":"Overhang 2 4 speed","advanced":true,"otherwise":"0","kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"overhang_3_4_speed","label":"Overhang 3 4 speed","advanced":true,"otherwise":"0","kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"overhang_4_4_speed","label":"Overhang 4 4 speed","advanced":true,"otherwise":"0","kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"bridge_speed","label":"Bridge speed","advanced":true,"otherwise":"25","kind":"number","unit":"mm/s","min":1},
+{"key":"internal_bridge_speed","label":"Internal bridge speed","advanced":true,"otherwise":"150%","kind":"number","unit":"mm/s","min":1,"percent":"or"}
+]},
+{"name":"Travel","options":[
+{"key":"travel_speed","label":"Travel speed","advanced":true,"otherwise":"120","print":true,"kind":"number","unit":"mm/s","min":1}
+]},
+{"name":"Acceleration","options":[
+{"key":"default_acceleration","label":"Default acceleration","advanced":true,"otherwise":"500","kind":"number","unit":"mm/s²","min":0},
+{"key":"outer_wall_acceleration","label":"Outer wall acceleration","advanced":true,"otherwise":"500","kind":"number","unit":"mm/s²","min":0},
+{"key":"inner_wall_acceleration","label":"Inner wall acceleration","advanced":true,"otherwise":"10000","kind":"number","unit":"mm/s²","min":0},
+{"key":"bridge_acceleration","label":"Bridge acceleration","advanced":true,"otherwise":"50%","kind":"number","unit":"mm/s²","min":0,"percent":"or"},
+{"key":"sparse_infill_acceleration","label":"Sparse infill acceleration","advanced":true,"otherwise":"100%","kind":"number","unit":"mm/s²","min":0,"percent":"or"},
+{"key":"internal_solid_infill_acceleration","label":"Internal solid infill acceleration","advanced":true,"otherwise":"100%","kind":"number","unit":"mm/s²","min":0,"percent":"or"},
+{"key":"initial_layer_acceleration","label":"Initial layer acceleration","advanced":true,"otherwise":"300","kind":"number","unit":"mm/s²","min":0},
+{"key":"initial_layer_travel_acceleration","label":"Initial layer travel acceleration","advanced":true,"otherwise":"100%","print":true,"kind":"number","unit":"mm/s²","min":0,"percent":"or"},
+{"key":"top_surface_acceleration","label":"Top surface acceleration","advanced":true,"otherwise":"500","kind":"number","unit":"mm/s²","min":0},
+{"key":"travel_acceleration","label":"Travel acceleration","advanced":true,"otherwise":"10000","kind":"number","unit":"mm/s²","min":0},
+{"key":"accel_to_decel_enable","label":"Accel to decel enable","advanced":true,"otherwise":"1","print":true,"kind":"switch"},
+{"key":"accel_to_decel_factor","label":"Accel to decel factor","advanced":true,"otherwise":"50%","print":true,"kind":"number","unit":"%","min":1,"max":100,"percent":"only"}
+]},
+{"name":"Junction deviation","options":[
+{"key":"default_junction_deviation","label":"Default junction deviation","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":0.3}
+]},
+{"name":"XY jerk","options":[
+{"key":"default_jerk","label":"Default jerk","advanced":true,"otherwise":"0","kind":"number","unit":"mm/s","min":0},
+{"key":"outer_wall_jerk","label":"Outer wall jerk","advanced":true,"otherwise":"9","kind":"number","unit":"mm/s","min":0},
+{"key":"inner_wall_jerk","label":"Inner wall jerk","advanced":true,"otherwise":"9","kind":"number","unit":"mm/s","min":0},
+{"key":"infill_jerk","label":"Infill jerk","advanced":true,"otherwise":"9","kind":"number","unit":"mm/s","min":0},
+{"key":"top_surface_jerk","label":"Top surface jerk","advanced":true,"otherwise":"9","kind":"number","unit":"mm/s","min":0},
+{"key":"initial_layer_jerk","label":"Initial layer jerk","advanced":true,"otherwise":"9","kind":"number","unit":"mm/s","min":0},
+{"key":"initial_layer_travel_jerk","label":"Initial layer travel jerk","advanced":true,"otherwise":"100%","print":true,"kind":"number","unit":"mm/s","min":0,"percent":"or"},
+{"key":"travel_jerk","label":"Travel jerk","advanced":true,"otherwise":"12","kind":"number","unit":"mm/s","min":0}
+]},
+{"name":"More","options":[
+{"key":"max_volumetric_extrusion_rate_slope","label":"Max volumetric extrusion rate slope","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"mm³/s²","min":0},
+{"key":"max_volumetric_extrusion_rate_slope_segment_length","label":"Max volumetric extrusion rate slope segment length","advanced":true,"otherwise":"3","print":true,"kind":"number","unit":"mm","min":0.5,"max":5},
+{"key":"extrusion_rate_smoothing_external_perimeter_only","label":"Extrusion rate smoothing external perimeter only","advanced":true,"otherwise":"0","print":true,"kind":"switch"}
+]}
+]},
+{"name":"Support","groups":[
+{"name":"Supports","options":[
+{"key":"enable_support","label":"Enable support","otherwise":"0","kind":"switch"},
+{"key":"support_type","label":"Support type","otherwise":"normal(auto)","kind":"choice","choices":[["normal(auto)","Normal auto"],["tree(auto)","Tree auto"]]},
+{"key":"support_style","label":"Support style","advanced":true,"otherwise":"default","kind":"choice","choices":[["default","Default"],["grid","Grid"],["snug","Snug"],["organic","Organic"],["tree_slim","Tree slim"],["tree_strong","Tree strong"],["tree_hybrid","Tree hybrid"]]},
+{"key":"support_threshold_angle","label":"Support threshold angle","otherwise":"30","kind":"number","unit":"°","min":0,"max":90,"whole":true},
+{"key":"support_threshold_overlap","label":"Support threshold overlap","otherwise":"50%","kind":"number","unit":"mm","min":0,"max":0.5,"percent":"or"},
+{"key":"raft_first_layer_density","label":"Raft first layer density","advanced":true,"otherwise":"90%","kind":"number","unit":"%","min":10,"max":100,"percent":"only"},
+{"key":"raft_first_layer_expansion","label":"Raft first layer expansion","advanced":true,"otherwise":"2","kind":"number","unit":"mm","min":0},
+{"key":"support_on_build_plate_only","label":"Support on build plate only","otherwise":"0","kind":"switch"},
+{"key":"support_critical_regions_only","label":"Support critical regions only","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"support_remove_small_overhang","label":"Support remove small overhang","advanced":true,"otherwise":"1","kind":"switch"}
+]},
+{"name":"Raft","options":[
+{"key":"raft_layers","label":"Raft layers","advanced":true,"otherwise":"0","kind":"number","unit":"layers","min":0,"max":100,"whole":true},
+{"key":"raft_contact_distance","label":"Raft contact distance","advanced":true,"otherwise":"0.1","kind":"number","unit":"mm","min":0}
+]},
+{"name":"Support ironing","options":[
+{"key":"support_ironing","label":"Support ironing","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"support_ironing_pattern","label":"Support ironing pattern","advanced":true,"otherwise":"rectilinear","kind":"choice","choices":[["rectilinear","Rectilinear"],["concentric","Concentric"]]},
+{"key":"support_ironing_flow","label":"Support ironing flow","advanced":true,"otherwise":"10%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"support_ironing_spacing","label":"Support ironing spacing","advanced":true,"otherwise":"0.1","kind":"number","unit":"mm","min":0,"max":1}
+]},
+{"name":"More","options":[
+{"key":"support_top_z_distance","label":"Support top Z distance","advanced":true,"otherwise":"0.2","kind":"number","unit":"mm","min":0},
+{"key":"support_bottom_z_distance","label":"Support bottom Z distance","advanced":true,"otherwise":"0.2","kind":"number","unit":"mm","min":0},
+{"key":"tree_support_wall_count","label":"Tree support wall count","advanced":true,"otherwise":"0","kind":"number","unit":"","min":0,"max":2,"whole":true},
+{"key":"support_base_pattern","label":"Support base pattern","advanced":true,"otherwise":"default","kind":"choice","choices":[["default","Default"],["rectilinear","Rectilinear"],["rectilinear-grid","Rectilinear grid"],["honeycomb","Honeycomb"],["lightning","Lightning"],["hollow","Hollow"]]},
+{"key":"support_base_pattern_spacing","label":"Support base pattern spacing","advanced":true,"otherwise":"2.5","kind":"number","unit":"mm","min":0},
+{"key":"support_angle","label":"Support angle","advanced":true,"otherwise":"0","kind":"number","unit":"°","min":0,"max":359},
+{"key":"support_interface_top_layers","label":"Support interface top layers","advanced":true,"otherwise":"3","kind":"number","unit":"layers","min":0,"whole":true},
+{"key":"support_interface_bottom_layers","label":"Support interface bottom layers","advanced":true,"otherwise":"0","kind":"number","unit":"layers","min":-1,"whole":true,"named":[["-1","Auto"]]},
+{"key":"support_interface_pattern","label":"Support interface pattern","advanced":true,"otherwise":"auto","kind":"choice","choices":[["auto","Auto"],["rectilinear","Rectilinear"],["concentric","Concentric"],["rectilinear_interlaced","Rectilinear interlaced"],["grid","Grid"]]},
+{"key":"support_interface_spacing","label":"Support interface spacing","advanced":true,"otherwise":"0.5","kind":"number","unit":"mm","min":0},
+{"key":"support_bottom_interface_spacing","label":"Support bottom interface spacing","advanced":true,"otherwise":"0.5","kind":"number","unit":"mm","min":0},
+{"key":"support_expansion","label":"Support expansion","advanced":true,"otherwise":"0","kind":"number","unit":"mm"},
+{"key":"support_object_xy_distance","label":"Support object XY distance","advanced":true,"otherwise":"0.35","kind":"number","unit":"mm","min":0,"max":10},
+{"key":"support_object_first_layer_gap","label":"Support object first layer gap","advanced":true,"otherwise":"0.2","kind":"number","unit":"mm","min":0,"max":10},
+{"key":"bridge_no_support","label":"Bridge no support","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"max_bridge_length","label":"Max bridge length","advanced":true,"otherwise":"10","kind":"number","unit":"mm","min":0},
+{"key":"independent_support_layer_height","label":"Independent support layer height","advanced":true,"otherwise":"1","print":true,"kind":"switch"}
+]},
+{"name":"Tree supports","options":[
+{"key":"tree_support_tip_diameter","label":"Tree support tip diameter","advanced":true,"otherwise":"0.8","kind":"number","unit":"mm","min":0.1,"max":100},
+{"key":"tree_support_branch_distance","label":"Tree support branch distance","advanced":true,"otherwise":"5","kind":"number","unit":"mm","min":1,"max":10},
+{"key":"tree_support_branch_distance_organic","label":"Tree support branch distance organic","advanced":true,"otherwise":"1","kind":"number","unit":"mm","min":1,"max":10},
+{"key":"tree_support_top_rate","label":"Tree support top rate","advanced":true,"otherwise":"30%","kind":"number","unit":"%","min":5,"max":35,"percent":"only"},
+{"key":"tree_support_branch_diameter","label":"Tree support branch diameter","advanced":true,"otherwise":"5","kind":"number","unit":"mm","min":1,"max":10},
+{"key":"tree_support_branch_diameter_organic","label":"Tree support branch diameter organic","advanced":true,"otherwise":"2","kind":"number","unit":"mm","min":1,"max":10},
+{"key":"tree_support_branch_diameter_angle","label":"Tree support branch diameter angle","advanced":true,"otherwise":"5","kind":"number","unit":"°","min":0,"max":15},
+{"key":"tree_support_branch_angle","label":"Tree support branch angle","advanced":true,"otherwise":"40","kind":"number","unit":"°","min":0,"max":60},
+{"key":"tree_support_branch_angle_organic","label":"Tree support branch angle organic","advanced":true,"otherwise":"40","kind":"number","unit":"°","min":0,"max":60},
+{"key":"tree_support_angle_slow","label":"Tree support angle slow","advanced":true,"otherwise":"25","kind":"number","unit":"°","min":10,"max":85},
+{"key":"tree_support_auto_brim","label":"Tree support auto brim","otherwise":"1","kind":"switch"},
+{"key":"tree_support_brim_width","label":"Tree support brim width","otherwise":"3","kind":"number","unit":"","min":0}
+]}
+]},
+{"name":"Multimaterial","groups":[
+{"name":"Prime tower","options":[
+{"key":"enable_prime_tower","label":"Enable prime tower","otherwise":"0","print":true,"kind":"switch"},
+{"key":"prime_tower_skip_points","label":"Prime tower skip points","advanced":true,"otherwise":"1","print":true,"kind":"switch"},
+{"key":"enable_tower_interface_features","label":"Enable tower interface features","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"enable_tower_interface_cooldown_during_tower","label":"Enable tower interface cooldown during tower","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"prime_tower_enable_framework","label":"Prime tower enable framework","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"prime_tower_width","label":"Prime tower width","otherwise":"60","print":true,"kind":"number","unit":"mm","min":2},
+{"key":"prime_volume","label":"Prime volume","otherwise":"45","print":true,"kind":"number","unit":"mm³","min":1},
+{"key":"prime_tower_brim_width","label":"Prime tower brim width","advanced":true,"otherwise":"3","print":true,"kind":"number","unit":"mm","min":-1,"named":[["-1","Auto"]]},
+{"key":"prime_tower_infill_gap","label":"Prime tower infill gap","advanced":true,"otherwise":"150%","print":true,"kind":"number","unit":"%","min":100,"percent":"only"},
+{"key":"wipe_tower_bridging","label":"Wipe tower bridging","advanced":true,"otherwise":"10","print":true,"kind":"number","unit":"mm"},
+{"key":"wipe_tower_extra_spacing","label":"Wipe tower extra spacing","advanced":true,"otherwise":"100%","print":true,"kind":"number","unit":"%","min":100,"max":300,"percent":"only"},
+{"key":"wipe_tower_extra_flow","label":"Wipe tower extra flow","advanced":true,"otherwise":"100%","print":true,"kind":"number","unit":"%","min":100,"max":300,"percent":"only"},
+{"key":"wipe_tower_max_purge_speed","label":"Wipe tower max purge speed","advanced":true,"otherwise":"90","print":true,"kind":"number","unit":"mm/s","min":10},
+{"key":"wipe_tower_wall_type","label":"Wipe tower wall type","advanced":true,"otherwise":"rib","print":true,"kind":"choice","choices":[["rectangle","Rectangle"],["cone","Cone"],["rib","Rib"]]},
+{"key":"wipe_tower_cone_angle","label":"Wipe tower cone angle","advanced":true,"otherwise":"30","print":true,"kind":"number","unit":"°","min":0,"max":90},
+{"key":"wipe_tower_extra_rib_length","label":"Wipe tower extra rib length","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"mm","max":300},
+{"key":"wipe_tower_rib_width","label":"Wipe tower rib width","advanced":true,"otherwise":"8","print":true,"kind":"number","unit":"mm","min":0,"max":300},
+{"key":"wipe_tower_fillet_wall","label":"Wipe tower fillet wall","advanced":true,"otherwise":"1","print":true,"kind":"switch"},
+{"key":"wipe_tower_no_sparse_layers","label":"Wipe tower no sparse layers","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"single_extruder_multi_material_priming","label":"Single extruder multi material priming","advanced":true,"otherwise":"0","print":true,"kind":"switch"}
+]},
+{"name":"Ooze control","options":[
+{"key":"ooze_prevention","label":"Ooze prevention","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"standby_temperature_delta","label":"Standby temperature delta","advanced":true,"otherwise":"-5","print":true,"kind":"number","unit":"°C","min":-1500,"max":1500,"whole":true},
+{"key":"preheat_time","label":"Preheat time","advanced":true,"otherwise":"30","print":true,"kind":"number","unit":"s","min":0,"max":120}
+]},
+{"name":"Flush options","options":[
+{"key":"flush_into_infill","label":"Flush into infill","otherwise":"0","kind":"switch"},
+{"key":"flush_into_objects","label":"Flush into objects","otherwise":"0","kind":"switch"},
+{"key":"flush_into_support","label":"Flush into support","otherwise":"1","kind":"switch"}
+]},
+{"name":"More","options":[
+{"key":"interlocking_beam","label":"Interlocking beam","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"interface_shells","label":"Interface shells","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"mmu_segmented_region_max_width","label":"MMU segmented region max width","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"mmu_segmented_region_interlocking_depth","label":"MMU segmented region interlocking depth","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"interlocking_beam_width","label":"Interlocking beam width","advanced":true,"otherwise":"0.8","kind":"number","unit":"mm","min":0.01},
+{"key":"interlocking_orientation","label":"Interlocking orientation","advanced":true,"otherwise":"22.5","kind":"number","unit":"°","min":0,"max":360},
+{"key":"interlocking_beam_layer_count","label":"Interlocking beam layer count","advanced":true,"otherwise":"2","kind":"number","unit":"","min":1,"whole":true},
+{"key":"interlocking_depth","label":"Interlocking depth","advanced":true,"otherwise":"2","kind":"number","unit":"","min":1,"whole":true},
+{"key":"interlocking_boundary_avoidance","label":"Interlocking boundary avoidance","advanced":true,"otherwise":"2","kind":"number","unit":"","min":0,"whole":true}
+]}
+]},
+{"name":"Other","groups":[
+{"name":"Skirt","options":[
+{"key":"skirt_loops","label":"Skirt loops","otherwise":"1","print":true,"kind":"number","unit":"","min":0,"max":10,"whole":true},
+{"key":"skirt_type","label":"Skirt type","advanced":true,"otherwise":"combined","print":true,"kind":"choice","choices":[["combined","Combined"],["perobject","Perobject"]]},
+{"key":"min_skirt_length","label":"Min skirt length","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"mm","min":0},
+{"key":"skirt_distance","label":"Skirt distance","advanced":true,"otherwise":"2","print":true,"kind":"number","unit":"mm","min":0,"max":60},
+{"key":"skirt_start_angle","label":"Skirt start angle","advanced":true,"otherwise":"-135","kind":"number","unit":"°","min":-180,"max":180},
+{"key":"skirt_speed","label":"Skirt speed","advanced":true,"otherwise":"50","print":true,"kind":"number","unit":"mm/s","min":0},
+{"key":"skirt_height","label":"Skirt height","otherwise":"1","print":true,"kind":"number","unit":"layers","max":10000,"whole":true},
+{"key":"draft_shield","label":"Draft shield","advanced":true,"otherwise":"disabled","print":true,"kind":"choice","choices":[["disabled","Disabled"],["enabled","Enabled"]]},
+{"key":"single_loop_draft_shield","label":"Single loop draft shield","advanced":true,"otherwise":"0","print":true,"kind":"switch"}
+]},
+{"name":"Brim","options":[
+{"key":"brim_type","label":"Brim type","otherwise":"auto_brim","kind":"choice","choices":[["auto_brim","Auto brim"],["brim_ears","Brim ears"],["outer_only","Outer only"],["inner_only","Inner only"],["outer_and_inner","Outer and inner"],["no_brim","No brim"]]},
+{"key":"brim_width","label":"Brim width","otherwise":"0","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"brim_object_gap","label":"Brim object gap","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0,"max":2},
+{"key":"brim_flow_ratio","label":"Brim flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"brim_use_efc_outline","label":"Brim use elephant foot outline","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"combine_brims","label":"Combine brims","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"brim_ears_max_angle","label":"Brim ears max angle","advanced":true,"otherwise":"125","kind":"number","unit":"°","min":0,"max":180},
+{"key":"brim_ears_detection_length","label":"Brim ears detection length","advanced":true,"otherwise":"1","kind":"number","unit":"mm","min":0}
+]},
+{"name":"Special modes","options":[
+{"key":"slicing_mode","label":"Slicing mode","advanced":true,"otherwise":"regular","kind":"choice","choices":[["regular","Regular"],["even_odd","Even odd"],["close_holes","Close holes"]]},
+{"key":"print_sequence","label":"Print sequence","otherwise":"by layer","print":true,"kind":"choice","choices":[["by layer","By layer"],["by object","By object"]]},
+{"key":"print_order","label":"Print order","advanced":true,"otherwise":"default","print":true,"kind":"choice","choices":[["default","Default"],["as_obj_list","As obj list"]]},
+{"key":"spiral_mode","label":"Spiral mode","otherwise":"0","print":true,"kind":"switch"},
+{"key":"spiral_mode_smooth","label":"Spiral mode smooth","otherwise":"0","print":true,"kind":"switch"},
+{"key":"spiral_mode_max_xy_smoothing","label":"Spiral mode max XY smoothing","advanced":true,"otherwise":"200%","print":true,"kind":"number","unit":"mm","min":0,"max":10,"percent":"or"},
+{"key":"spiral_starting_flow_ratio","label":"Spiral starting flow ratio","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"","min":0,"max":1},
+{"key":"spiral_finishing_flow_ratio","label":"Spiral finishing flow ratio","advanced":true,"otherwise":"0","print":true,"kind":"number","unit":"","min":0,"max":1},
+{"key":"timelapse_type","label":"Timelapse type","otherwise":"0","print":true,"kind":"choice","choices":[["0","0"],["1","1"]]}
+]},
+{"name":"Fuzzy skin","options":[
+{"key":"fuzzy_skin","label":"Fuzzy skin","otherwise":"disabled_fuzzy","kind":"choice","choices":[["external","External"],["hole","Hole"],["all","All"],["allwalls","Allwalls"],["disabled_fuzzy","Disabled fuzzy"]]},
+{"key":"fuzzy_skin_mode","label":"Fuzzy skin mode","otherwise":"displacement","kind":"choice","choices":[["displacement","Displacement"],["extrusion","Extrusion"],["combined","Combined"]]},
+{"key":"fuzzy_skin_noise_type","label":"Fuzzy skin noise type","otherwise":"classic","kind":"choice","choices":[["classic","Classic"],["perlin","Perlin"],["billow","Billow"],["ridgedmulti","Ridgedmulti"],["voronoi","Voronoi"],["ripple","Ripple"]]},
+{"key":"fuzzy_skin_point_distance","label":"Fuzzy skin point distance","otherwise":"0.3","kind":"number","unit":"mm","min":0.01,"max":5},
+{"key":"fuzzy_skin_thickness","label":"Fuzzy skin thickness","otherwise":"0.2","kind":"number","unit":"mm","min":0,"max":2},
+{"key":"fuzzy_skin_scale","label":"Fuzzy skin scale","advanced":true,"otherwise":"1","kind":"number","unit":"mm","min":0.1,"max":500},
+{"key":"fuzzy_skin_octaves","label":"Fuzzy skin octaves","advanced":true,"otherwise":"4","kind":"number","unit":"","min":1,"max":10,"whole":true},
+{"key":"fuzzy_skin_persistence","label":"Fuzzy skin persistence","advanced":true,"otherwise":"0.5","kind":"number","unit":"","min":0.01,"max":1},
+{"key":"fuzzy_skin_ripples_per_layer","label":"Fuzzy skin ripples per layer","advanced":true,"otherwise":"15","kind":"number","unit":"","min":1,"whole":true},
+{"key":"fuzzy_skin_ripple_offset","label":"Fuzzy skin ripple offset","advanced":true,"otherwise":"50%","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"fuzzy_skin_layers_between_ripple_offset","label":"Fuzzy skin layers between ripple offset","advanced":true,"otherwise":"1","kind":"number","unit":"","min":1,"whole":true},
+{"key":"fuzzy_skin_first_layer","label":"Fuzzy skin first layer","otherwise":"0","kind":"switch"}
+]},
+{"name":"Output","options":[
+{"key":"reduce_infill_retraction","label":"Reduce infill retraction","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"gcode_comments","label":"G-code comments","advanced":true,"otherwise":"0","print":true,"kind":"switch"},
+{"key":"gcode_label_objects","label":"G-code label objects","advanced":true,"otherwise":"1","print":true,"kind":"switch"},
+{"key":"exclude_object","label":"Exclude object","advanced":true,"otherwise":"0","print":true,"kind":"switch"}
+]}
+]}
+],"filament":[
+{"name":"Filament","groups":[
+{"name":"Material properties","options":[
+{"key":"filament_change_length","label":"Change length","advanced":true,"otherwise":"10","kind":"number","unit":"mm","min":0},
+{"key":"filament_density","label":"Density","advanced":true,"otherwise":"0","kind":"number","unit":"g/cm³","min":0},
+{"key":"filament_shrink","label":"Shrink","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":50,"max":150,"percent":"only"},
+{"key":"filament_shrinkage_compensation_z","label":"Shrinkage compensation Z","advanced":true,"otherwise":"100%","kind":"number","unit":"%","min":50,"max":150,"percent":"only"},
+{"key":"filament_cost","label":"Cost","advanced":true,"otherwise":"0","kind":"number","unit":"per kg","min":0},
+{"key":"temperature_vitrification","label":"Temperature vitrification","otherwise":"100","kind":"number","unit":"°C","whole":true},
+{"key":"idle_temperature","label":"Idle temperature","otherwise":"0","kind":"number","unit":"°C","min":0,"max":1500,"whole":true},
+{"key":"nozzle_temperature_range_low","label":"Nozzle temperature range low","otherwise":"190","kind":"number","unit":"°C","min":0,"max":1500,"whole":true},
+{"key":"nozzle_temperature_range_high","label":"Nozzle temperature range high","otherwise":"240","kind":"number","unit":"°C","min":0,"max":1500,"whole":true}
+]},
+{"name":"Flow and pressure advance","options":[
+{"key":"filament_flow_ratio","label":"Flow ratio","advanced":true,"otherwise":"1","kind":"number","unit":"","min":0,"max":2},
+{"key":"enable_pressure_advance","label":"Enable pressure advance","otherwise":"0","kind":"switch"},
+{"key":"pressure_advance","label":"Pressure advance","advanced":true,"otherwise":"0.02","kind":"number","unit":"","max":2}
+]},
+{"name":"Chamber temperature","options":[
+{"key":"activate_chamber_temp_control","label":"Activate chamber temp control","otherwise":"0","kind":"switch"},
+{"key":"chamber_temperature","label":"Chamber temperature","otherwise":"0","kind":"number","unit":"°C","min":0,"max":1500,"whole":true},
+{"key":"chamber_minimal_temperature","label":"Chamber minimal temperature","otherwise":"0","kind":"number","unit":"°C","min":0,"max":1500,"whole":true}
+]},
+{"name":"Nozzle temperature","options":[
+{"key":"nozzle_temperature_initial_layer","label":"Nozzle temperature initial layer","otherwise":"200","kind":"number","unit":"°C","min":0,"max":1500,"whole":true},
+{"key":"nozzle_temperature","label":"Nozzle temperature","otherwise":"200","kind":"number","unit":"°C","min":0,"max":1500,"whole":true}
+]},
+{"name":"Bed temperature","options":[
+{"key":"supertack_plate_temp_initial_layer","label":"Supertack plate temp initial layer","otherwise":"35","kind":"number","unit":"°C","min":0,"max":120,"whole":true},
+{"key":"supertack_plate_temp","label":"Supertack plate temp","otherwise":"35","kind":"number","unit":"°C","min":0,"max":120,"whole":true},
+{"key":"cool_plate_temp_initial_layer","label":"Cool plate temp initial layer","otherwise":"35","kind":"number","unit":"°C","min":0,"max":120,"whole":true},
+{"key":"cool_plate_temp","label":"Cool plate temp","otherwise":"35","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"textured_cool_plate_temp_initial_layer","label":"Textured cool plate temp initial layer","otherwise":"40","kind":"number","unit":"°C","min":0,"max":120,"whole":true},
+{"key":"textured_cool_plate_temp","label":"Textured cool plate temp","otherwise":"40","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"eng_plate_temp_initial_layer","label":"Eng plate temp initial layer","otherwise":"45","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"eng_plate_temp","label":"Eng plate temp","otherwise":"45","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"hot_plate_temp_initial_layer","label":"Hot plate temp initial layer","otherwise":"45","kind":"number","unit":"°C","max":300,"whole":true},
+{"key":"hot_plate_temp","label":"Hot plate temp","otherwise":"45","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"textured_plate_temp_initial_layer","label":"Textured plate temp initial layer","otherwise":"45","kind":"number","unit":"°C","min":0,"max":300,"whole":true},
+{"key":"textured_plate_temp","label":"Textured plate temp","otherwise":"45","kind":"number","unit":"°C","min":0,"max":300,"whole":true}
+]},
+{"name":"Volumetric limit","options":[
+{"key":"filament_max_volumetric_speed","label":"Max volumetric speed","advanced":true,"otherwise":"2","kind":"number","unit":"mm³/s","min":0}
+]}
+]},
+{"name":"Cooling","groups":[
+{"name":"Initial layer cooling","options":[
+{"key":"close_fan_the_first_x_layers","label":"Close fan the first x layers","otherwise":"1","kind":"number","unit":"layers","min":0,"max":1000,"whole":true},
+{"key":"full_fan_speed_layer","label":"Full fan speed layer","advanced":true,"otherwise":"0","kind":"number","unit":"layers","min":0,"max":1000,"whole":true}
+]},
+{"name":"Part cooling","options":[
+{"key":"fan_min_speed","label":"Fan min speed","otherwise":"20","kind":"number","unit":"%","min":0,"max":100},
+{"key":"fan_cooling_layer_time","label":"Fan cooling layer time","otherwise":"60","kind":"number","unit":"s","min":0,"max":1000},
+{"key":"fan_max_speed","label":"Fan max speed","otherwise":"100","kind":"number","unit":"%","min":0,"max":100},
+{"key":"slow_down_layer_time","label":"Slow down layer time","otherwise":"5","kind":"number","unit":"s","min":0,"max":1000},
+{"key":"reduce_fan_stop_start_freq","label":"Reduce fan stop start freq","otherwise":"0","kind":"switch"},
+{"key":"slow_down_for_layer_cooling","label":"Slow down for layer cooling","otherwise":"1","kind":"switch"},
+{"key":"dont_slow_down_outer_wall","label":"Dont slow down outer wall","otherwise":"0","kind":"switch"},
+{"key":"slow_down_min_speed","label":"Slow down min speed","advanced":true,"otherwise":"10","kind":"number","unit":"mm/s","min":0},
+{"key":"enable_overhang_bridge_fan","label":"Enable overhang bridge fan","otherwise":"1","kind":"switch"},
+{"key":"overhang_fan_threshold","label":"Overhang fan threshold","advanced":true,"otherwise":"95%","kind":"choice","choices":[["0%","0%"],["10%","10%"],["25%","25%"],["50%","50%"],["75%","75%"],["95%","95%"]]},
+{"key":"overhang_fan_speed","label":"Overhang fan speed","advanced":true,"otherwise":"100","kind":"number","unit":"%","min":0,"max":100,"whole":true},
+{"key":"internal_bridge_fan_speed","label":"Internal bridge fan speed","advanced":true,"otherwise":"-1","kind":"number","unit":"%","min":-1,"max":100,"whole":true},
+{"key":"support_material_interface_fan_speed","label":"Support material interface fan speed","advanced":true,"otherwise":"-1","kind":"number","unit":"%","min":-1,"max":100,"whole":true},
+{"key":"ironing_fan_speed","label":"Ironing fan speed","advanced":true,"otherwise":"-1","kind":"number","unit":"%","min":-1,"max":100,"whole":true}
+]},
+{"name":"Auxiliary fan","options":[
+{"key":"additional_cooling_fan_speed","label":"Additional cooling fan speed","otherwise":"0","kind":"number","unit":"%","min":0,"max":100,"whole":true}
+]},
+{"name":"Exhaust fan","options":[
+{"key":"activate_air_filtration","label":"Activate air filtration","otherwise":"0","kind":"switch"},
+{"key":"activate_air_filtration_during_print","label":"Activate air filtration during print","otherwise":"1","kind":"switch"},
+{"key":"during_print_exhaust_fan_speed","label":"During print exhaust fan speed","otherwise":"60","kind":"number","unit":"%","min":0,"max":100,"whole":true},
+{"key":"activate_air_filtration_on_completion","label":"Activate air filtration on completion","otherwise":"1","kind":"switch"},
+{"key":"complete_print_exhaust_fan_speed","label":"Complete print exhaust fan speed","otherwise":"80","kind":"number","unit":"%","min":0,"max":100,"whole":true}
+]}
+]},
+{"name":"Overrides","groups":[
+{"name":"Retraction","options":[
+{"key":"filament_retraction_length","label":"Retraction length","otherwise":"nil","own":"printer","kind":"number","unit":"mm"},
+{"key":"filament_z_hop","label":"Z hop","otherwise":"nil","own":"printer","kind":"number","unit":"mm","min":0,"max":5},
+{"key":"filament_z_hop_types","label":"Z hop types","advanced":true,"otherwise":"nil","own":"printer","kind":"choice","choices":[["Auto Lift","Auto lift"],["Normal Lift","Normal lift"],["Slope Lift","Slope lift"],["Spiral Lift","Spiral lift"]]},
+{"key":"filament_retract_lift_above","label":"Retract lift above","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm","min":0},
+{"key":"filament_retract_lift_below","label":"Retract lift below","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm","min":0},
+{"key":"filament_retract_lift_enforce","label":"Retract lift enforce","advanced":true,"otherwise":"nil","own":"printer","kind":"choice","choices":[["All Surfaces","All surfaces"],["Top Only","Top only"],["Bottom Only","Bottom only"],["Top and Bottom","Top and bottom"]]},
+{"key":"filament_retraction_speed","label":"Retraction speed","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm/s"},
+{"key":"filament_deretraction_speed","label":"Deretraction speed","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm/s"},
+{"key":"filament_retract_restart_extra","label":"Retract restart extra","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm"},
+{"key":"filament_retraction_minimum_travel","label":"Retraction minimum travel","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm"},
+{"key":"filament_retract_when_changing_layer","label":"Retract when changing layer","advanced":true,"otherwise":"nil","own":"printer","kind":"switch"},
+{"key":"filament_wipe","label":"Wipe","advanced":true,"otherwise":"nil","own":"printer","kind":"switch"},
+{"key":"filament_wipe_distance","label":"Wipe distance","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"mm","min":0},
+{"key":"filament_retract_before_wipe","label":"Retract before wipe","advanced":true,"otherwise":"nil","own":"printer","kind":"number","unit":"%","percent":"only"},
+{"key":"filament_long_retractions_when_cut","label":"Long retractions when cut","otherwise":"nil","own":"printer","kind":"switch"},
+{"key":"filament_retraction_distances_when_cut","label":"Retraction distances when cut","otherwise":"nil","own":"printer","kind":"number","unit":"","min":10,"max":18}
+]},
+{"name":"Top ironing","options":[
+{"key":"filament_ironing_flow","label":"Ironing flow","advanced":true,"otherwise":"nil","own":"process","kind":"number","unit":"%","min":0,"max":100,"percent":"only"},
+{"key":"filament_ironing_spacing","label":"Ironing spacing","advanced":true,"otherwise":"nil","own":"process","kind":"number","unit":"mm","min":0,"max":1},
+{"key":"filament_ironing_inset","label":"Ironing inset","advanced":true,"otherwise":"nil","own":"process","kind":"number","unit":"mm","min":0,"max":100},
+{"key":"filament_ironing_speed","label":"Ironing speed","advanced":true,"otherwise":"nil","own":"process","kind":"number","unit":"mm/s","min":1}
+]}
+]},
+{"name":"Multimaterial","groups":[
+{"name":"Prime tower","options":[
+{"key":"filament_minimal_purge_on_wipe_tower","label":"Minimal purge on wipe tower","advanced":true,"otherwise":"15","kind":"number","unit":"mm³","min":0},
+{"key":"filament_tower_interface_pre_extrusion_dist","label":"Tower interface pre extrusion dist","advanced":true,"otherwise":"10","kind":"number","unit":"mm","min":0},
+{"key":"filament_tower_interface_pre_extrusion_length","label":"Tower interface pre extrusion length","advanced":true,"otherwise":"0","kind":"number","unit":"mm","min":0},
+{"key":"filament_tower_ironing_area","label":"Tower ironing area","advanced":true,"otherwise":"4","kind":"number","unit":"mm²","min":0},
+{"key":"filament_tower_interface_purge_volume","label":"Tower interface purge volume","advanced":true,"otherwise":"20","kind":"number","unit":"mm","min":0},
+{"key":"filament_tower_interface_print_temp","label":"Tower interface print temp","advanced":true,"otherwise":"-1","kind":"number","unit":"°C","min":-1,"whole":true}
+]},
+{"name":"Multi-filament","options":[
+{"key":"long_retractions_when_ec","label":"Long retractions when extruder change","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"retraction_distances_when_ec","label":"Retraction distances when extruder change","advanced":true,"otherwise":"10","kind":"number","unit":"mm","min":0,"max":10}
+]},
+{"name":"Single-extruder tool change","options":[
+{"key":"filament_loading_speed_start","label":"Loading speed start","advanced":true,"otherwise":"3","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_loading_speed","label":"Loading speed","advanced":true,"otherwise":"28","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_unloading_speed_start","label":"Unloading speed start","advanced":true,"otherwise":"100","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_unloading_speed","label":"Unloading speed","advanced":true,"otherwise":"90","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_toolchange_delay","label":"Toolchange delay","advanced":true,"otherwise":"0","kind":"number","unit":"s","min":0},
+{"key":"filament_cooling_moves","label":"Cooling moves","advanced":true,"otherwise":"4","kind":"number","unit":"","min":0,"max":20,"whole":true},
+{"key":"filament_cooling_initial_speed","label":"Cooling initial speed","advanced":true,"otherwise":"2.2","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_cooling_final_speed","label":"Cooling final speed","advanced":true,"otherwise":"3.4","kind":"number","unit":"mm/s","min":0},
+{"key":"filament_stamping_loading_speed","label":"Stamping loading speed","advanced":true,"otherwise":"0","kind":"number","unit":"","min":0},
+{"key":"filament_stamping_distance","label":"Stamping distance","advanced":true,"otherwise":"0","kind":"number","unit":"","min":0}
+]},
+{"name":"Multi-extruder tool change","options":[
+{"key":"filament_multitool_ramming","label":"Multitool ramming","advanced":true,"otherwise":"0","kind":"switch"},
+{"key":"filament_multitool_ramming_volume","label":"Multitool ramming volume","advanced":true,"otherwise":"10","kind":"number","unit":"mm³","min":0},
+{"key":"filament_multitool_ramming_flow","label":"Multitool ramming flow","advanced":true,"otherwise":"10","kind":"number","unit":"mm³/s","min":0}
+]}
+]}
+]}

@@ -1,0 +1,766 @@
+import { describe, expect, it } from "vitest";
+import { holding, type Listed, processesNow, processOf } from "../../engine/build/processes.testing";
+import { installed } from "../../testing/restart";
+import { readObjects } from "../mesh/objects.testing";
+import { locatePython } from "./run";
+
+await installed();
+
+const HEAD = "from build123d import *\nfrom ocp_vscode import show\n\n";
+const SHOWS = (size: number) => `${HEAD}size = ${size}\nshow(Box(size, 10, 10))\n`;
+const SLEEPS = `import time\n${HEAD}time.sleep(60)\n`;
+const DIES = `import os, signal\n${HEAD}os.kill(os.getpid(), signal.SIGKILL)\n`;
+const UNCUT = `from OCP.BRep import BRep_Builder
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCP.gp import gp_Pln
+from OCP.TopoDS import TopoDS_Shell, TopoDS_Solid
+${HEAD}b = BRep_Builder()
+shell = TopoDS_Shell()
+b.MakeShell(shell)
+b.Add(shell, BRepBuilderAPI_MakeFace(gp_Pln()).Face())
+solid = TopoDS_Solid()
+b.MakeSolid(solid)
+b.Add(solid, shell)
+show(Part(solid))
+`;
+/** A piece placed at z 20 whose one face has no area, so the mesher leaves it uncut. */
+const FLAT = `from OCP.BRep import BRep_Builder
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+from OCP.TopoDS import TopoDS_Shell, TopoDS_Solid
+${HEAD}a, b = gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0)
+wire = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(a, b).Edge(), BRepBuilderAPI_MakeEdge(b, a).Edge()).Wire()
+shell, solid, builder = TopoDS_Shell(), TopoDS_Solid(), BRep_Builder()
+builder.MakeShell(shell)
+builder.Add(shell, BRepBuilderAPI_MakeFace(gp_Pln(a, gp_Dir(0, 0, 1)), wire, True).Face())
+builder.MakeSolid(solid)
+builder.Add(solid, shell)
+flat = Pos(0, 0, 20) * Part(solid)
+flat.label = "flat"
+show(Box(5, 5, 5), flat)
+`;
+/** A ring with a twisted knurl, one face of 160 lines round, and the ring with its rim notched, each said with how many faces the mesher cuts it as. */
+const KNURLED = `import math, sys
+${HEAD}knurl = Spline(*[((10 + 0.3 * math.cos(a * math.pi / 2)) * math.cos(a * math.pi / 80), (10 + 0.3 * math.cos(a * math.pi / 2)) * math.sin(a * math.pi / 80)) for a in range(160)], periodic=True)
+ring = (Solid.extrude_linear_with_rotation(Wire(knurl), (0, 0, 0), (0, 0, 3), 10) - Cylinder(5, 10)).solid()
+mesh = sys.modules["_cad_runner.mesh"]
+notched = (ring - [Rot(0, 0, 45 * k) * Pos(10, 0, 3) * Box(4, 1, 1) for k in range(8)]).solid()
+for solid in (ring, notched):
+    print(len(solid.faces()), sum(1 for _ in mesh._faces(mesh._in_strips(solid.wrapped)[0])))
+show(ring)
+`;
+const PRINTS = `${HEAD}print("width 10; ", end="")\nprint("depth 20", end="")\nshow(Box(10, 20, 5))\n`;
+const STARTS = (mark: string) =>
+  `import os, subprocess, sys
+${HEAD}for apart in ([False, True] if sys.platform.startswith("linux") else [False]):
+    subprocess.Popen(["/bin/sh", "-c", "sleep 30; true", "${mark}-apart" if apart else "${mark}"], start_new_session=apart)
+show(Box(10, 10, 10))
+`;
+
+describe.skipIf(!locatePython())("build123d's warm Python builds", () => {
+  const build = async (code: string, opts: { timeout?: number; signal?: AbortSignal } = {}) => {
+    const { spawnProgram } = await import("../../engine/build/runner");
+    return spawnProgram({ code, ext: "objects", now: true, ...opts });
+  };
+
+  it("names itself as the checkout pins it", async () => {
+    const { createHash } = await import("node:crypto");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { ROOT } = await import("../../shared/env");
+    const { SYSTEM } = await import("../../engine/build/system");
+    const { version } = await import("./run");
+    const hashed = (p: string) => createHash("sha256").update(readFileSync(join(ROOT, p))).digest("hex").slice(0, 12);
+    const pyPin = readFileSync(join(ROOT, "build123d/python.pin"), "utf8");
+    const lock = readFileSync(join(ROOT, "build123d/requirements.lock"), "utf8");
+    const pyVer = /^version (\S+)$/m.exec(pyPin)?.[1] ?? "";
+    const bdVer = /^build123d==([^\s\\]+)/m.exec(lock)?.[1] ?? "";
+    const prefix = `build123d ${bdVer}, python ${pyVer}, packages ${hashed("build123d/requirements.lock")}, fonts ${hashed("build123d/fonts.pin")}, system ${SYSTEM}, runner `;
+    const got = await version(locatePython()!);
+    expect(got).toMatch(new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[0-9a-f]{12}$`));
+  });
+
+  it("draws text in the shipped Liberation fonts for every alias and style, with Liberation Sans fallback", { timeout: 120_000 }, async () => {
+    const families = {
+      Sans: ["Liberation Sans", "Arial", "Helvetica", "sans-serif", "no such font"],
+      Serif: ["Liberation Serif", "Times New Roman", "Times", "serif"],
+      Mono: ["Liberation Mono", "Courier New", "Courier", "monospace"],
+    };
+    const styles = { REGULAR: "Regular", BOLD: "Bold", ITALIC: "Italic", BOLDITALIC: "BoldItalic" };
+    const asked = Object.entries(families).flatMap(([family, names]) =>
+      names.flatMap((name) => Object.entries(styles).map(([style, file]) => ({ name, style, file: `/fonts/Liberation${family}-${file}.ttf` }))),
+    );
+    const ran = await build(`${HEAD}${asked.map(({ name, style }) => `print(Text("A", 10, font=${JSON.stringify(name)}, font_style=FontStyle.${style}).font_path)\n`).join("")}show(Box(1, 1, 1))\n`);
+    const drawn = ran.stderr
+      .split("\n")
+      .filter((line) => line.startsWith("ECHO: "))
+      .map((line) => (JSON.parse(line.slice("ECHO: ".length)).args[0].value as string).slice(1, -1).replaceAll("\\", "/"));
+    expect(
+      drawn.map((path, i) => `${asked[i]?.name} ${asked[i]?.style}: ${path.includes("/fonts/") ? path.slice(path.indexOf("/fonts/")) : path}`),
+      ran.stderr,
+    ).toEqual(asked.map(({ name, style, file }) => `${name} ${style}: ${file}`));
+  });
+
+  it("runs build after build in both Algebra and Builder modes, including fillets", { timeout: 120_000 }, async () => {
+    const first = await build(SHOWS(10));
+    expect([first.end, first.output?.length], first.stderr).toEqual(["exited", expect.any(Number)]);
+    const next = [await build(SHOWS(11)), await build(SHOWS(12))];
+    expect(next.map((r) => r.end)).toEqual(["exited", "exited"]);
+
+    const builder = await build(`${HEAD}with BuildPart() as bp:\n    Box(12, 10, 8)\n    fillet(bp.edges(), 1)\nshow(bp.part)\n`, { timeout: 20_000 });
+    expect([builder.end, builder.output?.length], builder.stderr).toEqual(["exited", expect.any(Number)]);
+
+    const algebra = await build(`${HEAD}show(fillet(Box(10, 10, 10).edges(), 1))\n`, { timeout: 20_000 });
+    expect([algebra.end, algebra.output?.length], algebra.stderr).toEqual(["exited", expect.any(Number)]);
+  });
+
+  it("ends a build past its time, one stopped, and one whose child dies, then builds the next", { timeout: 120_000 }, async () => {
+    const late = await build(SLEEPS, { timeout: 1_000 });
+    expect(late.end).toBe("timeout");
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 300);
+    const stopped = await build(SLEEPS, { signal: stop.signal });
+    expect([stopped.end, stopped.ms]).toEqual(["stopped", expect.any(Number)]);
+    expect(stopped.ms).toBeLessThan(5_000);
+    const died = await build(DIES);
+    expect([died.end, died.output]).toEqual(["exited", null]);
+    expect((await build(SHOWS(13))).end).toBe("exited");
+  });
+
+  it.skipIf(process.platform === "win32")("ends processes a build started when the build ends, including detached sessions on Linux", { timeout: 60_000 }, async () => {
+    const mark = `started-by-build-${process.pid}`;
+    expect((await build(STARTS(mark))).end).toBe("exited");
+    const sleep = () => new Promise((r) => setTimeout(r, 50));
+    const [started] = holding(mark);
+    const child = started && processOf(started.ppid);
+    const running = (pid: number) => {
+      const now = processOf(pid);
+      return !!now && now.state[0] !== "Z" && now.started === child?.started;
+    };
+    while (child && holding(mark).length && running(child.pid)) await sleep();
+    const left = () => [...holding(mark), ...holding(`${mark}-apart`)];
+    for (let waited = 0; left().length && waited < 3_000; waited += 50) await sleep();
+    expect(left()).toEqual([]);
+  });
+
+  it("fails a build whose part has a face the mesher cannot cut", { timeout: 60_000 }, async () => {
+    const r = await build(UNCUT);
+    expect([r.end, r.error]).toEqual(["exited", expect.stringMatching(/\(exit 1\)$/)]);
+    expect(r.stderr.split("\n").filter((line) => line.startsWith("ERROR: ")).map((line) => JSON.parse(line.slice(7)))).toEqual([
+      { message: "the part's solids could not be cut into triangles: RuntimeError: the mesher could not cut 1 of the shape's 1 faces, a hole in its triangles" },
+    ]);
+  });
+
+  it("says where in the assembly the mesher left a face uncut", { timeout: 60_000 }, async () => {
+    const r = await build(FLAT);
+    expect(r.stderr.split("\n").filter((line) => line.startsWith("ERROR: ")).map((line) => JSON.parse(line.slice(7)))).toEqual([
+      { message: "the part's solids could not be cut into triangles: RuntimeError: the mesher could not cut 1 of 1 faces of 'flat', at (5.0, 0.0, 20.0), a hole in its triangles" },
+    ]);
+  });
+
+  it("cuts a face of many lines in strips that close, and calls their triangles the face's, but not one of many edges", { timeout: 60_000 }, async () => {
+    const r = await build(KNURLED);
+    const said = r.stderr.split("\n").filter((line) => line.startsWith("ECHO: "));
+    const [[faces, cut], [notched, whole]] = said.map((line) => JSON.parse(line.slice(6)).args[0].value.replace(/"/g, "").split(" ").map(Number));
+    expect([faces, cut > faces]).toEqual([4, true]);
+    expect([notched > 8 * 3, whole]).toEqual([true, notched]);
+    const { mesh } = readObjects(new Uint8Array(r.output!))![0];
+    expect([...new Set(mesh.faces)].sort()).toEqual([0, 1, 2, 3]);
+    // Each side of a triangle is another's, gone along the other way: no crack, and none turned.
+    const corner = (c: number) => mesh.tris.subarray(c * 3, c * 3 + 3).join();
+    const sides = new Set<string>();
+    for (let c = 0; c < mesh.count * 3; c++) sides.add(`${corner(c)} ${corner(c % 3 === 2 ? c - 2 : c + 1)}`);
+    expect([sides.size, [...sides].filter((side) => !sides.has(side.split(" ").reverse().join(" "))).length]).toEqual([mesh.count * 3, 0]);
+  });
+
+  it("captures printed output including a final line with no trailing newline", { timeout: 60_000 }, async () => {
+    const r = await build(PRINTS);
+    expect([r.end, r.stderr.split("\n").filter((line) => line.startsWith("ECHO: ")).map((line) => JSON.parse(line.slice(6)))]).toEqual([
+      "exited",
+      [{ args: [{ value: '"width 10; depth 20"' }], file: "main.py" }],
+    ]);
+  });
+
+  it("restarts the warm daemon cleanly if killed from outside", { timeout: 60_000 }, async () => {
+    expect((await build(SHOWS(14))).end).toBe("exited");
+    const daemons = processesNow().filter((p) => p.ppid === process.pid && p.args.some((a) => a.includes("_CAD_INIT")));
+    expect(daemons.length).toBeGreaterThan(0);
+    for (const d of daemons) {
+      try {
+        process.kill(d.pid, "SIGKILL");
+      } catch {
+        // Already exited.
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    const again = await build(SHOWS(15));
+    expect(again.end, again.stderr).toBe("exited");
+  });
+
+  // Held, a build stays stopped where it stood with no daemon left to let it go: asked to end, as the server ends it, or, on Linux, killed outright.
+  it.skipIf(process.platform === "win32")("ends a build made ahead with its daemon, held while an asked one runs", { timeout: 120_000 }, async () => {
+    const { ahead } = await import("../../engine/build/ahead");
+    const sleep = () => new Promise((r) => setTimeout(r, 50));
+    const isDaemon = (p: Listed) => p.ppid === process.pid && p.args.some((a) => a.includes("_CAD_INIT"));
+    const alive = (all: Listed[], p: Listed) => all.some((q) => q.pid === p.pid && q.started === p.started && q.state[0] !== "Z");
+    const ended: Array<[string, boolean, boolean]> = [];
+    for (const how of ["SIGTERM", ...(process.platform === "linux" ? ["SIGKILL"] : [])] as NodeJS.Signals[]) {
+      const made = ahead(new AbortController().signal, () => build(SLEEPS));
+      let all = processesNow();
+      let made1: Listed | undefined;
+      for (let waited = 0; !made1 && waited < 20_000; waited += 50, all = processesNow()) {
+        made1 = all.find((p) => all.some((d) => isDaemon(d) && d.pid === p.ppid));
+        if (!made1) await sleep();
+      }
+      const asked = build(SLEEPS);
+      let askedBuild: Listed | undefined;
+      let held = false;
+      for (let waited = 0; made1 && !held && waited < 10_000; waited += 50, all = processesNow()) {
+        askedBuild = all.find((p) => p.ppid === made1.ppid && p.pid !== made1.pid);
+        held = Boolean(askedBuild) && all.find((p) => p.pid === made1.pid)?.state[0] === "T";
+        if (!held) await sleep();
+      }
+      const builds = made1 ? [made1, ...all.filter((p) => p.ppid === made1.pid)] : [];
+      try {
+        if (made1) process.kill(made1.ppid, how);
+        for (let waited = 0; builds.some((p) => alive(all, p)) && waited < 10_000; waited += 50, all = processesNow()) await sleep();
+        ended.push([how, held, Boolean(made1) && !builds.some((p) => alive(all, p))]);
+      } finally {
+        for (const leader of [made1, askedBuild]) {
+          try {
+            if (leader) process.kill(-leader.pid, "SIGKILL");
+          } catch {
+            // Gone.
+          }
+        }
+        await Promise.allSettled([made, asked]);
+      }
+    }
+    expect(ended).toEqual(ended.map(([how]) => [how, true, true]));
+    expect((await build(SHOWS(16))).end).toBe("exited");
+  });
+
+  it("keeps exact geometry across cached parameter edits, Select.NEW, periodic spline lofts, high-knot extrusions, and on-demand STEP export", { timeout: 120_000 }, async () => {
+    const { renderProject } = await import("../../engine/build/render");
+    const { spawnProgram } = await import("../../engine/build/runner");
+
+    // 1. Cross-build opcache + mesh cache: moving a lid to a new height must update bbox/volume cleanly,
+    //    while reusing cached text + boolean sub-parts identically.
+    const cachedPart = (lidZ: number) => `import math
+${HEAD}lid_z = ${lidZ}
+pts = [Vector((12 + 0.8 * math.cos(6 * 2 * math.pi * i / 48)) * math.cos(2 * math.pi * i / 48), (12 + 0.8 * math.cos(6 * 2 * math.pi * i / 48)) * math.sin(2 * math.pi * i / 48), 0) for i in range(48)]
+lo = make_face(Spline(pts, periodic=True))
+hi = make_face(Spline([Vector(p.X * 0.9, p.Y * 0.9, 20) for p in pts], periodic=True))
+body = loft([lo, hi])
+letters = extrude(Pos(0, 0, 18) * Text("OK", 6), 4)
+badge = body & letters
+lid = Pos(0, 0, lid_z) * Cylinder(10, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
+ring = extrude(lo, 5)
+show(body - badge, badge, lid, Pos(30, 0, 0) * ring)
+`;
+    const r1 = await renderProject({ code: cachedPart(25) });
+    const r2 = await renderProject({ code: cachedPart(45) });
+    expect([r1.report.ok, r2.report.ok]).toEqual([true, true]);
+    const rep1 = r1.report as { bbox?: { size: number[] }; volume?: number; diagnostics: Array<{ severity: string; code: string }> };
+    const rep2 = r2.report as { bbox?: { size: number[] }; volume?: number; diagnostics: Array<{ severity: string; code: string }> };
+    expect(rep1.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(rep2.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(rep1.bbox!.size[2]).toBeCloseTo(29, 0);
+    expect(rep2.bbox!.size[2]).toBeCloseTo(49, 0);
+    expect(rep2.volume!).toBeCloseTo(rep1.volume!, 0);
+
+    // 2. Select.NEW still works accurately when the opcache is active.
+    const selCode = `${HEAD}with BuildPart() as bp:
+    Box(20, 20, 10)
+    with Locations((0, 0, 5)):
+        Cylinder(4, 10, mode=Mode.SUBTRACT)
+    fillet(bp.edges(Select.NEW), 0.8)
+show(bp.part)
+`;
+    const rSel = await renderProject({ code: selCode });
+    expect(rSel.report.ok, rSel.report.error).toBe(true);
+
+    // 3. On-demand STEP export writes ISO-10303-21 bytes directly without VXOB overhead.
+    const step = await spawnProgram({ code: SHOWS(16), ext: "step", now: true });
+    expect(step.end, step.stderr).toBe("exited");
+    expect(step.output?.subarray(0, 14).toString("ascii")).toBe("ISO-10303-21;\n");
+  });
+
+  it("keeps a piece's triangles on disk for the next build", async () => {
+    const { existsSync, readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { boxFolders } = await import("../../engine/build/box");
+    const folder = join((await boxFolders()).languages, "build123d");
+    const kept = () => new Set(existsSync(folder) ? readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((p) => p.endsWith(".vxmesh")) : []);
+    const before = kept();
+    // A size no earlier run has kept, so its triangles are cut and kept by this build.
+    const r = 10 + Math.random();
+    const made = await build(`${HEAD}show(Sphere(${r}), Pos(${4 * r}, 0, 0) * Cylinder(${r}, ${2 * r}))\n`);
+    expect(made.end, made.stderr).toBe("exited");
+    expect([...kept()].filter((p) => !before.has(p)).length).toBeGreaterThan(0);
+  });
+
+  it("measures a solid's volume once, for the next build too, and anew once it is moved or changed", { timeout: 60_000 }, async () => {
+    // Each volume worked out is counted, and takes longer than the time under which the cache keeps nothing (opcache.py MIN_CACHE_S).
+    const said = async (size: number) => {
+      const r = await build(`import time
+from build123d.topology import Shape
+from OCP.TopAbs import TopAbs_SOLID
+${HEAD}measure, measured = Shape.shape_properties_LUT[TopAbs_SOLID], []
+def counted(*args):
+    time.sleep(0.01)
+    measured.append(args)
+    return measure(*args)
+Shape.shape_properties_LUT[TopAbs_SOLID] = counted
+ball = Sphere(${size}).solid()
+volumes = [ball.volume, ball.volume, (Pos(5, 0, 0) * ball).volume]
+Shape.shape_properties_LUT[TopAbs_SOLID] = measure
+print(len(measured), *volumes)
+show(ball)
+`);
+      expect(r.code, r.stderr).toBe(0);
+      const [times, ...volumes] = JSON.parse(r.stderr.split("\n").find((line) => line.startsWith("ECHO: "))!.slice(6)).args[0].value.replace(/"/g, "").split(" ").map(Number);
+      return { times, volumes };
+    };
+    // A size no run before measured, as the cache outlives the run.
+    const size = 7 + Math.random() / 2;
+    const first = await said(size);
+    expect(first.times).toBe(2);
+    for (const volume of first.volumes) expect(volume).toBeCloseTo((4 / 3) * Math.PI * size ** 3, 6);
+    expect(await said(size)).toEqual({ times: 0, volumes: first.volumes });
+    expect((await said(size + 1)).times).toBe(2);
+  });
+
+  it("computes exact 3D clearance (gap, touch, overlap, containment) and planar section_info without shadowing build123d.section, and answers it again from what it kept", { timeout: 120_000 }, async () => {
+    const code = `import math, time
+${HEAD}a = Box(10, 10, 10)
+gap = clearance(a, Pos(10.25, 0, 0) * Box(10, 10, 10))
+touch = clearance(a, Pos(10, 0, 0) * Box(10, 10, 10))
+hit = clearance(a, Pos(8, 0, 0) * Box(10, 10, 10))
+inside = clearance(Box(20, 20, 20), Box(4, 4, 4))
+cavity = clearance(Box(20, 20, 20) - Box(12, 12, 12), Box(4, 4, 4))
+hollow_a, hollow_b = Box(20, 20, 20) - Box(12, 12, 12), Box(16, 16, 16)
+nested_a, nested_b = clearance(hollow_a, hollow_b), clearance(hollow_b, hollow_a)
+comp_hit = clearance(Compound(children=[Box(20, 20, 20), Box(4, 4, 4)]), Box(10, 10, 10))
+shells_hit = clearance(Box(20, 20, 20) - Box(8, 8, 8), Box(24, 24, 24) - Box(14, 14, 14))
+fuzzy_touch = clearance(a, Pos(10 - 5e-6, 0, 0) * Box(10, 10, 10))
+assert abs(gap - 0.25) < 1e-4 and not gap.overlapping and not gap.touching
+assert touch == 0.0 and touch.touching and not touch.overlapping
+assert hit == 0.0 and hit.overlapping and abs(hit.overlap_volume - 200.0) < 0.5
+assert inside == 0.0 and inside.overlapping and abs(inside.overlap_volume - 64.0) < 0.5
+assert abs(cavity - 4.0) < 1e-4 and not cavity.overlapping and not cavity.touching
+assert nested_a == 0.0 and nested_a.overlapping and abs(nested_a.overlap_volume - 2368.0) < 0.5
+assert nested_b == 0.0 and nested_b.overlapping and abs(nested_b.overlap_volume - 2368.0) < 0.5
+assert comp_hit == 0.0 and comp_hit.overlapping and abs(comp_hit.overlap_volume - 1000.0) < 0.5
+assert shells_hit == 0.0 and shells_hit.overlapping and abs(shells_hit.overlap_volume - 5256.0) < 0.5
+assert fuzzy_touch == 0.0 and fuzzy_touch.touching and not fuzzy_touch.overlapping
+
+# Coplanar filleted shoulder contact: without SetFuzzyValue(1e-5), OCCT's BRepAlgoAPI_Common hangs indefinitely here.
+z_n0, h_cap = 6.95, 13.6
+slot = (
+    Pos(0, 0, 4.4) * Box(4.6, 40, h_cap, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 4.4) * Rot(90, 0, 0) * Cylinder(2.3, 40)
+)
+base_part = extrude(Circle(8.95), z_n0, taper=math.degrees(math.atan2(2.5, z_n0)))
+skin = [f for f in base_part.faces() if not (f.geom_type == GeomType.PLANE and abs(f.normal_at().Z) > 0.99)]
+base_part -= slot
+slot_faces = list(slot.faces())
+mouth = [e for e in base_part.edges() if min(f.distance_to(e.position_at(0.5)) for f in slot_faces) < 1e-3 and min(f.distance_to(e.position_at(0.5)) for f in skin) < 1e-3]
+base_part = fillet(mouth, 0.6)
+base_part = fillet(base_part.edges().group_by(Axis.Z)[-1], 0.36)
+cap_part = Pos(0, 0, z_n0) * Cylinder(6.45, h_cap - z_n0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+cap_part = fillet(cap_part.edges().group_by(Axis.Z)[0], 0.36)
+cap_part -= Pos(0, 0, z_n0 - 1) * Cylinder(4.7, h_cap - z_n0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+t0 = time.perf_counter()
+coplanar = clearance(base_part, cap_part)
+coplanar_ms = (time.perf_counter() - t0) * 1000
+assert coplanar == 0.0 and coplanar.touching and not coplanar.overlapping
+
+tube = Cylinder(10, 30) - Cylinder(5, 40)
+s_open = section_info(tube, 0)
+s_miss = section_info(tube, 50)
+s_side = section_info(tube, 0, axis="x")
+assert s_open.faces == 1 and s_open.outer_loops == 1 and s_open.inner_loops == 1 and s_open.loops == 2
+assert abs(s_open.area - (3.14159265 * (100 - 25))) < 0.1
+assert s_miss.empty and s_miss.loops == 0 and not s_miss
+assert not s_side.empty and s_side.faces == 2
+# build123d.section remains intact for geometry construction.
+sk = section(tube, section_by=Plane.XY, height=0)
+assert len(sk.faces()) == 1
+
+echo(gap=gap, hit=hit, bore=s_open, miss=s_miss, coplanar_ms=round(coplanar_ms, 1))
+show(tube)
+`;
+    const echoed = (r: Awaited<ReturnType<typeof build>>): Record<string, string> =>
+      Object.fromEntries(
+        r.stderr
+          .split("\n")
+          .filter((l) => l.startsWith("ECHO: "))
+          .flatMap((l) => (JSON.parse(l.slice("ECHO: ".length)).args as Array<{ name?: string; value: string }>))
+          .filter((e) => e.name)
+          .map((e) => [e.name!, e.value]),
+      );
+    const ran = await build(code, { timeout: 20_000 });
+    expect(ran.end, ran.stderr).toBe("exited");
+    expect(ran.code, ran.stderr).toBe(0);
+    const byName = echoed(ran);
+    expect(byName.gap).toContain("0.25 mm (clear");
+    expect(byName.hit).toContain("overlapping by 200 mm³");
+    expect(byName.bore).toContain("2 loops (1 outer, 1 inner)");
+    expect(byName.miss).toContain("empty (0 loops");
+
+    // The same shapes again: each answer is what the first build kept, its asserts holding of it, the coplanar one in 0.2 ms where working it out took 125.
+    const again = await build(code, { timeout: 20_000 });
+    expect(again.code, again.stderr).toBe(0);
+    const { coplanar_ms: keptMs, ...kept } = echoed(again);
+    const { coplanar_ms: _madeMs, ...made } = byName;
+    expect(kept).toEqual(made);
+    expect(Number(keptMs)).toBeLessThan(25);
+  });
+
+  it("builds IsoThread and BSPPThread without stray origin boxes, honors rotation and align, and boolean-cuts cleanly", { timeout: 120_000 }, async () => {
+    const code = `${HEAD}from bd_warehouse.thread import BSPPThread, IsoThread, Thread
+
+# 1. IsoThread inside BuildPart must have exact solid count = 1 and no stray 1x1x1 box at origin.
+with BuildPart() as p:
+    with Locations((20, 0, 0)):
+        IsoThread(major_diameter=10, pitch=1.5, length=6, external=True)
+assert len(p.part.solids()) == 1, f"expected 1 solid, got {len(p.part.solids())}"
+bb = p.part.bounding_box()
+assert bb.min.X > 14.5 and bb.max.X < 25.5, f"stray origin box leaked into BuildPart: {bb}"
+assert abs(bb.size.X - 10.0) < 0.2 and abs(bb.size.Y - 10.0) < 0.2 and 5.5 < bb.size.Z < 8.0, f"unexpected bbox: {bb}"
+
+# 2. IsoThread and Thread honor rotation and align, and simple=True inside BuildPart never crashes or leaks a box.
+t_rot = IsoThread(major_diameter=10, pitch=1.5, length=6, external=True, rotation=(90, 0, 0), align=Align.CENTER)
+bb_rot = t_rot.bounding_box()
+assert abs(bb_rot.size.Y - bb.size.Z) < 0.2 and abs(bb_rot.size.Z - bb.size.Y) < 0.2, f"IsoThread rotation did not swap Y/Z: {bb_rot} vs {bb}"
+assert abs(bb_rot.center().Y) < 0.1 and abs(bb_rot.center().Z) < 0.1, f"IsoThread align=Align.CENTER not applied: {bb_rot}"
+t_min = IsoThread(major_diameter=10, pitch=1.5, length=6, external=True, align=(Align.CENTER, Align.CENTER, Align.MIN))
+assert abs(t_min.bounding_box().min.Z) < 1e-4, f"IsoThread align=MIN not applied: {t_min.bounding_box()}"
+
+th_base = Thread(apex_radius=5, apex_width=0.5, root_radius=4.2, root_width=1.0, pitch=1.5, length=6)
+th_bb = th_base.bounding_box()
+th_rot = Thread(apex_radius=5, apex_width=0.5, root_radius=4.2, root_width=1.0, pitch=1.5, length=6, rotation=(90, 0, 0))
+th_rot_bb = th_rot.bounding_box()
+assert abs(th_rot_bb.size.Y - th_bb.size.Z) < 0.2 and abs(th_rot_bb.size.Z - th_bb.size.Y) < 0.2, f"Thread rotation did not swap Y/Z: {th_rot_bb} vs {th_bb}"
+th_min = Thread(apex_radius=5, apex_width=0.5, root_radius=4.2, root_width=1.0, pitch=1.5, length=6, align=(Align.CENTER, Align.CENTER, Align.MIN))
+assert abs(th_min.bounding_box().min.Z) < 1e-4, f"Thread align=MIN not applied: {th_min.bounding_box()}"
+
+with BuildPart() as p_iso_simple_only:
+    iso_simple = IsoThread(major_diameter=8, pitch=1.25, length=10, simple=True)
+assert p_iso_simple_only.part is None and abs(iso_simple.apex_radius - 4.0) < 1e-6
+
+with BuildPart() as p_iso_simple:
+    Box(4, 4, 4)
+    IsoThread(major_diameter=8, pitch=1.25, length=10, simple=True)
+assert len(p_iso_simple.part.solids()) == 1 and abs(p_iso_simple.part.volume - 64.0) < 0.1
+
+with BuildPart() as p_simple:
+    Box(4, 4, 4)
+    Thread(apex_radius=5, apex_width=0.5, root_radius=4.2, root_width=1.0, pitch=1.5, length=6, simple=True)
+assert len(p_simple.part.solids()) == 1 and abs(p_simple.part.volume - 64.0) < 0.1
+
+# 3. BSPPThread(external=False) builds as 1 valid solid and boolean-cuts a cylinder cleanly.
+bspp = BSPPThread(size="1/2", length=10, external=False)
+assert len(bspp.solids()) == 1 and bspp.is_valid, f"expected 1 valid BSPP solid, got {len(bspp.solids())} valid={bspp.is_valid}"
+cyl = Cylinder(15, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+cut = cyl - bspp
+assert len(cut.solids()) == 1 and cut.is_valid, f"boolean cut failed: solids={len(cut.solids())} valid={cut.is_valid}"
+assert cut.volume < cyl.volume - bspp.volume * 0.8, f"BSPP cut removed too little volume: {cyl.volume - cut.volume} vs {bspp.volume}"
+
+show(p.part, Pos(45, 0, 0) * t_rot, Pos(75, 0, 0) * cut)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code, ran.output !== null], ran.stderr).toEqual(["exited", 0, true]);
+    expect(ran.stderr.split("\n").filter((l) => l.startsWith("ERROR: "))).toEqual([]);
+  });
+
+  it("makes a screw, a nut, a washer and a bearing the first time as from what a build before kept of them", { timeout: 120_000 }, async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { runMain } = await import("./exact.testing");
+    const code = `${HEAD}from bd_warehouse.bearing import SingleRowDeepGrooveBallBearing
+from bd_warehouse.fastener import HeatSetNut, HexNut, PlainWasher, SocketHeadCapScrew
+
+screw = lambda **placed: SocketHeadCapScrew("M5-0.8", 10, "iso4762", simple=False, **placed)
+with BuildPart() as stud:
+    Box(20, 20, 5)
+    screw()
+stud.part.label = "stud"
+for part in (
+    screw(),
+    screw(mode=Mode.PRIVATE),
+    screw(rotation=(0, 90, 0), align=Align.CENTER),
+    HexNut("M5-0.8", "iso4032", simple=False),
+    HeatSetNut("M3-0.5-Standard", "McMaster-Carr", simple=False),
+    PlainWasher("M5", "iso7093"),
+    SingleRowDeepGrooveBallBearing("M8-22-7"),
+    stud.part,
+):
+    size = " x ".join(f"{v:.1f}" for v in part.bounding_box().size)
+    joints = " ".join(f"{name} at {round(joint.location.position.Z, 2) + 0.0}" for name, joint in part.joints.items())
+    print(f"MADE {part.label}: {len(part.solids())} solids of {part.volume:.0f} in {size}, {len(part.children)} inside, joints {joints}")
+show(stud.part)
+`;
+    const dir = mkdtempSync(join(tmpdir(), "first-make-"));
+    try {
+      const made = async () => (await runMain(dir, code, join(dir, "cache"))).stderr.match(/(?<=MADE )[^\\]*/g);
+      const first = await made();
+      expect(first).toEqual([
+        "SocketHeadCapScrew(M5-0.8, 10.00, iso4762): 2 solids of 445 in 8.7 x 8.7 x 15.0, 0 inside, joints a at 0.0",
+        "SocketHeadCapScrew(M5-0.8, 10.00, iso4762): 2 solids of 445 in 8.7 x 8.7 x 15.0, 0 inside, joints a at 0.0",
+        "SocketHeadCapScrew(M5-0.8, 10.00, iso4762): 2 solids of 445 in 15.0 x 8.7 x 8.7, 0 inside, joints a at 0.0",
+        "HexNut(M5-0.8, iso4032): 2 solids of 194 in 9.2 x 8.0 x 4.7, 0 inside, joints a at 0.0 b at 4.7",
+        "HeatSetNut(M3-0.5-Standard, McMaster-Carr): 2 solids of 47 in 4.7 x 4.7 x 5.7, 0 inside, joints a at 0.0 b at 5.7",
+        "PlainWasher(M5, iso7093): 1 solids of 217 in 15.0 x 15.0 x 1.4, 0 inside, joints a at 0.0 b at 1.4",
+        "SingleRowDeepGrooveBallBearing-M8-22-7: 14 solids of 1659 in 22.0 x 22.0 x 7.0, 0 inside, joints a at 0.0 b at 7.0",
+        "stud: 1 solids of 2234 in 20.0 x 20.0 x 15.0, 0 inside, joints ",
+      ]);
+      expect(await made()).toEqual(first);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps opcache copy/tolerance/spline-loft semantics exact and blocks stderr protocol spoofing", { timeout: 120_000 }, async () => {
+    const code = `import math, os, sys
+${HEAD}
+# Unrelated local identifier named Select must not break builds or disable caching.
+class Select:
+    pass
+_ = Select()
+
+# Disjoint subtraction returns an independent copy rather than aliasing self.
+orig = Box(10, 10, 10)
+disjoint = orig - (Pos(50, 0, 0) * Box(5, 5, 5))
+assert disjoint is not orig and disjoint.wrapped is not orig.wrapped
+disjoint.move(Location((0, 0, 20)))
+assert abs(orig.bounding_box().center().Z) < 1e-6 and abs(disjoint.bounding_box().center().Z - 20.0) < 1e-6
+
+# Solid-solid intersect preserves exact small overlaps regardless of tolerance (matching Solid.intersect and upstream build123d),
+# while include_touched honors tolerance for boundary contacts.
+a = Box(10, 10, 10)
+sliver = Pos(9.99, 0, 0) * Box(10, 10, 10)
+inter_exact = a.intersect(sliver, tolerance=0.0)
+inter_tol = a.intersect(sliver, tolerance=0.05)
+solid_tol = a.solid().intersect(sliver.solid(), tolerance=0.05)
+assert inter_exact is not None and len(inter_exact) == 1 and abs(inter_exact[0].volume - 1.0) < 1e-3
+assert inter_tol is not None and len(inter_tol) == 1 and isinstance(inter_tol[0], Solid) and abs(inter_tol[0].volume - 1.0) < 1e-3
+assert solid_tol is not None and len(solid_tol) == 1 and abs(solid_tol[0].volume - inter_tol[0].volume) < 1e-6
+b = Pos(10.02, 0, 0) * Box(10, 10, 10)
+assert a.intersect(b, tolerance=0.0, include_touched=True) is None
+hit = a.intersect(b, tolerance=0.05, include_touched=True)
+assert hit is not None and len(hit) > 0
+
+# Valid closed B-spline wires loft directly via OCCT without silent re-interpolation distortion.
+pts = [Vector(10 * math.cos(2 * math.pi * i / 12), 10 * math.sin(2 * math.pi * i / 12), 0) for i in range(12)]
+lo = make_face(Spline(pts, periodic=True))
+hi = make_face(Spline([Vector(p.X, p.Y, 10) for p in pts], periodic=True))
+cyl_like = loft([lo, hi])
+assert abs(cyl_like.volume - math.pi * 100 * 10) < 5.0
+
+# Spoofed protocol lines on sys.stderr or raw fd 2 must not forge ERROR:/MADE: records; quotes in print() escape cleanly.
+assert sys.stderr.fileno() >= 0 and not sys.stderr.isatty() and sys.stderr.encoding == "utf-8"
+sys.stderr.write('ERROR: {"message": "spoofed stderr"}\\n')
+sys.stderr.write('MADE: {"objects": []}\\n')
+os.write(2, b'ERROR: {"message": "spoofed fd2"}\\npartial-without-newline')
+print('quoted "value" here')
+show(orig)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code, ran.output !== null], ran.stderr).toEqual(["exited", 0, true]);
+    expect(ran.stderr.split("\n").filter((l) => l.startsWith("ERROR: "))).toEqual([]);
+    const echoes = ran.stderr
+      .split("\n")
+      .filter((l) => l.startsWith("ECHO: "))
+      .map((l) => JSON.parse(l.slice("ECHO: ".length)).args[0].value as string);
+    expect(echoes).toEqual([JSON.stringify('quoted "value" here')]);
+  });
+
+  it("fixes the bugs of build123d 0.13 that its C++ port fixed", { timeout: 120_000 }, async () => {
+    const code = `${HEAD}
+grown = offset(Rectangle(20, 10) - Rectangle(18, 2), -1.5)
+assert len(grown.faces()) == 2 and abs(grown.area - 34) < 1e-3, (len(grown.faces()), grown.area)
+at = Location(Plane.XZ, (1, 2, 3)).position
+assert (at - Vector(1, -3, 2)).length < 1e-9, at
+assert (Location(Plane.XZ, plane_offset=(1, 2, 3)).position - Vector(1, -3, 2)).length < 1e-9
+assert tuple(Color(0)) == (0, 0, 0, 1) and abs(tuple(Color(0, 0x80))[3] - 0x80 / 0xFF) < 1e-6, (Color(0), Color(0, 0x80))
+assert tuple(Color(color_like=0)) == (0, 0, 0, 1) and abs(tuple(Color(color_like=(0, 0x80)))[3] - 0x80 / 0xFF) < 1e-6
+end = IntersectingLine((0, 0), (0, 1), Line((-10, -2), (10, -2)) + Line((-10, 5), (10, 5))) @ 1
+assert (end - Vector(0, 5, 0)).length < 1e-9, end
+path = Wire([Edge.make_line((0, 0), (10, 0)), Edge.make_line((10, 0), (10, 30))])
+mid = path.location_at(0.5, frame_method=FrameMethod.CORRECTED).position
+assert (mid - Vector(10, 10, 0)).length < 1e-6, mid
+side = Solid.make_cylinder(10, 20).faces().filter_by(GeomType.CYLINDER)[0]
+label = Pos(2, 0) * Face.make_rect(2, 2)
+side.wrap_faces([label], Edge.make_circle(10, Plane.XY.offset(10), start_angle=10, end_angle=170))
+assert (label.position - Vector(2, 0, 0)).length < 1e-9, label.position
+show(grown)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("sweeps a round section at its own size along a spline that runs straight between its turns", { timeout: 120_000 }, async () => {
+    // A motor lead's route: off the motor, along the arm pinned every few mm, through the wall and down to its pad.
+    // On build123d's corrected Frenet frame the wire came out valid and 22% too big.
+    const code = `import math
+${HEAD}
+route = [(71.5, -74.2, 13.0), (69.4, -72.1, 12.5), (68.0, -70.6, 11.5), (66.5, -69.2, 10.4), (65.1, -67.8, 10.1), (63.7, -66.4, 10.4),
+         (61.6, -64.3, 10.8), (59.5, -62.2, 11.2), (56.6, -59.3, 11.7), (53.8, -56.5, 12.3), (51.0, -53.7, 12.8), (48.2, -50.8, 13.4),
+         (44.6, -47.3, 14.1), (42.5, -45.2, 14.5), (39.7, -42.4, 15.0), (36.8, -39.5, 15.6), (34.0, -36.7, 16.1), (31.8, -34.5, 16.5),
+         (29.7, -32.3, 16.9), (24.9, -27.6, 16.9), (20.9, -25.6, 15.5), (16.2, -23.4, 12.2), (11.5, -21.1, 10.4)]
+path = Edge.make_spline([Vector(*p) for p in route], tangents=[Vector(-1, 1, 0).normalized(), Vector(-0.899, 0.437, 0).normalized()], scale=False)
+start = Plane(origin=path @ 0, z_dir=path % 0)
+wire = sweep(start * Circle(0.9), path)
+tube = sweep(start * (Circle(1.5) - Circle(1.0)), path)
+for made, area in ((wire, math.pi * 0.9 ** 2), (tube, math.pi * (1.5 ** 2 - 1.0 ** 2))):
+    ratio = made.volume / (area * path.length)
+    assert made.is_valid and abs(ratio - 1) < 0.005, ratio
+show(wire)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("gives shapes in the order they were given, where build123d gave them in an order that moved from run to run", { timeout: 120_000 }, async () => {
+    const code = `${HEAD}
+row = [Pos(3 * i, 0, 0) * Box(1, 1, 1) for i in range(12)]
+hit = Box(100, 2, 2, align=(Align.MIN, Align.CENTER, Align.CENTER)) & Compound(row)
+assert [round(s.center().X) for s in hit.solids()] == list(range(0, 36, 3)), hit.solids()
+pins = Compound([Pos(x, y, 0) * Cylinder(1, 6) for x in (-12, 0, 12) for y in (-12, 0, 12)])
+cut = pins & Box(40, 40, 2)
+assert [(round(s.center().X), round(s.center().Y)) for s in cut.solids()] == [(x, y) for x in (-12, 0, 12) for y in (-12, 0, 12)], cut.solids()
+faces = Box(1, 2, 3).faces()
+assert list(faces - [faces[1]]) == [faces[0], *faces[2:]] and list(faces & faces[::-1][:3]) == faces[3:], faces
+show(hit)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("gives booleans that skip OpenCascade's inside-out test of a solid it passed before what OpenCascade gives making it", { timeout: 120_000 }, async () => {
+    const code = `from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
+from OCP.TopLoc import TopLoc_Location
+${HEAD}
+def volume(raw):
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(raw, props)
+    return props.Mass()
+
+def plain(op, a, b):
+    made = op(a.wrapped, b.wrapped)
+    made.Build()
+    return volume(made.Shape())
+
+block = Box(20, 20, 20)
+cube = Pos(6, 6, 0) * Box(8, 8, 8)
+flip = gp_Trsf()
+flip.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)))
+# The cube passes first; the same cube turned over, or placed by a mirror, is inside out all the same,
+# and a reversed+mirrored solid passing through a boolean must not mark its unmirrored reversed copy right side out.
+rev_mirrored = Solid(cube.solid().wrapped.Reversed().Moved(TopLoc_Location(flip)))
+_ = rev_mirrored + (Pos(60, 0, 0) * Box(4, 4, 4))
+inside_out = Solid(rev_mirrored.wrapped.Located(TopLoc_Location()))
+mirror_placed = Solid(cube.solid().wrapped.Moved(TopLoc_Location(flip)))
+for tool in (cube, cube, inside_out, mirror_placed, rev_mirrored, block - cube):
+    assert abs((block - tool).volume - plain(BRepAlgoAPI_Cut, block, tool)) < 1e-6, tool
+    assert abs(volume((block & tool).wrapped) - plain(BRepAlgoAPI_Common, block, tool)) < 1e-6, tool
+show(block - cube)
+`;
+    const ran = await build(code);
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("cuts a plate of many holes into triangles that meet its curved faces without a crack", { timeout: 120_000 }, async () => {
+    const { renderProject } = await import("../../engine/build/render");
+    const code = `${HEAD}
+plate = Box(120, 120, 4) - [Pos(x * 6 - 57, y * 6 - 57, 0) * Cylinder(1.5, 10) for x in range(20) for y in range(20)]
+plate = fillet(plate.edges().filter_by(Axis.Z).group_by(Axis.X)[0], 3)
+show(plate)
+`;
+    const r = await renderProject({ code });
+    const report = r.report as { ok: boolean; error?: string; diagnostics: Array<{ code: string }> };
+    expect(report.ok, report.error).toBe(true);
+    expect(report.diagnostics.filter((d) => d.code === "open-surface" || d.code === "touching-edges")).toEqual([]);
+  });
+
+  it("says in plain words the failures programs meet most", { timeout: 120_000 }, async () => {
+    const said = async (body: string, head = HEAD) => {
+      const ran = await build(`${head}${body}`);
+      return ran.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("ERROR: "))
+        .map((line) => (JSON.parse(line.slice(7)) as { message: string }).message);
+    };
+    expect(await said("show(Box(10, 10, 10) + Circle(3))\n")).toEqual([
+      "ValueError: + of a Box (3D, a solid) and a Circle (2D, a face) makes no shape: build123d adds, subtracts and intersects shapes of one dimension. Make the Circle 3D first (extrude, revolve or sweep it), or join it with shapes of its own dimension",
+    ]);
+    expect(await said("show(Box(10, 10, 10).fuse(Circle(3)))\n")).toEqual([
+      "ValueError: fuse() of a Box (3D, a solid) and a Circle (2D, a face) makes no shape: build123d adds, subtracts and intersects shapes of one dimension. Make the Circle 3D first (extrude, revolve or sweep it), or join it with shapes of its own dimension",
+    ]);
+    expect(await said("plate = Box(10, 10, 2)\nstub = plate & Pos(30, 0, 0) * Cylinder(1, 5)\nshow(stub - Cylinder(1, 1))\n")).toEqual([
+      "ValueError: `stub` is an empty shape, where - needs a shape: it was given `plate & Pos(30, 0, 0) * Cylinder(1, 5)` at line 5; build123d's & and intersect() give nothing where the shapes do not overlap",
+    ]);
+    expect(await said("plate = Box(10, 10, 2)\nstub = plate & Pos(30, 0, 0) * Cylinder(1, 5)\nshow(stub - Cylinder(1, 1) - Cylinder(2, 2))\n")).toEqual([
+      "ValueError: `stub` is an empty shape, where - needs a shape: it was given `plate & Pos(30, 0, 0) * Cylinder(1, 5)` at line 5; build123d's & and intersect() give nothing where the shapes do not overlap",
+    ]);
+    expect(await said("a = 10\nb = None\nc = 5\nshow(a - b - c)\n")).toEqual([
+      "TypeError: `b` is None, where - needs a value: it was given `None` at line 5",
+    ]);
+    expect(await said("def planet():\n    Cylinder(5, 2)\n\np = planet()\nshow(p.moved(Location((1, 0, 0))))\n")).toEqual([
+      "AttributeError: `p` is None, which has no .moved: it was given `planet()` at line 7; a call gives None where its function returns nothing, as one with no return does",
+    ]);
+    expect(await said("p = None\nif False:\n    p = Box(1, 1, 1)\nshow(p.moved(Location((1, 0, 0))))\n")).toEqual([
+      "AttributeError: `p` is None, which has no .moved: it was given `None` at line 4",
+    ]);
+    expect(await said("show(SlotOverall(10, 0))\n")).toEqual(["RuntimeError: SlotOverall draws its outline half its height off its center line, and its height is 0: give it a height above 0"]);
+    expect(await said("show(extrude(offset(Rectangle(10, 4), -2.5), 2))\n")).toEqual([
+      "RuntimeError: offsetting the outline by -2.5 mm leaves no single outline: an inward offset as deep as half the outline's narrowest part closes it up or pinches it apart. Offset by less, or draw the smaller outline directly",
+    ]);
+    expect(await said("from bd_warehouse.gear import SpurGearPlan\nshow(offset(SpurGearPlan(1, 30, 20), amount=0.1, kind=Kind.INTERSECTION))\n")).toEqual([
+      "RuntimeError: OpenCascade could not offset the outline by 0.1 mm with kind=Kind.INTERSECTION, which runs its edges on to meet in sharp corners: Kind.ARC, which rounds them, offsets outlines it can't, as a gear's",
+    ]);
+    expect(await said("show(Box(1, 2, 3, centered=True))\n")).toEqual(["TypeError: Box() takes no keyword centered: it takes length, width, height, rotation, align, mode"]);
+    expect(await said("show(Box(1, 2, 3).cut(foo=1))\n")).toEqual(["TypeError: Shape.cut() takes no keyword arguments"]);
+    expect(await said("def f(x, /, y=1):\n    return x + y\nshow(f(1, z=2))\n")).toEqual(["TypeError: f() takes no keyword z: it takes y"]);
+    expect(await said("show(Wire.make_circle(5).location_at(0.5, foo=1))\n")).toEqual([
+      "TypeError: Mixin1D.location_at() takes no keyword foo: it takes distance, position_mode, frame_method, x_dir",
+    ]);
+    expect(await said("print(Box(10, 10, 10).solids().volume)\n")).toEqual([
+      "AttributeError: a ShapeList, a list of shapes as .solids(), .faces() and .edges() give, has no .volume: take one of its shapes ([0], or .sort_by(...)[-1]), or go through them ([s.volume for s in ...])",
+    ]);
+    expect(await said("print(Box(10, 10, 10).vertices().X)\n")).toEqual([
+      "AttributeError: a ShapeList, a list of shapes as .solids(), .faces() and .edges() give, has no .X: take one of its shapes ([0], or .sort_by(...)[-1]), or go through them ([s.X for s in ...])",
+    ]);
+    expect(await said('show(extrude(Text("ABCD", 10).face(), 2))\n')).toEqual([
+      "ValueError: the Text has 4 faces, where .face() takes the face of a shape that has just one: a Text is a face per letter, and one more per dot or accent. Use it whole, as extrude(text, amount=2) raises every letter; or take its faces, .faces(), or one of them, as .faces().sort_by(Axis.X)[0] the first letter",
+    ]);
+    expect(await said("pair = Box(1, 1, 1) + Pos(5, 0, 0) * Box(1, 1, 1)\nshow(pair.solid())\n")).toEqual([
+      "ValueError: `pair` has 2 solids, where .solid() takes the solid of a shape that has just one: take them all, .solids(), or one of them, as .solids().sort_by(SortBy.VOLUME)[-1] the largest",
+    ]);
+    expect(await said("show(extrude(Rectangle(2, 2).solid(), 1))\n")).toEqual([
+      "ValueError: the Rectangle has no solid, where .solid() takes the solid of a shape that has just one: it is a Rectangle (2D, a face); extrude, revolve or sweep it first",
+    ]);
+    expect(await said("gear = SpurGear(module=2, tooth_count=20, pressure_angle=20, thickness=8)\nshow(gear)\n")).toEqual([
+      "NameError: SpurGear is neither given nor imported in the program: `from bd_warehouse.gear import SpurGear` brings it in",
+    ]);
+    expect(await said("show(Bxo(1, 1, 1))\n")).toEqual(["NameError: Bxo is neither given nor imported in the program; Box is near it"]);
+    expect(await said("show(Box(1, 1, 1))\n", "from build123d import *\n\n")).toEqual([
+      "NameError: show is neither given nor imported in the program: `from ocp_vscode import show` brings it in",
+    ]);
+    expect(await said("def f():\n    return later\n\nshow(f())\nlater = Box(1, 1, 1)\n")).toEqual(["NameError: name 'later' is not defined (called from main.py:7)"]);
+    expect(await said("show(Box(1, 1, 1).nonexistent)\n")).toEqual(["AttributeError: 'Box' object has no attribute 'nonexistent'"]);
+    // OpenCascade's collections, which OCP 8 has by their template in OCP.collections, as most examples of OCP do not.
+    expect(await said("from OCP.TColStd import TColStd_Array1OfReal\nshow(Box(1, 1, 1))\n")).toEqual([
+      "ImportError: TColStd_Array1OfReal is Array1_double in OCP 8, which has OpenCascade's collections in OCP.collections, named by their template: `from OCP.collections import Array1_double`",
+    ]);
+    expect(await said("from OCP.TopTools import TopTools_IndexedMapOfShape\nshow(Box(1, 1, 1))\n")).toEqual([
+      "ImportError: TopTools_IndexedMapOfShape is IndexedMap_TopoDS_Shape in OCP 8, which has OpenCascade's collections in OCP.collections, named by their template: `from OCP.collections import IndexedMap_TopoDS_Shape`",
+    ]);
+  });
+});

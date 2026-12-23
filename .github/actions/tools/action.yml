@@ -1,0 +1,52 @@
+# What the tests run on beside the packages: the C++ engine and its toolchain, Python with build123d, and OrcaSlicer.
+# Each is kept in the workflow cache by what it is made from, and made anew where the cache has none: each setup
+# script goes over what is there, and leaves it where it is this checkout's.
+name: Tools
+description: Sets up the engine, build123d and OrcaSlicer
+
+runs:
+  using: composite
+  steps:
+    # Apart from the engine built with it: it is large, and seldom changes.
+    - name: The engine's toolchain
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          .cache/engine/toolchain
+          .cache/engine/.toolchain
+        key: toolchain-${{ hashFiles('engine/linux-64.lock') }}
+
+    - name: The engine
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          .cache/engine/libraries
+          .cache/engine/prefix
+          .cache/engine/.libraries
+          .cache/engine/.engine
+        key: engine-${{ hashFiles('engine/**', 'agpl/**', '!**/*.test.ts') }}
+        restore-keys: engine-
+
+    - name: Python and build123d
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: .cache/build123d
+        key: build123d-${{ hashFiles('build123d/**') }}
+        restore-keys: build123d-
+
+    - name: OrcaSlicer
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: .cache/orcaslicer
+        key: orcaslicer-${{ hashFiles('scripts/orcaslicer/**') }}
+
+    - name: The one system library OrcaSlicer needs that GitHub's machines lack
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends libegl1
+
+    - name: Make what is missing
+      shell: bash
+      run: |
+        pnpm setup:engine
+        pnpm setup:build123d
+        pnpm setup:orca

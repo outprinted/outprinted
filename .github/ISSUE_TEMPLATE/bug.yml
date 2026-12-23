@@ -1,0 +1,43 @@
+name: Something is wrong
+description: The app, its tools or a part it made does not do what it should
+labels: [bug]
+body:
+  - type: textarea
+    id: asked
+    attributes:
+      label: What did you do, or ask your agent for?
+      description: Your words to the agent, or the steps in the app. Where a part shows it, its main.py helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: came
+    attributes:
+      label: What came of it, and what did you expect?
+      description: An error as it reads, or a picture.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In Settings, About.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows, Windows with WSL, macOS, Linux]
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Coding agent
+      description: Which one, and its version, where one was at work.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Where the app did not start, the end of ~/.outprinted/runtime/desktop.log (or %USERPROFILE%\.outprinted\runtime\desktop.log on Windows). Look through it first, as issues are public.
+      render: text

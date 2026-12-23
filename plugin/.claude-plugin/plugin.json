@@ -1,0 +1,25 @@
+{
+  "name": "outprinted",
+  "version": "0.2.1",
+  "description": "Describe a part to your coding agent, and print it. It designs the part, shows it to you as it takes shape, checks that it will print, slices it, and sends it to a Bambu Lab printer.",
+  "author": {
+    "name": "outprinted",
+    "url": "https://outprinted.com"
+  },
+  "homepage": "https://outprinted.com",
+  "repository": "https://github.com/outprinted/outprinted",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "3d-printing",
+    "cad",
+    "build123d",
+    "mcp",
+    "mcp-server",
+    "parametric",
+    "slicer"
+  ],
+  "displayName": "outprinted",
+  "icon": "./icon.png",
+  "privacyPolicyUrl": "https://outprinted.com/privacy",
+  "termsOfServiceUrl": "https://outprinted.com/terms"
+}

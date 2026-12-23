@@ -1,0 +1,7 @@
+#!/bin/sh
+# One author per commit, and no tool attribution: refuses any Co-Authored-By
+# trailer and any anthropic.com address in the message.
+if grep -qiE '^co-authored-by:|anthropic\.com' "$1"; then
+  echo "commit-msg: co-author trailers and tool attribution are not allowed" >&2
+  exit 1
+fi

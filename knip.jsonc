@@ -1,0 +1,62 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // A pattern's last `!` is for `--production` too, where no test stands: scripts/seams.test.ts reads that.
+  "workspaces": {
+    ".": {
+      // The Node server entry; the chat a browser test draws a part's view in (e2e/mcpapp.spec.ts).
+      "entry": ["src/server.ts!", "scripts/**/*.{ts,mjs}!", "e2e/own.ts", "e2e/fixtures/mcp-host.ts", "src/ui/cad/mcpapp/view.tsx!", "!**/*.{test,testing,setup}.{ts,tsx}!"],
+      "project": ["src/**/*.{ts,tsx,css}!", "scripts/**/*.{ts,mjs}!", "e2e/**/*.ts", "!**/*.{test,testing,setup}.{ts,tsx}!", "!src/testing/**!", "!src/**/fixtures/**!"]
+    },
+    // The product app, the scripts that make its runtime packs & release layers, and its command: the program, and what builds it.
+    "apps/product": {
+      "entry": ["*.{ts,tsx}!", "runtime/{pack,layers,try}.ts!", "command/{main,listing,build,plugin}.ts!"],
+      "project": ["*.{ts,tsx}!", "{runtime,command}/*.ts!", "!**/*.{test,testing}.ts!"]
+    },
+    // The product's desktop app: what it tells the shell of itself, which @platform/desktop bundles into the shell's
+    // programs by its path (runtime/layers.ts `SOURCE`).
+    "apps/product/desktop": {
+      "entry": ["shell.ts!"],
+      "project": ["*.ts!", "!**/*.{test,testing}.ts!"]
+    },
+    // The desktop shell any app is started by, which the apps import file by file (`exports`); its tests' app and server.
+    // Each of its files being an entry, their exports are held to what imports them, as any other file's are.
+    "packages/desktop": {
+      "entry": ["fixtures/*.{ts,mjs}"],
+      "project": ["*.{ts,tsx}!", "!**/*.{test,testing}.ts!"],
+      "includeEntryExports": true,
+      // Electron is the packaged shell host binary (`external: ["electron"]` in build.ts, typed in electron-api.d.ts).
+      "ignoreDependencies": ["electron"]
+    },
+    // An app's command, by which coding agents start it, imported file by file as the desktop's are.
+    "packages/command": {
+      "project": ["*.ts!", "!**/*.{test,testing}.ts!"],
+      "includeEntryExports": true
+    },
+    // The coding agents an app runs over ACP, imported file by file as the desktop's are.
+    "packages/agent": {
+      "project": ["**/*.ts!", "!**/*.test.ts!"],
+      "includeEntryExports": true
+    },
+    // A conversation with a coding agent, as the apps' pages hold it, imported file by file as the desktop's are.
+    "packages/chat": {
+      "project": ["**/*.{ts,tsx}!", "!**/*.test.ts!"],
+      "includeEntryExports": true
+    },
+    // What the apps' pages are made of, imported file by file as the desktop's are.
+    "packages/ui": {
+      "project": ["*.{ts,tsx}!", "!**/*.test.ts!"],
+      "includeEntryExports": true
+    },
+    // Helpers the apps and packages share, imported file by file as the desktop's are.
+    "packages/shared": {
+      "project": ["*.ts!", "!**/*.test.ts!"],
+      "includeEntryExports": true
+    }
+  },
+  // Installed on the machine, not by pnpm: src/cad/print/bambu/printer.test.ts makes its printer's certificate with
+  // openssl, scripts/capped.test.ts starts a scope with systemd-run, and
+  // src/engine/build/engine.test.ts gives the engine a container's /dev/shm with unshare, and
+  // apps/product/runtime/try.ts tries a pack in bubblewrap where it is installed,
+  // and the shell's own eval, which `pnpm dev` starts with.
+  "ignoreBinaries": ["openssl", "systemd-run", "unshare", "bwrap", "eval"]
+}

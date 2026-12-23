@@ -1,0 +1,11 @@
+{
+  "name": "desktop",
+  "version": "0.2.1",
+  "description": "The product's desktop app: what it tells @platform/desktop of itself (shell.ts) and the measuring sheet a phone opens through its door (phone.ts); its version is the desktop release's",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@platform/desktop": "workspace:*"
+  }
+}

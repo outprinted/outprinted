@@ -1,0 +1,61 @@
+# fixed texts
+words gate.again sha256:d314a67fe2e80e11c1a75fecb90bb4923ce6d5932a945d2bb83993a74fa6ce86 83 chars
+words outcome.stopped sha256:0b3f06a3cafb73a8b2eb08d461c1fca4d1cbc78ca37b6ed8939bc64e65f4f25e 128 chars
+words outcome.timeout("10-minute") sha256:e1e773a21a5a8d4ca573ae6e95d136fc4b6d82d8631705b133ddbc3d24b752f6 137 chars
+words outcome.incomplete("the latest build has no geometry") sha256:54a8830cd0aaf3d81f87d0058b6d9e0fb05e7e3ab98270711522f9022eb7adf7 74 chars
+words outcome.unchecked sha256:02f70ff6261df690dbea9c91064569cb22e0dd003b803d1aeb3923c32dd7c0e4 41 chars
+acp server {brand}_app
+acp opening sha256:215c9ffc07292b74d406c46e6bc4e14ece4978f74d4fdd7721e00c80aab51352 282 chars
+acp guide sha256:2e7d415805c100b5fe242715c231e6714d12177d60d6bd30252a3f8c36e43938 20936 chars
+
+# part
+> step: write_file main.py
+(the page is sent {"type":"data-build","data":{"label":"write_file main.py","report":{"ok":true,"build":"083b4ad6451493f0","volume":8000,"volumeCm3":8,"boundingBox":{"size":[20,20,20],"min":[0,0,0],"max":[20,20,20]},"centerOfMass":[10,10,10],"triangles":12,"bodies":1,"watertight":true,"thinnestWall":{"mm":20,"at":"(0, 6.7, 6.7)"},"parameters":["size"]}}})
+(The project was built after your changes — write_file main.py — ok.)
+volume 8000 mm³ (8 cm³) · bounding box 20 × 20 × 20 mm, from (0, 0, 0) to (20, 20, 20) · center of mass (10, 10, 10)
+1 body · watertight · thinnest wall 20 mm at (0, 6.7, 6.7)
+parameters (1): size
+> step: write_file main.py
+(the page is sent {"type":"data-build","data":{"label":"write_file main.py","report":{"ok":true,"build":"6ef5d54ff4a06149","volume":4000,"volumeCm3":4,"boundingBox":{"size":[20,20,10],"min":[0,0,0],"max":[20,20,10]},"centerOfMass":[10,10,5],"triangles":12,"bodies":1,"watertight":true,"thinnestWall":{"mm":10,"at":"(6.7, 13.3, 0)"},"parameters":["size"],"volumeChange":-4000,"sizeChange":[0,0,-10]}}})
+(The project was built after your changes — write_file main.py — ok.)
+volume 4000 mm³ (4 cm³), -4000 since the last build · bounding box 20 × 20 × 10 mm (Δ 0, 0, -10), from (0, 0, 0) to (20, 20, 10) · center of mass (10, 10, 5)
+1 body · watertight · thinnest wall 10 mm at (6.7, 13.3, 0)
+(1 more line is as in the last report you were given; build_project gives a whole one.)
+> step: the files left unbuilt
+(the page is sent {"type":"data-build","data":{"label":"the files left unbuilt","report":{"ok":true,"build":"44dfcfb6af99be2b","volume":4000,"volumeCm3":4,"boundingBox":{"size":[20,20,10],"min":[0,0,0],"max":[20,20,10]},"centerOfMass":[10,10,5],"triangles":12,"bodies":1,"watertight":true,"thinnestWall":{"mm":10,"at":"(6.7, 13.3, 0)"},"parameters":["size"],"volumeChange":0}}})
+(The project was built after your changes — the files left unbuilt — ok.)
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+> step: write_file how-to-print.md
+(Saved as a version after your changes — write_file how-to-print.md. A note is not built, so the part is as it was.)
+how-to-print.md reads {pull}, which is no parameter of the panel and nothing the program echoes, so the Print tab shows it as written: echo each by name as the guide says, or write the parameter's own name
+> a message: make this taller, with a face selected and a file added
+make this taller
+
+[The user has selected a face of the current model in the viewport: planar face, 400mm² at [10, 10, 10]. Positions are world coordinates in mm. In main.py, it is made on line 6 by `Box(size, size, size / 2, align=(Align.MIN, Align.MIN, Align.MIN))`, from the parameter size.
+The user added a file to the project with this message: [Image #1] assets/a.jpg.]
+
+# assembly, on a turn asked for a printed part
+> step: write_file main.py
+(the page is sent {"type":"data-build","data":{"label":"write_file main.py","report":{"ok":true,"build":"3f27f96d904c105a","volume":7086.9,"volumeCm3":7.1,"boundingBox":{"size":[30,30,8],"min":[0,0,0],"max":[30,30,8]},"centerOfMass":[15,15,4],"triangles":528,"bodies":2,"bodyVolumes":[5286.9,1800],"watertight":true,"thinnestWall":{"mm":2,"at":"(12, 15, 2)"},"observations":["bought: 1× magnet; 2× screw","2 separate bodies besides any colored inserts (5287 mm³ at (15, 15, 3), 30×30×6 mm; 1800 mm³ at (15, 15, 7), 30×30×2 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them"],"pieces":2,"pieceNames":["box/base","cover/lid"]}}})
+(The project was built after your changes — write_file main.py — ok.)
+volume 7086.9 mm³ (7.1 cm³) · bounding box 30 × 30 × 8 mm, from (0, 0, 0) to (30, 30, 8) · center of mass (15, 15, 4)
+2 bodies (5286.9, 1800 mm³) · 2 pieces pulled apart: box/base, cover/lid · watertight · thinnest wall 2 mm at (12, 15, 2)
+observations:
+  - bought: 1× magnet; 2× screw
+  - 2 separate bodies besides any colored inserts (5287 mm³ at (15, 15, 3), 30×30×6 mm; 1800 mm³ at (15, 15, 7), 30×30×2 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+
+# thin, on a turn asked for a printed part
+> step: write_file main.py
+(the page is sent {"type":"data-build","data":{"label":"write_file main.py","report":{"ok":true,"build":"d6402bb4bae73f84","volume":90,"boundingBox":{"size":[30,0.3,10],"min":[0,0,0],"max":[30,0.3,10]},"centerOfMass":[15,0.15,5],"triangles":12,"bodies":1,"watertight":true,"thinnestWall":{"mm":0.3,"at":"(10, 0, 6.7)"},"printing":["a wall only 0.3 mm thick at (10, 0, 6.7), thinner than one 0.4 mm extrusion line: a slicer leaves it out — make it at least 0.4 mm"]}}})
+(The project was built after your changes — write_file main.py — ok.)
+volume 90 mm³ · bounding box 30 × 0.3 × 10 mm, from (0, 0, 0) to (30, 0.3, 10) · center of mass (15, 0.15, 5)
+1 body · watertight · thinnest wall 0.3 mm at (10, 0, 6.7)
+printing advice:
+  - a wall only 0.3 mm thick at (10, 0, 6.7), thinner than one 0.4 mm extrusion line: a slicer leaves it out — make it at least 0.4 mm
+
+# broken
+> step: write_file main.py
+(the page is sent {"type":"data-build","data":{"label":"write_file main.py","report":{"ok":false,"build":"447e9da73672a7dc","error":"SyntaxError: '(' was never closed, at line 4: `show(Box(10, 10, 10)`","note":"The program did not build, so there is no part to show yet; the program is kept for you to repair."}}})
+(The project was built after your changes — write_file main.py — it did not build.)
+error: SyntaxError: '(' was never closed, at line 4: `show(Box(10, 10, 10)`
+The program did not build, so there is no part to show yet; the program is kept for you to repair.

@@ -1,0 +1,52 @@
+# The app is the root, the product packaging is in apps/product, and what is no
+# app's own (desktop shell, coding agents, chat UI, UI kit, shared helpers) in packages/.
+packages:
+  - apps/*
+  - apps/product/desktop
+  - packages/*
+allowBuilds:
+  lightningcss: true
+
+# What more than one workspace depends on, one version for all ("catalog:" in
+# their package.json).
+catalog:
+  "@agentclientprotocol/codex-acp": 2.2.2
+  "@agentclientprotocol/sdk": 1.8.0
+  "@modelcontextprotocol/client": 2.5.0
+  "@tanstack/react-query": ^5.104.1
+  diff: 9.0.0
+  lucide-react: ^1.53.0
+  react: ^19.3.0
+  rolldown: ^1.2.13
+  sharp: 0.35.6
+  use-stick-to-bottom: ^1.1.6
+
+# A package version is installed only once it has been public for five days
+# (minutes), so a hijacked release is usually pulled before it reaches us.
+# scripts/bump.ts holds the other pins to the same age.
+minimumReleaseAge: 7200
+
+# Security patches for transitive dependencies whose parents pin older ranges.
+overrides:
+  body-parser: ">=2.4.0 <3"
+  cross-spawn: ">=7.1.2 <8"
+  fast-uri: ">=3.1.9 <4"
+  hono: ">=4.13.27 <5"
+  "@hono/node-server": ">=2.1.13 <3"
+  ip-address: ">=10.7.7 <11"
+  parse5: ">=8.1.1 <9"
+  qs: ">=6.17.2 <7"
+  semver: ">=7.8.6 <8"
+  zod: ">=4.6.7 <5"
+
+# The coding agents a person runs over ACP
+# (packages/agent/acp) are the ones already on their
+# machine: the Codex adapter is told where that agent is, so the copy of Codex
+# it brings with it, hundreds of megabytes a platform, is never installed.
+ignoredOptionalDependencies:
+  - "@openai/codex-linux-x64"
+  - "@openai/codex-linux-arm64"
+  - "@openai/codex-darwin-x64"
+  - "@openai/codex-darwin-arm64"
+  - "@openai/codex-win32-x64"
+  - "@openai/codex-win32-arm64"

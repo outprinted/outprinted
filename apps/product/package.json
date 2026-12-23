@@ -1,0 +1,21 @@
+{
+  "name": "product",
+  "description": "The product: an app whose parts are Python programs on build123d, named by its brand.json: its Vite config, and the scripts that run, build and deploy it",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "eval \"$(bash ../../scripts/printer-env.sh)\"; name=dev.$(node -p 'require(\"./brand.json\").id'); if [ -f ../../.git ]; then portless run --name $name vite dev; else portless run --name $name --app-port 3010 vite dev; fi",
+    "build": "vite build",
+    "pack:runtime": "node runtime/pack.ts",
+    "pack:command": "node command/build.ts",
+    "write:plugin": "node command/plugin.ts"
+  },
+  "dependencies": {
+    "@platform/agent": "workspace:*",
+    "@platform/command": "workspace:*",
+    "@platform/desktop": "workspace:*",
+    "@platform/shared": "workspace:*",
+    "sharp": "catalog:"
+  }
+}

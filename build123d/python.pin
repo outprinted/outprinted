@@ -1,0 +1,7 @@
+# Standalone CPython (astral-sh/python-build-standalone install_only_stripped),
+# installed by build123d/setup.sh into .cache/build123d/python.
+version 3.13.11
+release 20260114
+linux-64 https://github.com/astral-sh/python-build-standalone/releases/download/20260114/cpython-3.13.11%2B20260114-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz 0fe209ef6f7b6afd3f041b8417061ce72ada69c2c53d84677ce48bdce3ee7f0b
+osx-arm64 https://github.com/astral-sh/python-build-standalone/releases/download/20260114/cpython-3.13.11%2B20260114-aarch64-apple-darwin-install_only_stripped.tar.gz 83402623274b642808c5786b70ed4222c3739d8fa7a17028664c8d1adfb92256
+win-64 https://github.com/astral-sh/python-build-standalone/releases/download/20260114/cpython-3.13.11%2B20260114-x86_64-pc-windows-msvc-install_only_stripped.tar.gz f9bfae81d2efae1e0340350280549a28015670c0f19a4d999071b7b3662e92a9

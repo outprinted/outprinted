@@ -1,0 +1,30 @@
+[
+  {
+    "id": "wall-bracket",
+    "title": "Wall bracket",
+    "prompt": "A shelf bracket for the wall: an L shape with a gusset in the middle and two countersunk screw holes for M4 screws, about 70 mm tall and 60 mm deep.",
+    "description": "An L-shaped shelf bracket with a gusset and two countersunk screw holes, filleted where the arm meets the wall. Every dimension is a slider, and the screw holes keep their place from the plate's sides and top at any size.",
+    "suggestion": "Drag Width to 80 mm and watch the screw holes follow the plate's sides"
+  },
+  {
+    "id": "threaded-jar",
+    "title": "Threaded jar",
+    "prompt": "A small round jar with a screw-on lid, 60 mm across, printable, with the lid as a separate piece that actually threads on.",
+    "description": "A jar with an ISO thread on its neck and a lid with the matching inside thread, made with bd_warehouse's threads. The two pieces are an assembly: pull the lid off with Explode.",
+    "suggestion": "Drag Explode to lift the lid off, then change the diameter and see both threads follow"
+  },
+  {
+    "id": "two-color-coaster",
+    "title": "Two-color coaster",
+    "prompt": "A round drinks coaster with a star and a ring inlaid in a second color, so I can print it in two filaments.",
+    "description": "A coaster with a ring and a star inlaid as parts of their own, each in its pocket a hair larger than it, ready for a two-filament print from the 3MF export.",
+    "suggestion": "Set the star's points to 8, then pick a new inlay color"
+  },
+  {
+    "id": "pillbox",
+    "title": "Pill box",
+    "prompt": "A pill organizer with a tray, a removable divider insert with compartments, and a lid that fits over the top, each piece in its own color.",
+    "description": "A three-piece pill organizer: a tray, a divider insert and a lid, each clearing the next so they print separately. Change the grid and every piece resizes to fit.",
+    "suggestion": "Set columns to 7 for a week, then drag Explode to see the insert and lid lift out"
+  }
+]

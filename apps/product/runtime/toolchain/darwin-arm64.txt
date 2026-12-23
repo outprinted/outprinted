@@ -1,0 +1,11 @@
+# What a Mac's runtime pack carries of its toolchain (pack.ts `toolchainKept`):
+# every file of .cache/engine/toolchain that one of these paths names, from
+# .cache, `*` any name, `**` any folders; the rest is left out. Only the shared
+# libraries cad-engine, print-agpl, Manifold, and Clipper2 load at runtime,
+# plus their licenses.
+engine/toolchain/lib/libc++*.dylib
+engine/toolchain/lib/libtbb*.dylib
+engine/toolchain/lib/libpng16*.dylib
+engine/toolchain/lib/libjpeg*.dylib
+engine/toolchain/lib/libz*.dylib
+engine/toolchain/share/licenses/**

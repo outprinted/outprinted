@@ -1,0 +1,5 @@
+# Open CASCADE Technology's source, the version cadquery-ocp-novtk (requirements.lock) carries:
+# the wheel bundles conda-forge's occt build, which is made from this archive. Its libraries ship
+# with the app under LGPL-2.1, whose section 4 asks that their source be offered from where the
+# app is, so apps/product/runtime/sources.ts mirrors it to GitHub Releases on brand.json's repo.
+source https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V8_0_1.tar.gz 0d6913eae4bcc09a3653ceced6dda1aec11c35a1513d4c06762c9b002092c68a

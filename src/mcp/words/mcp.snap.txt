@@ -1,0 +1,309 @@
+# fixed texts
+server {brand} 1.1.0
+instructions sha256:5d55dc66d572f796d134f8750533b96548bbae170e9a5b41e80816d11140cee2 1569 chars
+guide building sha256:49a1eb347e637c117585314ab86698c2df2102be3286662256dce15079922c92 425 chars
+guide document sha256:8d737d1e56ebadff59fee11954a39ec53a82cbd1439de8acfc39fb8b0cd5d3cb 3249 chars
+guide work sha256:255a0cebccaae34a104eaa441bbe770a365b29c8854eeeddd02b12149222eac3 2697 chars
+guide units sha256:3c0cb24634f81daffb509b6b1ec1b33f9e118d8fbfdf2efdbc6cd6d29c97b157 208 chars
+guide build123d sha256:56246d8065cd75b35639a3aa173275fb2d33ea6a715431b4b5eb237004162985 5872 chars
+guide parameters sha256:18b827305c39426e7aabc5d9c0deabe288534e08c6f4415a7e320ba67c73f636 4509 chars
+guide assembly sha256:d2e9d68956093852498986db23f728140d50f52e8e57a4764bc977224628ab30 3456 chars
+guide projects sha256:1327f2b41cee2820ee9bef6474d4dfc78a46ff4598f6c6810b7661ea191f38db 1726 chars
+guide motion sha256:d218cb6102c8b215c18f5a90dcb38fb633fe4551a0a0258ecf91c716a0efdaa8 2959 chars
+guide checks sha256:593c543eea7ffe701185b28f661bd1fb6a62af33447a6e546a2990d21d3c668b 1408 chars
+guide libraries sha256:03d97f1353fc06d5e3d82daa86dcb55c6ed4db60579ae571af656764153c0325 1426 chars
+guide photo sha256:21adc44cd00a83de989a46143081cebca206548831f5bbf7f8f33b16ea85e3f0 1220 chars
+guide drawings sha256:cadad8c4ae7f8cbe910a47e82640be38a6700f25122ca1344c3beaabd39a32bb 607 chars
+guide models sha256:3925e4b5d3b736203651c84815896a70718d73adac3e1dffe96401e76056370e 1662 chars
+guide fitting sha256:9c39220bd26c48d3c9e2c4a4ea796270449076fb13b6639480b3e40903e2f6bb 344 chars
+guide measuring sha256:fb9b80f53f44e60ae75c2906710c001cec4ec1b758a289a49057f17b8112ab80 1870 chars
+guide defaults sha256:dd50e8606e39408840f633a7b9a392434f310ae874e936c1c0688b731eac0ea9 3000 chars
+guide bought sha256:acabc2f0505b376bd0e9648ba4a982f2d53206df2258f8a8ba9e027ddeae5b02 1648 chars
+guide print sha256:f7d51a1de9ccd5abfdead3310f52a2bc4ff1ed475046fc8f1f9d02e9bc2f1b06 7668 chars
+guide inventory sha256:1ad0408bc245a38feff5b4d79c1ba0868552a59c0b44d744a4c2d3e1c7927fa9 883 chars
+guide talking sha256:50e46cbdcd3a12c43b729550fd8e209cbae8a4c9d08e2a8a9ecdd0f1739c50b4 321 chars
+guide reporting sha256:b0f1ce621f4947d6194c56ddc0aed40bdbd7cc545cefb5461ebdd3ecaaa97be8 851 chars
+read_guide sha256:4b0737f1a9a5830c6451c3abcd75ff3b20caa43d7b21f91fe721a1896758b7ea 20520 chars
+prompt modeling-guide sha256:f89b467f8922a239f639faa0e1e58d27093b195dde83eb7bcc53be96629fa56a 186 chars
+prompt fix sha256:b68e6ec4e70ad292d0c7cf7f334dcddd774a14af02ebf000d4af5f4f787e177e 223 chars
+prompt adversarial-review sha256:8b388ac1cd003507653de9fc3c85f322313e6f6ca0e2b095c5577a0f520a1aca 420 chars
+prompt shop sha256:0ddce0dbc5ad7f3eae9f30f921d9c5f3693e3a41ae5889f7e5f15a7310357330 377 chars
+prompt ams sha256:4bce49d165cef3276764404775031369cec1e3b9404abfe55df226e0eb07ea7d 223 chars
+prompt modeling-guide's text sha256:4b0737f1a9a5830c6451c3abcd75ff3b20caa43d7b21f91fe721a1896758b7ea 20520 chars
+resource templates sha256:a7a26a285f7966d988d7cadde3f6c6a54e76b1236c204d55c491a11ea646dc88 188 chars
+
+# tools over HTTP
+tool build_project description:99bec0d980c2402eaae6d9b0dea7692c6b56a7138288ee1212af73d7f72ab0cf schema:0b69683aa158cb6f042d95f7892f09ebb2e2c9bbdb7d796aaf67f52059a09360 {"destructiveHint":false,"openWorldHint":false}
+tool check_params description:a7ce79799d98a09a3ec7b1e19c9c734ea6aa95fc92771c1588866ba7ba09325f schema:8f316858c4905b6b56a8883811b313ce05fa9346c595d9adbf863543ffa3d570 {"readOnlyHint":true,"openWorldHint":false}
+tool check_motion description:11559c65d7cb284fe31b465dba775c98feee20cb9b76161c99fa120180f1f9ff schema:f1d065ce10da6ae397b7f26968b4eba0e3ac03a8e5b362c339e4c8b1bae57bd8 {"readOnlyHint":true,"openWorldHint":false}
+tool check_print description:78367581afa018a6bbf7f16e0f783f801592e9324d4ac2d3b06fc0bb11ce4d8d schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
+tool test_print description:a2a8c71ed73754f43dc5b49ec8e15a500a5fc0d3473d7b67461efaaaf2c617f6 schema:0ab0a043e8d9cf8f365fbbad93b3c20dc767c17544884ebd107848f0cd5fb5b8 {"destructiveHint":false,"openWorldHint":false}
+tool send_print description:a5edede6d005f44206b46f5611dc5e0206bfe67a4235c14797ec801cbadd5f08 schema:50cc0ad4de23e2f180444f3adf8de2b4e17828e0d57c693ff3da25967d7a3653 {"destructiveHint":false,"openWorldHint":false}
+tool printer_status description:f5cabb81006e03d7b40b2cb4124aa25b03ea8594212d70c960c7ed7f480ffd3b schema:267fb94fc730ed54c99f88e5c470bede45ca52efc3fb1927d8985fd16c583e88 {"readOnlyHint":true,"openWorldHint":false}
+tool printer_camera description:aa0b63c4adb389f4d2f5832b076b0657e16d5e7a6b74e852928ea0e842069fb1 schema:267fb94fc730ed54c99f88e5c470bede45ca52efc3fb1927d8985fd16c583e88 {"readOnlyHint":true,"openWorldHint":false}
+tool printer_control description:67f438233d68bbc101b25da65b4861de9ccd3608d80faf3c098009a39e9540c5 schema:da3ee7b1a166df34616af65af96a0f60aee97fa17342592b8e2a95ef63c446f5 {"destructiveHint":false,"openWorldHint":false}
+tool export_model description:595c6139b610df6079a5e93412028e7e08506abec1eef668f5e56e269b069092 schema:70ce9b9c48dec57e95539940864763f46552ea98d4ceadf5385ce5b9b6818df2 {"readOnlyHint":true,"openWorldHint":false}
+tool library_docs description:9a4cc9c4533bd1c68e8ce1e05ef4cabddefc697ee0fc1d7fe9761d46faaf1b67 schema:b966f4f1c9844678fbfa5ff492301a2322aa8150e792f32e82dd3f0a8ecdd7da {"readOnlyHint":true,"openWorldHint":false}
+tool offer_kit description:dd13d35d9b703e0720ceee45214fdda81fd5e90f20c825fd79e08baced068b50 schema:031a9c0a2ab36cdf4cc2767b99dd4f801b7a17a2cd7ff1b3e7653fabae4a6067 {"destructiveHint":false,"openWorldHint":false}
+tool measure description:e856ec517af931ef9091fd39099e48fb07b0b827fd721a00be659119f51a7568 schema:b0ea89e3be3dc3003ffcb0c88bd27c34a2da1e262d5bc9f26c0f9296c3712a94 {"destructiveHint":false,"openWorldHint":false}
+tool add_file description:9616e233091389ff0451d0781f1c68c2a5f78121369f3fdd5f99795952401315 schema:7bad77a9d179c4b4f44f49a5c319e91a6182714dbcefe465e8922d0e90b05011 {"destructiveHint":false,"openWorldHint":false}
+tool import_model description:beb5ce8d0b164d3a07ae1735a76844505ce8b523b0e4395488bd560bee94ec12 schema:d17fcce1753da2b5605f0dc14d3c9257c76422418c15c747c2aa36ef905832c5 {"destructiveHint":false,"openWorldHint":false}
+tool compare_model description:a8c67233946ca41261c841eadf81af56a82a63dfab76a09d3a68bfcb5a3b78e9 schema:10e5e9f3cedc10861dfb6776e63db222956b459c12dcc7e536bee97195bec870 {"readOnlyHint":true,"openWorldHint":false}
+tool set_param description:d4b8ab7825b14545c5731d158222321a6c63370ca9c7ca6ff37f6a15838abae4 schema:af54cd141600439962c7d14359dd2717f69cfcff385e0b0c592bb45b482610c8 {"destructiveHint":false,"openWorldHint":false}
+tool look description:69340129c4e2c7ae1c5189644fecd324f5115376d932dbe51a194f11ea2595bf schema:331e08a32a0cc65eec75dd794a2ee00572c856b59332034a72b241889117c0af {"readOnlyHint":true,"openWorldHint":false}
+tool read_drawings description:27d91decd1abfe8428e1c15e13e973ba4f5b67012087f5e916d8d40f1a99e1f9 schema:7ec68de7553436b23be96ad3c709cf230db4cd76815bea662faa203d464b2ff1 {"readOnlyHint":true,"openWorldHint":false}
+tool draw_on_part description:2d77354ccbc912e49f19ab41bb5f0da4eb147ab0d1b4f5d497da35116334f1e7 schema:29bde291af39cbfcc005c0fc3be67ff643682aa7b4ae3d61dc6d5f129a3c314b {"destructiveHint":false,"openWorldHint":false}
+tool history description:54b87e881000ce0054919534fc1a1c7245e34c8183cc248dcd8fab6b8a66c691 schema:335899473fd5e6e7a32b721816397686a4d6f718e775fdcefcd15daf9c2a4c97 {"readOnlyHint":true,"openWorldHint":false}
+tool compare_versions description:36bac4a2c65cf405c4a5551586e6840d2def7206795e5431d5971e186254d059 schema:097552970134acfa5d2b9d87cd70dcf91b4e01fdacafc566fc3a051122cb553a {"readOnlyHint":true,"openWorldHint":false}
+tool revert description:510de998690e71032e5a28010af5df3e6d32e04a3a9d8a52544939e5234fb728 schema:60fbbfcad5bc7c052e461dbeee0abdd20061d48451942b5da1dbb27ffc72b23e {"destructiveHint":false,"openWorldHint":false}
+tool list_documents description:c6cb506b4c64c0ac85ac39720e837dfd32e8d69cb7f0105b818998847fdf59ac schema:cd2aa243398dcecb7b0b3c137c1d6b27f8d1bede24eefd57bf5c66394b6e867b {"readOnlyHint":true,"openWorldHint":false}
+tool read_document description:af08af267755ab1c6b09c56254be98ef63e72492d62f0cfb396d51ced5c7a8e6 schema:beebc9735b34ea93e9c3c28210e88359fa8ad1db039a2cd8aadc19756b93a836 {"readOnlyHint":true,"openWorldHint":false}
+tool project_status description:3875b8f2b380e2af107792d16a9b93b70743599f158c56c5f461a835a5c0fb41 schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
+tool create_part description:9e132f63f988e9efeae5d1b0394ef28984b97b9896b1ea72ecc115b7098f98c0 schema:7bf87cc30c7178ed008f7b9b4197c671528eee5c92ee239b0270058f789a027f {"destructiveHint":false,"openWorldHint":false}
+tool brief_part description:9d9d1e3c10f4d759f92452ef42133d1b2eddfee390cc7c2a80f4dd307bc26db0 schema:ec7a92500932d3095b48cd3d8d6bb8e93da7d84486489421edd25ce82dce5b09 {"destructiveHint":false,"openWorldHint":false}
+tool rename_part description:92691b8da5ed6efe85ef41ecc21b08f7d00c46fbc2c78bb464bde18126c39ba6 schema:c1c930c434dbd97ac35acbf6d9e4511226b50e564980c5a53b6bc2883be3e7fe {"destructiveHint":false,"openWorldHint":false}
+tool report_issue description:57bcde3e67e9ff7e1d6446678d7316db82f94db2a61708e92e236967ad1c8a3a schema:6b4e7f36a2269492d153bfd88ffe1346fba1ab2c58dab9c2fb50b7f68cd4868a {"destructiveHint":false,"openWorldHint":false}
+tool inventory description:07ad33df373a9e507d75f82f6a622d2f1f9481a33f94ebd5d2b582470255fff8 schema:7d90053de07c8ff08daa1079f270169f401bc29149b85dd0d3ccc2f8ebc26bb7 {"readOnlyHint":true,"openWorldHint":false}
+tool inspect_file description:2c8e6436b337c49989504b8d5567f7e81e9c499123c6ad2d93f92dd24d9ae5c7 schema:37357b2b999d025d60d6caf2710a8d75baf614453b991df01eb428353c67f35a {"readOnlyHint":true,"openWorldHint":false}
+tool read_guide description:591426d7482fbd0c28bddfae551104740a0baacc475410d3f7c49342060d6e29 schema:76281ee25ab705e4e717406b4be5bcac66be899f03c905da1c884658516d0442 {"readOnlyHint":true,"openWorldHint":false}
+tool set_title description:8af841f094ac3c14890240c1dfd7a05be7a3a04fb3b3f4d42c25de100b9d8c8d schema:740776b1dc6cea7ddc627d83bccd5ac098332d950044964aa33e146fc474b27c {"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+tool open_document description:a674ceb06b15e12aaa6aaebb251bdbd1b521b953335e729846c565141c3ed8ff schema:7a13e5950f148120fda4b487a2668e0ca567b2f7a7a4bd85e83545d45ec83d27 {"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+tool pointed description:eaeeb39e953a764da2fecb60ff08a3646631f2a8c15f50fbd535e5ba50bfd845 schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
+tool view_document description:842a2ad1416d57220ae8a4039f2dd826dcadc2af57de8409e3c337596b38edb1 schema:bbbc5d41a2ea1ffb1e0fddefa1f10f91c94b957f68dc09952febc0ed05a81e9e {"readOnlyHint":true,"openWorldHint":false}
+tool view_documents description:27f33a86c8538b312b8152b98fd7d2e366b89d74f4c55141805759c631820d79 schema:54f095b9bccbc0c35ded2de230b30c4c242c4ac4f07122fe1804d22144f89785 {"readOnlyHint":true,"openWorldHint":false}
+tool view_edit description:5fc1876114c96ba59cd4c70c0c9e5b21834bda6a4d58cc6d0f316a42713cf725 schema:89738a895087e67bfc2a12851b509184d656a17e4bd6498ffb7eaad5b280e7fb {"destructiveHint":false,"openWorldHint":false}
+tool view_add_file description:a7cf671772bcb337184665cab3f2825bef1d918c681bc53b15c1c3a27e59058b schema:068de80e69ec0ef3185e524eef6dcbd035f191db93fc26f2f9a0d6ecd50d70d5 {"destructiveHint":false,"openWorldHint":false}
+tool view_point description:5682a0204a0b5c5d8580af974002d54fc73f79513b1365fb2bbce774afb17b8e schema:e1f0685ae8c7c4402390978bdaf8b8c0c373fcd0aecaaabfa2fce8888fb27104 {"destructiveHint":false,"openWorldHint":false}
+tool view_annotate description:7f9cdda1ae1ed122f1fecd367e2b0f4bbb43ebe271745531e62526b658e7270d schema:c11edd955da03c6494acdab4c0bd6e5884ae05cf369761df0b6314064e27450c {"destructiveHint":false,"openWorldHint":false}
+
+# part
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 8000 mm³ (8 cm³) · bounding box 20 × 20 × 20 mm, from (0, 0, 0) to (20, 20, 20) · center of mass (10, 10, 10)
+1 body · watertight · thinnest wall 20 mm at (0, 6.7, 6.7)
+parameters (1): size
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:cf1beeb6fad56584c3d8bfd180224ba01e680d4a512f5b60ada84c9d2daec0cd]
+> build_project {"views":[]}
+built version 2 — ok
+volume 1000 mm³, -7000 since the last build · bounding box 10 × 10 × 10 mm (Δ -10, -10, -10), from (0, 0, 0) to (10, 10, 10) · center of mass (5, 5, 5)
+1 body · watertight · thinnest wall 10 mm at (0, 3.3, 3.3)
+parameters (1): size
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+> set_param {"name":"size","value":30}
+set size = 30: version 3 — ok
+volume 27000 mm³ (27 cm³), +26000 since the last build · bounding box 30 × 30 × 30 mm (Δ +20, +20, +20), from (0, 0, 0) to (30, 30, 30) · center of mass (15, 15, 15)
+1 body · watertight · thinnest wall 30 mm at (0, 10, 10)
+parameters (1): size
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:f875ea7c50092540a1db2a4df89e964be74b9bf5520b23e2593f9245b7fb36f0]
+> revert {"version":1}
+reverted to version 1: version 4 — ok
+volume 8000 mm³ (8 cm³), -19000 since the last build · bounding box 20 × 20 × 20 mm (Δ -10, -10, -10), from (0, 0, 0) to (20, 20, 20) · center of mass (10, 10, 10)
+1 body · watertight · thinnest wall 20 mm at (0, 6.7, 6.7)
+parameters (1): size
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:cf1beeb6fad56584c3d8bfd180224ba01e680d4a512f5b60ada84c9d2daec0cd]
+> look {}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:cf1beeb6fad56584c3d8bfd180224ba01e680d4a512f5b60ada84c9d2daec0cd]
+> look {"views":["top","front"],"width":240}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+(pictures: top, front, tiled 2 across, each named under it.)
+[image image/png 484x202 pixels:390a2fe77444c77c44b01e7820d22297112a6ef585957cf221dd0ed4466347c9]
+> look {"section":{"axis":"x","offset":5}}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: X = 5 mm, the half x ≥ 5 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:76bc96b2d01b679e9c8096e63ceffb3b8db8e74039bd5a810f38ddd805f83679]
+> look {"box":{"min":[0,0,15],"max":[20,20,20]}}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it; only what lies in (0, 0, 15)–(20, 20, 20).)
+[image image/png 1452x588 pixels:79fe90384d1daf5659d42de7b350bf95566cfb74067742cbb7a4f9455feec3b8]
+> look {"box":{"min":[100,100,100],"max":[110,110,110]}}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+nothing of the part lies in that box: no pictures
+> look {"params":{"size":10}}
+a look at size = 10, not a version — ok
+volume 1000 mm³, -7000 since the last build · bounding box 10 × 10 × 10 mm (Δ -10, -10, -10), from (0, 0, 0) to (10, 10, 10) · center of mass (5, 5, 5)
+1 body · watertight · thinnest wall 10 mm at (0, 3.3, 3.3)
+(1 more line is as in the last report you were given; build_project gives a whole one.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:e61acaa4bd679780635661bf3c25e5128d0ef52638e6eaca6d54b653ee180982]
+> open_document {"id":"<doc>"}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":7,"rendered":true,"versions":4,"report":{"ok":true,"build":"083b4ad6451493f0","volume":7999.999999999998,"area":2400,"bbox":{"min":[0,0,0],"max":[20,20,20],"size":[20,20,20]},"centerOfMass":[10,10,10],"faceCount":12,"solidCount":1,"bodyVolumes":[7999.999999999998],"printability":{"manifold":true,"openEdges":0,"nonManifoldEdges":0,"overhangArea":0,"overhangFraction":0,"base":{"area":400,"z":0},"minWall":20,"minWallAt":[0,6.7,6.7],"diagnostics":[]},"diagnostics":[]}}
+> prompt adversarial-review
+Review version #4 of the part adversarially: assume it is wrong somewhere, and find where before the person does.
+
+Hold it against everything it has to be: what was asked across this conversation; the photos, drawings and measurements given; the sizes it must fit and the hardware it takes; walls, clearances, threads and fits; every setting of its panel; how it prints, if it is for a printer — overhangs, supports, how it lies on the plate, the pieces made apart, pauses for hardware; and any motion or assembly.
+
+Check each suspicion before you report it — read the program, run check_params, check_print or check_motion where they apply, compare_model against a reference, look at the views — and report only what a check confirms. Change nothing in the project during the review.
+
+Then write the report, as text the person reads — they never see your thinking: the confirmed problems worst first, each with where it is, what is wrong, the evidence and the fix you would make, then one line on what you checked and found sound. This turn the reply is that report, as long as the findings need, not the short handover.
+
+End the reply, after the report, with one question to the person: what to do about them, with these choices: Fix them — fix every confirmed problem and build; Save as a note — write the findings as reported to a new Markdown note in notes/, changing nothing else; Talk it over — answer questions about them, changing nothing until asked; Dismiss — leave everything as it is. With no problem found, say so with what you checked, and ask nothing.
+(the page reports what is pointed at: {"faces":[{"kind":"planar","area":400,"center":[10,10,20]}],"section":{"axis":"y","offset":7}}, answered 200)
+> inspect_file {"path":"main.py"}
+main.py (145 bytes): regular file — read or edit it directly in the workspace folder using your own native file tools. inspect_file is for PDFs, zoomed image regions, TrueType/OpenType fonts (.ttf/.otf), and CAD model files.
+The person is pointing at the part in the app: 1 face selected. pointed shows what and where.
+> pointed {}
+The user has selected a face of the current model in the viewport: planar face, 400mm² at [10, 10, 20]. Positions are world coordinates in mm. In main.py, it is made on line 6 by `Box(size, size, size, align=(Align.MIN, Align.MIN, Align.MIN))`, from the parameter size.
+> open_document {"id":"<doc>"}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":7,"rendered":true,"versions":4,"pointing":"1 face selected in the app: pointed shows what and where","report":{"ok":true,"build":"083b4ad6451493f0","volume":7999.999999999998,"area":2400,"bbox":{"min":[0,0,0],"max":[20,20,20],"size":[20,20,20]},"centerOfMass":[10,10,10],"faceCount":12,"solidCount":1,"bodyVolumes":[7999.999999999998],"printability":{"manifold":true,"openEdges":0,"nonManifoldEdges":0,"overhangArea":0,"overhangFraction":0,"base":{"area":400,"z":0},"minWall":20,"minWallAt":[0,6.7,6.7],"diagnostics":[]},"diagnostics":[]}}
+> build_project {}
+no version was made: nothing changed since version 4, "revert to #1" — ok
+volume 8000 mm³ (8 cm³) · bounding box 20 × 20 × 20 mm, from (0, 0, 0) to (20, 20, 20) · center of mass (10, 10, 10)
+1 body · watertight · thinnest wall 20 mm at (0, 6.7, 6.7)
+parameters (1): size
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 7 mm, the half y ≥ 7 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:a22fab8fc33428c363449c042eb786836dde2a2053e0d9e8c3205496dbc623e5]
+(the page reports what is pointed at: {}, answered 200)
+> pointed {}
+Nothing is selected or drawn in the app now.
+
+# insertPlate
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 15971.1 mm³ (16 cm³) · bounding box 100 × 40 × 4 mm, from (0, 0, 0) to (100, 40, 4) · center of mass (50, 20, 2)
+4 bodies, 3 of them colored inserts (14771.1; inserts 400, 400, 400 mm³) · 1 piece pulled apart: name plate · colors #f2f2f2, #1a1a1a · watertight · thinnest wall 4 mm at (3.3, 16.7, 4)
+parameters (2): fit, depth
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:601e7947a83ab7af7275086fd224256cff0588c5f593499f694e6c605be2dbf5]
+> open_document {"id":"<doc>"}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":16,"rendered":true,"versions":1,"report":{"ok":true,"build":"068bfbed7d690834","volume":15971.099103999999,"area":12005.289591055298,"bbox":{"min":[0,0,0],"max":[100,40,4],"size":[100,40,4]},"centerOfMass":[49.999999999999986,20,1.9980550909591308],"faceCount":96,"solidCount":4,"bodyVolumes":[14771.099103999999],"insertVolumes":[399.9999999999999,399.9999999999999,399.9999999999999],"printability":{"manifold":true,"openEdges":0,"nonManifoldEdges":0,"overhangArea":0,"overhangFraction":0,"base":{"area":4000,"z":0},"minWall":4,"minWallAt":[3.3,16.7,4],"diagnostics":[]},"pieces":4,"diagnostics":[],"colors":["#f2f2f2","#1a1a1a"]}}
+> prompt ams
+Rework the part so an AMS wastes less filament printing it, without changing what it looks like from where it is seen.
+
+First run check_print and note its filament changes: the swaps, the grams flushed and in the prime tower, and the layer height the slice uses.
+
+Each layer that holds more than one color costs a swap per extra color, each with its flush. So: keep each color to the few layers it is seen in — the top or bottom layers of the face it shows on, an inlay three layers deep rather than through the part; put every color boundary on a layer line, a whole number of layers up from the bed at that layer height, the first layer at its own; and give each layer as few colors as you can — details of one color on the same layers, and where a whole band of the part can take one color, the color changing once, at a layer line, rather than on every layer.
+
+Keep the part's outside shape and sizes, and what it looks like from where it is used; how deep a color goes into the part is not seen, so change it as the layers need, its parameter's range with it. Change the program where it makes the colors, then run check_print again on the new build.
+
+Then reply, as text the person reads, with check_print's numbers before and after — swaps, grams flushed, grams in the prime tower — and what you changed to save them; this turn that is the reply, not the short handover. Where nothing can be saved without changing how the part looks, say so and change nothing.
+
+# libraryColors
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 2000 mm³ (2 cm³) · bounding box 30 × 10 × 10 mm, from (0, 0, 0) to (30, 10, 10) · center of mass (15, 5, 5)
+2 bodies (1000, 1000 mm³) · 2 pieces pulled apart: part 1, part 2 · colors #ff0000, #0000ff · watertight · thinnest wall 10 mm at (0, 3.3, 3.3)
+observations:
+  - 2 separate bodies besides any colored inserts (1000 mm³ at (5, 5, 5), 10×10×10 mm; 1000 mm³ at (25, 5, 5), 10×10×10 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:d2226d88635a7c37a460a0a9adef779d0b048e2d46fee39705e69bc27de044c8]
+
+# assembly
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 7086.9 mm³ (7.1 cm³) · bounding box 30 × 30 × 8 mm, from (0, 0, 0) to (30, 30, 8) · center of mass (15, 15, 4)
+2 bodies (5286.9, 1800 mm³) · 2 pieces pulled apart: box/base, cover/lid · watertight · thinnest wall 2 mm at (12, 15, 2)
+observations:
+  - bought: 1× magnet; 2× screw
+  - 2 separate bodies besides any colored inserts (5287 mm³ at (15, 15, 3), 30×30×6 mm; 1800 mm³ at (15, 15, 7), 30×30×2 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:18fe95ed47a72bbd199ca9676df64ba9a6415789aacd2dee5da969ee1e9cabe4]
+> look {"apart":true}
+a look at the project as it stands, not a version — ok
+(Its report is the last one you were given, line for line; build_project gives it whole.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it; the pieces pulled apart by the system for the pictures, the program as you wrote it.)
+[image image/png 1452x588 pixels:4215c703982da86bf534b38ba7636c1bbba785d93ad011b960582be55191315e]
+
+# mechanism
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 2040 mm³ (2 cm³) · bounding box 30 × 30 × 5.5 mm, from (0, 0, 0) to (30, 30, 5.5) · center of mass (15, 15, 1.35)
+2 bodies (1800, 240 mm³) · 2 pieces pulled apart: plate, arm · watertight · thinnest wall 2 mm at (10, 20, 0)
+observations:
+  - moves: spin from 0 to 360, round and round
+  - 2 separate bodies besides any colored inserts (1800 mm³ at (15, 15, 1), 30×30×2 mm; 240 mm³ at (15, 15, 4), 20×4×3 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:5b36229dcd37802f3004119256ad8b433c2a2c5de00f7685723f8e35df70b1ad]
+> look {"motions":{"spin":90}}
+a look at spin = 90, not a version — ok
+observations:
+  - 2 separate bodies besides any colored inserts (1800 mm³ at (15, 15, 1), 30×30×2 mm; 240 mm³ at (15, 15, 4), 4×20×3 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+(3 more lines are as in the last report you were given; build_project gives a whole one.)
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+[image image/png 1452x588 pixels:9c79b5e410f0b59d8f4c7c950e3723cd46d3313d1788aa6862c14daa23116f44]
+
+# warnings
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok, 3 faults
+faults:
+  - echo: "WARNING: the pin is thicker than its hole"
+  - echo: "WARNING: the hole runs out of the part"
+faults of pieces:
+  - pieces inside each other as the program stands: block and pin share 39 mm³ around (10, 10, 5) — give each its clearance, or move the one placed wrong
+volume 4231.98 mm³ (4.2 cm³) · bounding box 20 × 20 × 16 mm, from (0, 0, 0) to (20, 20, 16) · center of mass (10, 10, 5.36)
+2 bodies (3717.26, 514.72 mm³) · 2 pieces pulled apart: block, pin · watertight · thinnest wall 6.4 mm at (6.8, 9.9, 10.7)
+observations:
+  - 2 separate bodies besides any colored inserts (3717 mm³ at (10, 10, 5), 20×20×10 mm; 515 mm³ at (10, 10, 8), 6.4×6.4×16 mm), in an assembly of 2 pieces — separate pieces if the request is for pieces; if these should be one piece, nothing joins them
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: repair the faults, or say in your reply why one stays, then build_project.
+[image image/png 1452x588 pixels:bdb624aa092255c01b56cd2f1999aa62c15bd5850964712677ff7bd678f93908]
+> prompt fix
+Fix all 3 problems the checks flag on version #1:
+- pieces inside each other as the program stands: block and pin share 39 mm³ around (10, 10, 5) — give each its clearance, or move the one placed wrong
+- echo: "WARNING: the pin is thicker than its hole"
+- echo: "WARNING: the hole runs out of the part"
+
+# thin
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 90 mm³ · bounding box 30 × 0.3 × 10 mm, from (0, 0, 0) to (30, 0.3, 10) · center of mass (15, 0.15, 5)
+1 body · watertight · thinnest wall 0.3 mm at (10, 0, 6.7)
+printing advice:
+  - a wall only 0.3 mm thick at (10, 0, 6.7), thinner than one 0.4 mm extrusion line: a slicer leaves it out — make it at least 0.4 mm
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:ed35236dfa7516192ad0b1500e0f993ca18daca89f5f3d5916ed9e73a9a2cdf1]
+
+# broken
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {} (error)
+the build did not build
+error: SyntaxError: '(' was never closed, at line 4: `show(Box(10, 10, 10)`
+The program did not build, so there is no part to show yet; the program is kept for you to repair.
+next: fix the error above, then build_project.
+
+# steps
+> open_document {}
+{"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> build_project {}
+built version 1 — ok
+volume 4800 mm³ (4.8 cm³) · bounding box 40 × 20 × 6 mm, from (0, 0, 0) to (40, 20, 6) · center of mass (20, 10, 3)
+1 body · watertight · thinnest wall 6 mm at (13.3, 13.3, 0)
+how-to-print.md reads {pull}, which is no parameter of the panel and nothing the program echoes, so the Print tab shows it as written: echo each by name as the guide says, or write the parameter's own name
+(pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
+next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
+[image image/png 1452x588 pixels:12398c692d8dad7eaa94efd92b08b1d153bf9d650421bfc1541613d2de6da28b]
+> look {"steps":true}
+how-to-print.md's step pictures as the project stands, not a version
+(pictures: step 1 (Print the block) of how-to-print.md, as the Print tab's cards show them: each step's point ringed in red.)
+[image image/png 480x360 pixels:32a7fcc8c42b73f0350c87869fc90dd34e3367a7d15c482e6dad1546e8a28d50]

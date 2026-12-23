@@ -1,0 +1,6 @@
+# What Windows's runtime pack carries of its toolchain (pack.ts
+# `toolchainKept`): every file of .cache/engine/toolchain that one of these
+# paths names, from .cache, `*` any name, `**` any folders; the rest is left
+# out. Only the runtime DLLs and licenses.
+engine/toolchain/bin/*.dll
+engine/toolchain/share/licenses/**

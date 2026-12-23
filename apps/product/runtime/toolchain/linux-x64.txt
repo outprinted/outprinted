@@ -1,0 +1,25 @@
+# What Linux's runtime pack carries of its toolchain (pack.ts `toolchainKept`):
+# every file of .cache/engine/toolchain that one of these paths names, from
+# .cache, `*` any name, `**` any folders; the rest is left out. Explicit
+# allowlist of the shared libraries actually linked by cad-engine, print-agpl,
+# Manifold, and Clipper2 (verified with ldd), omitting unused compiler/tool
+# libraries such as libcc1, libkeyutils, sanitizers, ICU, Kerberos, and curl.
+engine/toolchain/lib/libtbb.so
+engine/toolchain/lib/libtbb.so.*
+engine/toolchain/lib/libtbbbind*.so
+engine/toolchain/lib/libtbbbind*.so.*
+engine/toolchain/lib/libtbbmalloc.so
+engine/toolchain/lib/libtbbmalloc.so.*
+engine/toolchain/lib/libtbbmalloc_proxy.so
+engine/toolchain/lib/libtbbmalloc_proxy.so.*
+engine/toolchain/lib/libpng16.so
+engine/toolchain/lib/libpng16.so.*
+engine/toolchain/lib/libjpeg.so
+engine/toolchain/lib/libjpeg.so.*
+engine/toolchain/lib/libz.so
+engine/toolchain/lib/libz.so.*
+engine/toolchain/lib/libstdc++.so
+engine/toolchain/lib/libstdc++.so.*
+engine/toolchain/lib/libgcc_s.so
+engine/toolchain/lib/libgcc_s.so.*
+engine/toolchain/share/licenses/**

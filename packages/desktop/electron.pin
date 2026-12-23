@@ -1,0 +1,7 @@
+# The Electron runtime the desktop shell is assembled from (build.ts): Electron's
+# release `version` and its archive for each system, with its SHA-256 from the
+# release's SHASUMS256.txt on GitHub Releases, fetched and verified.
+version 45.6.1
+linux-x64 electron-v45.6.1-linux-x64.zip c0970f342bf3d1483195437015f1bb0d319478f6c3d210d538ed21e4222f6a3c
+darwin-arm64 electron-v45.6.1-darwin-arm64.zip dc75a922132e76691ab5fbbbd35c57faf0f584752ceb047cdb1cd207b3711eec
+win32-x64 electron-v45.6.1-win32-x64.zip e7677a96d51a3c6f4eb6b3d9fc68600f50720e31b9d9ce2f5afab1bbe091348d

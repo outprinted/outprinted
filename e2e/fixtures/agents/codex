@@ -1,0 +1,5 @@
+#!/bin/sh
+# codex, as the browser tests' dev server finds it first on its PATH
+# (playwright.config.ts): the fake Codex realtime app-server fixture
+# (src/agent/fixtures/codex-realtime.mjs) for full browser voice E2E tests.
+exec node "$(dirname "$0")/../../../src/agent/fixtures/codex-realtime.mjs" "$@"

@@ -1,0 +1,9 @@
+#!/bin/sh
+# opencode, as the browser tests' dev server finds it first on its PATH
+# (playwright.config.ts): the fake ACP agent (src/agent/fixtures/acp-agent.mjs)
+# for a turn, so a test drives one through the real server, agent process and all.
+case "$1" in
+  acp) exec node "$(dirname "$0")/../../../src/agent/fixtures/acp-agent.mjs" ;;
+  --version) echo "opencode 2.4.3" ;;
+  *) exit 1 ;;
+esac

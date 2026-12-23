@@ -1,0 +1,335 @@
+/* Classes are looked for in src/ and the folders named below, not the whole repository: Tailwind's
+   Vite plugin reloads the page when a file it scans changes and is not a
+   module, so an edit to AGENTS.md or a README reloaded the app mid-turn. */
+@import "tailwindcss" source(".");
+/* The app is dark only, so dark: styles always apply, whatever the OS asks for. */
+@custom-variant dark (&);
+/* Hover styles wherever a pointer can rest on things, not only where Chromium
+   was told a mouse is plugged in: it asks Windows once per window
+   (GetSystemMetrics(SM_MOUSEPRESENT)), which says no while a wireless mouse
+   sleeps or a switch has it on another computer, and Tailwind's own hover:
+   then lit nothing in that window. Touch-first screens still go without, so a
+   tapped button does not stay lit. */
+@custom-variant hover {
+  @media not all and (hover: none) and (pointer: coarse) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+/* The pieces the pages are made of (@platform/ui), a conversation's
+   (@platform/chat), and Streamdown's own classes (tables, links, the
+   streaming caret), which @platform/ui's Markdown renders with and Tailwind
+   would not otherwise see. */
+@source "../packages/ui/*.tsx";
+@source "../packages/chat/*.tsx";
+@source "../packages/chat/ai/*.tsx";
+@source "../packages/desktop/*.tsx";
+@source "../packages/ui/node_modules/streamdown/dist/*.js";
+
+/* The wordmark's typeface, the one the app's site uses. Self-hosted, latin
+   subset, and only the brand is set in it — the UI stays on the system sans.
+   Named beside this file, so each build takes it as it takes the page's own
+   files: the app's beside its stylesheet, which names it by where it is, so
+   it loads under any path the server is started under; a chat's view of a
+   document, one file reaching no address, as a data: address in its
+   stylesheet, which the strictest host lets in (T3 Code's `font-src data:`),
+   where one at the root was refused and the wordmark drawn in another face. */
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("./fonts/space-grotesk.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+/**
+ * One set of tokens for the whole product: the chat, the workbench, the
+ * viewport's overlays. Components use the semantic names below (bg-surface,
+ * text-muted-foreground, border-border…), never palette names, so a change
+ * here moves everything together.
+ *
+ * Neutral graphite surfaces with a light blue accent, which the app's site
+ * shares. Graphite rather than slate because it does not tint the part: on
+ * slate a blue gear and a gray ring both pick up the background's cast, and
+ * part colors are the thing being judged. A part's own color never carries a
+ * UI meaning.
+ *
+ * Color roles are separate on purpose. The accent is for actions and focus;
+ * selection in the model is violet, so a selected face never reads as a
+ * button and never disappears on a blue part; warning is yellow-amber with an
+ * icon, never the accent, so a yellow or orange part never looks like a
+ * warning.
+ */
+:root {
+  --bg: #0b0c0e;
+  --surface: #121418;
+  --surface-2: #181b20;
+  --surface-3: #20242b;
+  --line: #262a31;
+  --line-strong: #353a43;
+  --text: #eceae4;
+  --text-muted: #a3a5ab;
+  --text-dim: #8d919b;
+  --accent: #57b6f5;
+  --accent-strong: #33a3ef;
+  --accent-fg: #04121e;
+  --select: #b08cff;
+  --success: #4fc98a;
+  --warning: #f2c14e;
+  --danger: #ff6b6b;
+  --info: #8fb4ff;
+  --measure: #f2c14e;
+  --mark: #ff5a5a;
+  --section: #6aa8ff;
+  --viewport: #15171b;
+  --grid-major: #2a2e36;
+  --grid-minor: #1d2026;
+
+  --radius: 6px;
+  --control-h: 32px;
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px color-mix(in srgb, var(--accent) 70%, transparent);
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: "Space Grotesk", var(--font-ui);
+}
+
+/* Touch screens get larger targets rather than the same small controls. */
+@media (pointer: coarse) {
+  :root {
+    --control-h: 40px;
+  }
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-card: var(--surface-2);
+  --color-popover: var(--surface-2);
+  --color-primary: var(--accent);
+  --color-primary-strong: var(--accent-strong);
+  --color-primary-foreground: var(--accent-fg);
+  --color-secondary: var(--surface-3);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface-2);
+  --color-muted-foreground: var(--text-muted);
+  --color-dim: var(--text-dim);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: #1a0505;
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-select: var(--select);
+  /* The shadcn names the kit and the chat kit are written in.
+     shadcn's "accent" is a hover surface, not our blue, which is --color-primary. */
+  --color-accent: var(--surface-3);
+  --color-accent-foreground: var(--text);
+  --color-input: var(--line);
+  --color-popover-foreground: var(--text);
+  --color-card-foreground: var(--text);
+  --color-measure: var(--measure);
+  --color-section: var(--section);
+  --color-border: var(--line);
+  --color-border-strong: var(--line-strong);
+  --color-ring: var(--accent);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-md: var(--radius);
+  --radius-sm: calc(var(--radius) - 2px);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+  --font-brand: var(--font-display);
+  /* The type scale: metadata, body and controls, panel titles, the document title. */
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-title: 16px;
+  --text-title--line-height: 22px;
+  --text-doc: 17px;
+  --text-doc--line-height: 24px;
+  --spacing-control: var(--control-h);
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Dimensions line up in columns: every number the workbench shows is tabular. */
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* One focus ring for every control, keyboard only. A text box drawn as part of a frame (the message box, a menu's search row) is marked data-framed and has the frame instead. */
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible:not([data-framed]) {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+}
+
+/**
+ * The thin scrollbars the panels use, so a scrolling transcript does not cut a
+ * bright band down the side of a dark app.
+ */
+.thin-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-3) transparent;
+}
+
+/**
+ * In the desktop app the app bar is the window's title bar: the window hides
+ * its own (packages/desktop/electron.ts) and tells the page where its
+ * buttons sit as the titlebar-area, the Mac's lights on the left, Windows'
+ * buttons on the right. The bar keeps clear of them and its empty space moves
+ * the window; what is in it stays clickable, as nothing in a drag area takes a
+ * click or a hover. Without window buttons (a browser tab, a phone) the area
+ * is unset or all zero, which mod() turns into no room taken on the right.
+ */
+.titlebar {
+  app-region: drag;
+  padding-left: max(var(--bar-x), env(titlebar-area-x, 0px));
+  padding-right: calc(mod(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw), 100vw) + var(--bar-x));
+}
+
+.titlebar > :not([data-drag]) {
+  app-region: no-drag;
+}
+
+/* A drag area takes the clicks of whatever covers it, so a dialog open turns the bar's off. */
+:root:has([role="dialog"], [role="alertdialog"]) .titlebar {
+  app-region: no-drag;
+}
+
+/* A page without the app bar (the inventory, a measuring sheet, Set up) keeps a strip as tall as the window's buttons at its top, which moves the window; none where there are no window buttons. */
+.window-strip,
+body:not(:has(.titlebar))::before {
+  flex: none;
+  height: env(titlebar-area-height, 0px);
+  border-bottom: min(1px, env(titlebar-area-height, 0px)) solid var(--line);
+  background: var(--surface);
+  app-region: drag;
+}
+
+body:not(:has(.titlebar))::before {
+  content: "";
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+
+/* Enter and exit motion for Radix menus, hover cards, and collapsibles. */
+@keyframes ui-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes ui-pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes ui-fold-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+@keyframes ui-fold-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+.ui-pop[data-state="open"] {
+  animation: ui-pop-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-pop[data-state="closed"] {
+  animation: ui-pop-out 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-fold[data-state="open"] {
+  animation: ui-fold-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ui-fold[data-state="closed"] {
+  animation: ui-fold-out 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* A control the check report navigated to: a brief highlight, so the eye finds it. */
+@keyframes flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.flash {
+  animation: flash 1.6s ease-out;
+}
+
+/* "Thinking…" while the model thinks: a band of the background sweeping across the words. */
+@keyframes shimmer {
+  from {
+    background-position: 100% center, 0 0;
+  }
+  to {
+    background-position: 0% center, 0 0;
+  }
+}
+
+.shimmer {
+  display: inline-block;
+  background-image: linear-gradient(90deg, transparent calc(50% - 18px), var(--bg), transparent calc(50% + 18px)), linear-gradient(var(--text-muted), var(--text-muted));
+  background-size: 250% 100%, auto;
+  background-repeat: no-repeat;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
+}
+
+/* A mark's stand-in initial, kept out of textContent so the names beside it read clean. */
+[data-initial]::before {
+  content: attr(data-initial);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation: none;
+    outline: 2px solid var(--accent);
+  }
+  /* Still, with the band off the words: plain text. */
+  .shimmer {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

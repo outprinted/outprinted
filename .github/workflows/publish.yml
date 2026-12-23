@@ -1,0 +1,58 @@
+# Publishes the app's command to npm as a release tags the commit it is of (`v<version>`), and lists that version in the
+# MCP registry (https://registry.modelcontextprotocol.io), which directories of MCP servers read. Both take it from this
+# workflow alone and without a token (https://docs.npmjs.com/trusted-publishers). `main` names a version in the plugin
+# only once npm has it, so the release waits for that.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: pnpm, of the version the repository names
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+
+      # The oldest Node the command says it runs on, which tries it here before anyone gets it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22.18"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm pack:command
+
+      - name: Publish, unless npm has this version, as where this is run again
+        working-directory: .cache/command
+        run: |
+          package="$(node -p 'const { name, version } = require("./package.json"); `${name}@${version}`')"
+          [ "${package##*@}" = "${GITHUB_REF_NAME#v}" ] || { echo "::error::$GITHUB_REF_NAME holds $package"; exit 1; }
+          node "$(node -p 'Object.values(require("./package.json").bin)[0]')" version
+          [ -z "$(npm view "$package" version 2>/dev/null)" ] || exit 0
+          npx --yes npm@12.2.3 publish ./*.tgz --access public
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: List it in the MCP registry, by the registry's own tool, once that is seen to be what its repository built
+        working-directory: .cache/command
+        env:
+          FROM: https://github.com/modelcontextprotocol/registry
+          VERSION: v1.8.41
+          TOOL: mcp-publisher_linux_amd64.tar.gz
+        run: |
+          curl -fsSL --remote-name-all "$FROM/releases/download/$VERSION/$TOOL" "$FROM/releases/download/$VERSION/$TOOL.sigstore.json"
+          cosign verify-blob "$TOOL" --bundle "$TOOL.sigstore.json" \
+            --certificate-identity "$FROM/.github/workflows/release.yml@refs/tags/$VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          tar -xzf "$TOOL" mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing

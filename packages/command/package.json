@@ -1,0 +1,16 @@
+{
+  "name": "@platform/command",
+  "description": "An app's command, for a terminal and for coding agents: its MCP server over stdio, which finds the app on this computer or starts it with no window, and what a person asks of it there",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.test.ts": null,
+    "./*.testing.ts": null
+  },
+  "dependencies": {
+    "@platform/desktop": "workspace:*",
+    "@platform/shared": "workspace:*"
+  }
+}

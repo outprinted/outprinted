@@ -1,0 +1,24 @@
+{
+  "name": "@platform/desktop",
+  "description": "A desktop app shell for any local web app: a thin Electron shell, its Node launcher, a LAN phone door, content-addressed layer updater, build/pack/publish tools, and server/browser companions (starter readiness, launcher client, about, quiet mode, and overlays)",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.tsx": "./*.tsx",
+    "./*.test.ts": null,
+    "./*.testing.ts": null,
+    "./fixtures/*": null
+  },
+  "dependencies": {
+    "@platform/shared": "workspace:*",
+    "lucide-react": "catalog:",
+    "react": "catalog:"
+  },
+  "devDependencies": {
+    "resedit": "3.1.1",
+    "rolldown": "catalog:",
+    "sharp": "catalog:"
+  }
+}

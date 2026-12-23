@@ -1,0 +1,11 @@
+{
+  "name": "@platform/shared",
+  "description": "Small zero-dependency helpers the apps and packages share: brand.json, allowed hosts, per-process state, atomic files, blob storage, zip archives, JSON responses, formatting, guarded outside fetches, issue report types and local SQLite store, and UUIDs",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.test.ts": null
+  }
+}

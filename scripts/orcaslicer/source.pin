@@ -1,0 +1,3 @@
+# OrcaSlicer's corresponding source archive for the release pinned in .orcaslicer-version:
+# mirrored to the release source repository by apps/product/runtime/sources.ts.
+source https://github.com/OrcaSlicer/OrcaSlicer/archive/refs/tags/v2.4.2.tar.gz d97244baf15eb9377aa86714cb042d537ff3b1db13b7c2657cf865b820701cf0

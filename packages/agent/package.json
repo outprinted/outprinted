@@ -1,0 +1,19 @@
+{
+  "name": "@platform/agent",
+  "description": "Coding agents run over the Agent Client Protocol: discovery, sign-in, sessions, transcripts, author attribution, turn admission and bookkeeping, conversation HTTP routes, chat protocol, model pricing and usage, MCP tool connection, and voice input",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.test.ts": null
+  },
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "catalog:",
+    "@agentclientprotocol/sdk": "catalog:",
+    "@platform/shared": "workspace:*",
+    "diff": "catalog:",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.0"
+  }
+}

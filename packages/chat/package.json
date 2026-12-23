@@ -1,0 +1,21 @@
+{
+  "name": "@platform/chat",
+  "description": "Generic coding-agent chat UI: composer with attachments and voice input, model picker, usage and limits, permission and question cards, conversation switcher, coding-agent setup and MCP connection views, issue report review card and page, and conversation state",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.ts": "./*.ts",
+    "./*.tsx": "./*.tsx",
+    "./*.test.ts": null
+  },
+  "dependencies": {
+    "@platform/agent": "workspace:*",
+    "@platform/shared": "workspace:*",
+    "@platform/ui": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "lucide-react": "catalog:",
+    "react": "catalog:",
+    "use-stick-to-bottom": "catalog:"
+  }
+}

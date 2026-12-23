@@ -43,6 +43,7 @@ const TOOLS: Record<string, Known> = {
   project_status: { icon: ClipboardListIcon, words: ["Checking where the parts stand", "Checked where the parts stand"] },
   // The MCP server's own tools, which a coding agent the conversation runs calls (src/mcp/server.ts).
   open_document: { icon: FolderOpenIcon, words: ["Opening the document", "Opened the document"] },
+  show_document: { icon: EyeIcon, words: ["Showing the document", "Showed the document"] },
   set_title: { icon: PencilLineIcon, words: ["Naming the document", "Named the document"] },
   read_guide: { icon: FileSearchIcon, words: ["Reading the guide", "Read the guide"] },
   pointed: { icon: EyeIcon, words: ["Looking at what you point at", "Looked at what you point at"] },

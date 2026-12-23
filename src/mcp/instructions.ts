@@ -72,7 +72,7 @@ export function instructions(base: string): string {
   return [
     CAD_WORDS.instructions.intro(brand(), base),
     BUILDING,
-    `Start with open_document — with the id of a document to continue it (list_documents shows them), without one to start a new document — and give the user the link it returns. Every other document tool takes document, that id, with every call.`,
+    `Start with open_document — with the id of a document to continue it (list_documents shows them), without one to start a new document — and give the user the link it returns. Every other document tool takes document, that id, with every call. Call show_document once a build is ready for the user to inspect inline in the chat, not on every intermediate build.`,
     CAD_WORDS.instructions.files,
     CAD_WORDS.instructions.first,
   ].join("\n\n");

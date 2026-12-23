@@ -45,7 +45,7 @@ def exploded():
 
 type Client = Awaited<ReturnType<typeof mcp>>;
 
-/** A part built over MCP of this program, drawn in a chat `width` wide under its build_project's call, or the call `under` names with what it answered, each call the view makes awaiting `asked` before it is answered: the client, the document, and the frame. */
+/** A part built over MCP of this program, drawn in a chat `width` wide under its show_document's call, or the call `under` names with what it answered, each call the view makes awaiting `asked` before it is answered: the client, the document, and the frame. */
 async function drawn(page: Page, program = CUBE, width?: number, under?: (call: Client) => Promise<{ input: Record<string, unknown>; result: Record<string, unknown> }>, asked?: (name: string, args: Record<string, unknown>, call: Client) => Promise<void>) {
   const call = await mcp(page);
   const opened = await call("open_document", {});
@@ -53,9 +53,9 @@ async function drawn(page: Page, program = CUBE, width?: number, under?: (call: 
   call.write("main.py", program);
   const built = await call("build_project", { views: [] });
   expect(built.result.isError).toBe(false);
-  const { input, result } = under ? await under(call) : { input: { document, views: [] }, result: built.result };
+  const { input, result } = under ? await under(call) : { input: { document }, result: (await call("show_document", {})).result };
   // What a host reads as it draws the call: the tool's view, at the address its listing names.
-  const view = ((await call.list()).find((t) => t.name === "build_project")?._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri;
+  const view = ((await call.list()).find((t) => t.name === "show_document")?._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri;
   expect(view).toBe(`ui://${ID}/cad.html`);
   const [html] = (await call.readResource(view!)).contents;
   const host = await build({
@@ -275,10 +275,14 @@ test("a call that names no document, as Claude opens the app by itself, lists th
   await expect(frame.getByRole("banner")).toContainText("Picked from the list");
 });
 
-test("a new document's view, under the call that opened it, is its header and a line in a frame that short, no stage standing empty, and shows the model the part once it is built", async ({ page }) => {
-  const { call, frame } = await drawn(page, CUBE, undefined, async (call) => ({ input: {}, result: (await call("open_document", {})).result }));
+test("an unbuilt document's view is its header and a line in a frame that short, no stage standing empty, and shows the model the part once it is built", async ({ page }) => {
+  const { call, frame } = await drawn(page, CUBE, undefined, async (call) => {
+    const opened = await call("open_document", {});
+    const id = JSON.parse(opened.result.content[0].text).document as string;
+    return { input: { document: id }, result: (await call("show_document", { document: id })).result };
+  });
   await expect(frame.getByRole("banner")).toContainText("nothing built yet");
-  await expect(frame.getByText("Its first version shows under the call that builds it.")).toBeVisible();
+  await expect(frame.getByText("Nothing is built yet: call build_project, then show_document.")).toBeVisible();
   await expect(frame.locator("canvas")).toHaveCount(0);
   await expect.poll(async () => (await page.locator("iframe").boundingBox())!.height).toBeLessThan(160);
   // The model's tool on it says there is nothing to show; once a version is built, the view reads it and shows it.

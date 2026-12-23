@@ -100,7 +100,7 @@ async function build(s: Session, a: BuildArgs, outside: () => Outside, inApp: bo
 }
 
 export function registerTools(server: McpServer, ctx: McpContext, opts: McpServerOptions): void {
-  const { base, shownIn, openedFrom, named, linkTo, open, bound, current, reader, onDoc, authored, onDocument } = ctx;
+  const { base, openedFrom, named, linkTo, open, bound, current, reader, onDoc, authored, onDocument } = ctx;
   const commands = allCommands();
   const served = opts.inApp ? guide() : external();
 
@@ -113,7 +113,7 @@ export function registerTools(server: McpServer, ctx: McpContext, opts: McpServe
   // ---- build_project
   onDocument(
     "build_project",
-    { description: CAD_WORDS.tools.build_project, inputSchema: BUILD, annotations: EDIT, ...shownIn },
+    { description: CAD_WORDS.tools.build_project, inputSchema: BUILD, annotations: EDIT },
     authored(onDoc((s, a: BuildArgs, outside) => withSession(s, async () => answered(await build(s, a, outside, !!opts.inApp, reader(s)))), { makes: true })),
   );
 
@@ -150,7 +150,7 @@ export function registerTools(server: McpServer, ctx: McpContext, opts: McpServe
         inputSchema: (c.versions ? c.schema.extend({ views: VIEWS.describe("pictures: all eight by default, [] for none") }) : c.schema).strict(),
         annotations: c.readOnly ? READ_ONLY : name === "export_model" ? { ...EDIT, idempotentHint: true } : EDIT,
         optional: !!c.anyDocument,
-        ...(c.versions ? shownIn : name === "list_documents" ? openedFrom : {}),
+        ...(name === "list_documents" ? openedFrom : {}),
       },
       authored(!c.anyDocument ? onDoc((s, args: Record<string, unknown>) => withSession(s, () => handler(args)), { makes: !!c.versions, gives: c.gives }) : handler),
     );
@@ -220,7 +220,6 @@ export function registerTools(server: McpServer, ctx: McpContext, opts: McpServe
           { error: (issue) => (issue.code === "unrecognized_keys" ? `open_document takes id (the document to open) and create, not ${issue.keys.join(" or ")}: nothing was opened` : undefined) },
         ),
         annotations: { ...EDIT, idempotentHint: true },
-        ...shownIn,
       },
       async ({ id: given, document, create }) => {
         if (given && document && given !== document) return json({ ok: false, error: `open_document was given two documents, id ${given} and document ${document}: name one; nothing was opened` }, true);

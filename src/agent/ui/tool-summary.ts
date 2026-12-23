@@ -42,9 +42,10 @@ export function toolSummary(name: string, input: unknown, output: unknown): stri
   if (typeof said === "string") return name === "export_model" && out?.ok && typeof args.format === "string" ? args.format.toUpperCase() : said.split("\n")[0].replace(/:$/, "");
   if (out && out.ok === false) return out.error ?? "failed";
 
-  // The MCP server's own answers, which a coding agent gets (src/mcp/server.ts): the document as opened, the title as set.
-  const opened = output as { title?: unknown; versions?: unknown } | null;
+  // The MCP server's own answers, which a coding agent gets (src/mcp/server.ts): the document as opened, shown, or titled.
+  const opened = output as { title?: unknown; versions?: unknown; version?: unknown } | null;
   if (name === "open_document" && opened) return [typeof opened.title === "string" ? `“${opened.title}”` : "", typeof opened.versions === "number" ? (opened.versions ? `version ${opened.versions}` : "no version yet") : ""].filter(Boolean).join(" · ") || null;
+  if (name === "show_document" && opened) return [typeof opened.title === "string" ? `“${opened.title}”` : "", typeof opened.version === "number" ? `version ${opened.version}` : ""].filter(Boolean).join(" · ") || null;
   if (name === "set_title" && typeof opened?.title === "string") return `“${opened.title}”`;
 
   if (!out) {

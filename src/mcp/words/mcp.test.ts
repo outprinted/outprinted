@@ -79,7 +79,9 @@ describe.skipIf(!!cannotRender() || process.platform !== "linux")("what a model 
     };
 
     await start("part");
+    await say("show_document");
     await say("build_project");
+    await say("show_document");
     writeFileSync(join(workspace, "main.py"), readFileSync(join(workspace, "main.py"), "utf8").replace("size = 20", "size = 10"), "utf8");
     await say("build_project", { views: [] });
     await say("set_param", { name: "size", value: 30 });

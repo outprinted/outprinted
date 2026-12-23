@@ -38,7 +38,7 @@ test("a sheet is answered on its own page, survives a reload, and Done puts it i
   await expect(where).toBeVisible();
   await expect.poll(() => where.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(800);
   // How: the drawing of the caliper move the step names.
-  await expect(page.getByRole("figure", { name: "How: Big lower jaws: close them on the outside until they touch." })).toBeVisible();
+  await expect(page.getByRole("figure", { name: "How: Outside jaws: close them across the outer faces until they touch." })).toBeVisible();
   // Nothing is filled in for the person.
   await expect(page.getByLabel("Reading 1 in mm")).toHaveValue("");
   await page.getByLabel("Reading 1 in mm").fill("136,6");

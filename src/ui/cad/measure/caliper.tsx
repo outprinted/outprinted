@@ -7,18 +7,18 @@ import type { SheetStep } from "../../../cad/measure/types";
  * picture of where. The workpiece is hatched graphite, the caliper brushed
  * steel in the text color, and where the jaws or the rod touch it red
  * (`--mark`), as the line on the part is. A person who has never held a
- * caliper reads "big jaws, closed on it" off the drawing faster than off
- * the words.
+ * caliper reads where the jaws or rod meet the part off the drawing faster
+ * than off the words.
  */
 
 type Tool = NonNullable<SheetStep["tool"]>;
 
 const HOW: Record<Tool, string> = {
-  outside: "Big lower jaws: close them on the outside until they touch.",
-  inside: "Small upper jaws: put them in the opening, open them until they touch.",
-  depth: "Depth rod: rest the caliper's end on the top, slide the rod down until it touches.",
-  step: "Jaw ends: rest one end on the upper face, open until the other touches the lower one.",
-  ruler: "Ruler or tape: 0 against one end, read at the other.",
+  outside: "Outside jaws: close them across the outer faces until they touch.",
+  inside: "Inside jaws: place them inside the opening and expand until they touch.",
+  depth: "Depth rod: rest the caliper base on the rim and slide the rod to the bottom.",
+  step: "Step faces: rest the upper jaw end on the top face and slide down to the lower face.",
+  ruler: "Ruler or tape: align 0 with one edge and read at the other.",
 };
 
 const STEEL = "color-mix(in srgb, currentColor 11%, var(--surface))";

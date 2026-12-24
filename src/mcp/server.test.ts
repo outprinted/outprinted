@@ -144,8 +144,8 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     // tool that may change something (T3 Code before each call a chat's view makes, claude.ai before a
     // connector's) asks before no read, and lets no change by unasked. Sweeping renders a great many
     // times and changes nothing; a tool that says nothing is not read only, as MCP's default has it.
-    expect(Object.keys(byName).filter((name) => byName[name].annotations?.readOnlyHint)).toEqual(expect.arrayContaining(["look", "check_params", "check_motion", "check_print", "printer_status", "printer_camera", "compare_model", "inspect_file", "read_guide", "pointed", "show_document", "view_document", "view_documents"]));
-    expect(JSON.stringify(tools).length).toBeLessThan(35_500);
+    expect(Object.keys(byName).filter((name) => byName[name].annotations?.readOnlyHint)).toEqual(expect.arrayContaining(["look", "check_params", "check_motion", "check_load", "check_print", "printer_status", "printer_camera", "compare_model", "inspect_file", "read_guide", "pointed", "show_document", "view_document", "view_documents"]));
+    expect(JSON.stringify(tools).length).toBeLessThan(36_600);
     // Claude Code keeps the first 2,048 characters of a server's instructions
     // and drops the rest, so everything must fit; what shapes a part is read_guide's.
     const instructions = client.getInstructions() ?? "";

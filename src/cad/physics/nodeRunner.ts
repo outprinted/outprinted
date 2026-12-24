@@ -14,7 +14,7 @@ const mjModule = perProcess("mujoco-node", () => ({
   promise: null as Promise<MainModule> | null,
 }));
 
-export function getNodeMujoco(): Promise<MainModule> {
+function getNodeMujoco(): Promise<MainModule> {
   if (!mjModule.promise) {
     mjModule.promise = loadMujoco();
   }

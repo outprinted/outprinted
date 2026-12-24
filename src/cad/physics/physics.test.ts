@@ -1,12 +1,19 @@
+import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import { describe, expect, it } from "vitest";
 import { OK } from "../../commands/commands";
 import { getSession, mutateCode } from "../../document/session";
 import { cannotRender } from "../../engine/build/runner";
 import { CHECK_PHYSICS } from "../checks/physics";
 import { compilePhysicsScene } from "./compile";
-import { checkInitialPenetrations, getNodeMujoco, runHeadlessTrials } from "./nodeRunner";
+import { checkInitialPenetrations, runHeadlessTrials } from "./nodeRunner";
 import { PHYSICS_ROUTE } from "./routes";
 import { createPhysicsSim } from "./sim";
+
+let mjPromise: Promise<MainModule> | null = null;
+function getNodeMujoco(): Promise<MainModule> {
+  if (!mjPromise) mjPromise = loadMujoco();
+  return mjPromise;
+}
 
 /**
  * End-to-end MuJoCo 4.2 physics verification:

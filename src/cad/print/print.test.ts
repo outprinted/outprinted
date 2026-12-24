@@ -138,6 +138,33 @@ describe.skipIf(cannotRender())("a program's print settings, built", () => {
     expect([one.filament_settings_id, one.wipe_tower_x]).toEqual([["Bambu TPU for AMS @BBL A1"], undefined]);
   }, 120_000);
 
+  it("slices PETG with PLA support_material and PLA print_material on one plate without mixed-temperature refusal", async () => {
+    const supported = await document(
+      printed(
+        'material = "PETG"\nsupports = True\nsupport_material = "PLA"\n',
+        `ledge = ${block(20, 20, 12)} + Pos(20, 0, 10) * ${block(10, 20, 2)}\nledge.color = Color("#1a1a1a")\nshow(ledge)`,
+      ),
+    );
+    const supportSlice = await sliced(supported);
+    expect([supportSlice.filaments, supportSlice.filament.map((f) => [f.material, f.type])]).toEqual([
+      ["Bambu PETG HF @BBL A1", "Bambu PLA Basic @BBL A1"],
+      [["Bambu PETG HF", "PETG"], ["Bambu PLA Basic", "PLA"]],
+    ]);
+    expect(supportSlice.plates).toHaveLength(1);
+    expect(supportSlice.plates[0]!.swaps).toBeGreaterThan(0);
+
+    const rafted = await document(
+      printed(
+        'material = "PETG"\n',
+        `pad = ${block(20, 20, 0.6)}\npad.label, pad.color = "pad", Color("#b8bfc7")\npad.support = True\npad.print_material = "PLA"\ntop = Pos(0, 0, 0.6) * ${block(16, 16, 1.2)}\ntop.label, top.color = "top", Color("#1a1a1a")\nshow(Compound(children=[top, pad], label="part"))`,
+      ),
+    );
+    const raftSlice = await sliced(rafted);
+    expect(raftSlice.plates).toHaveLength(1);
+    expect(raftSlice.filament.map((f) => f.type).sort()).toEqual(["PETG", "PLA"]);
+    expect(raftSlice.plates[0]!.swaps).toBeGreaterThan(0);
+  }, 120_000);
+
   it("collapses multi-color pieces onto one plate with single_color = True without losing CAD colors, and computes asymmetric flush volumes", async () => {
     const twoColor = (single: boolean) =>
       printed(

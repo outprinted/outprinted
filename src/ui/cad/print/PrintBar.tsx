@@ -20,6 +20,7 @@ import type { useLoaded } from "./Loaded";
 import { usePrinterMake } from "./Printer";
 import { Send, usePrintJobs } from "./Send";
 import { choose, useChosen } from "./shown";
+import { StarAsk } from "./StarAsk";
 
 /**
  * The Slice view's foot, in view however far its settings are scrolled:
@@ -90,6 +91,7 @@ export function PrintBar({ job, plan, plate, view, printer, target, onTarget }: 
         {!plan.own && <SliceButton job={job} plates={plan.plates.length} plate={plate} />}
         <PrintButton job={job} plan={plan} plate={plate} view={view} sliced={!!sliced} sending={drawer === "send"} onSend={() => toggle("send")} />
       </div>
+      <StarAsk ready={!!sliced && !checks.some((c) => c.state === "failed")} />
     </div>
   );
 }

@@ -181,10 +181,13 @@ show(Box(10, 10, 10))
     if (!("code" in widened)) return;
     expect(widened.code).toContain('material = "ASA"  # [PLA, PETG, TPU, TPU for AMS, ASA]');
 
-    // Un-annotated `# [Print]` material gets built-in dropdown options in panelOf().
-    const unannotated = `${HEAD}# [Print]\nmaterial = "PETG"\n\nshow(Box(10, 10, 10))\n`;
-    const p = (await panelOf(unannotated)).params.find((x) => x.name === "material");
+    // Un-annotated `# [Print]` material and print_sequence get built-in dropdown options in panelOf().
+    const unannotated = `${HEAD}# [Print]\nmaterial = "PETG"\nprint_sequence = "by object"\n\nshow(Box(10, 10, 10))\n`;
+    const unannotatedPanel = await panelOf(unannotated);
+    const p = unannotatedPanel.params.find((x) => x.name === "material");
     expect(p?.options?.map((o) => o.value)).toEqual(["PLA", "PETG", "TPU", "TPU for AMS", "ASA"]);
+    const seq = unannotatedPanel.params.find((x) => x.name === "print_sequence");
+    expect(seq?.options?.map((o) => o.value)).toEqual(["by layer", "by object"]);
 
     // Never overwrites a geometry parameter named material outside # [Print].
     const conflict = `${HEAD}material = "oak"\n\nshow(Box(10, 10, 10))\n`;

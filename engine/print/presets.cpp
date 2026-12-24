@@ -608,15 +608,20 @@ Json presets_for(const std::string& release, const std::string& printer, const c
     return Json::Object{{"processes", std::move(processes)}, {"filaments", Json::Array(std::make_move_iterator(filaments.begin()), std::make_move_iterator(filaments.end()))}, {"beds", std::move(on)}};
 }
 
-double head_clearance(const Printer& printer) {
+HeadClearance head_clearance(const Printer& printer) {
     const auto release = box_release();
     const auto of = release ? printer_of(*release, printer.name) : std::nullopt;
-    double most = 0;
-    // Bambu's presets name it one way and OrcaSlicer's the other.
-    if (of)
-        for (const char* key : {"extruder_clearance_radius", "extruder_clearance_max_radius"})
-            if (const Json& v = of->machine[key]; !v.absent() && !v.is_null()) most = std::fmax(most, setting_number(v));
-    return most;
+    HeadClearance out;
+    if (!of) return out;
+    const auto read = [&](const char* key) {
+        const Json& v = of->machine[key];
+        return !v.absent() && !v.is_null() ? setting_number(v) : 0.0;
+    };
+    // Bambu's presets name the XY radius one way and OrcaSlicer's the other.
+    out.radius = std::fmax(read("extruder_clearance_radius"), read("extruder_clearance_max_radius"));
+    out.rod = read("extruder_clearance_height_to_rod");
+    out.lid = read("extruder_clearance_height_to_lid");
+    return out;
 }
 
 Json preset_values(const std::string& release, const std::string& printer, const std::string& kind, const std::string& name) {

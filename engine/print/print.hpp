@@ -67,7 +67,7 @@ struct FilamentPick {
 
 /// What is asked of the print (print's settings.ts PrintSettings): by the program, and over it by the person on the Print tab, the process preset by its name, the build plate by the slicer's name of it, the settings changed from them, and each filament by its slot's key (`Slot::key`).
 struct Settings {
-    std::optional<std::string> material, support_material;
+    std::optional<std::string> material, support_material, print_sequence;
     std::optional<double> walls, infill, layer_height;
     std::optional<bool> single_color, brim, supports, ironing, variable_layers;
     std::vector<double> pauses;
@@ -290,8 +290,11 @@ std::optional<Process> process_picked(const std::string& release, const std::str
 std::optional<Pick> filament_picked(const std::string& release, const std::string& printer, const std::string& name);
 /// Settings changed of a process by its name, each value a list where the preset's is one, a nozzle's value each.
 Json as_preset(const std::string& release, const std::string& printer, const std::string& process, const Pairs& changed);
-/// How far from the nozzle the printer's head reaches, mm, by its preset; 0 where its profiles do not say.
-double head_clearance(const Printer& printer);
+/// Printhead clearance around and above a finished object for sequential by-object printing, mm, by the printer's preset; 0 where its profiles do not say.
+struct HeadClearance {
+    double radius = 0, rod = 0, lid = 0;
+};
+HeadClearance head_clearance(const Printer& printer);
 /// Whether a printer prints on the build plate of that name: one of Bambu's, whose plates they are, whose model does not refuse it. Taken to where no profiles are here to say.
 bool takes_bed(const Printer& printer, const std::string& bed);
 /// What a person picks from for a printer, `{processes: [{name, height}], filaments: [{name, type, maker}], beds}`: the presets as OrcaSlicer's app lists them, and those of `beds` it prints on.

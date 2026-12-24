@@ -2,10 +2,10 @@ import type { Param, Reading } from "../../engine/params/params";
 import { listed } from "@platform/shared/fmt.ts";
 import type { Diagnostic } from "../../shared/types";
 import { LAYERS } from "./printers";
-import { COUNT, COUNTS, MATERIALS, parseOverride, PIECE_INFILL, PIECE_PLATE, PIECE_WALLS, PLATES, type PrintSettings } from "./settings";
+import { COUNT, COUNTS, MATERIALS, parseOverride, PIECE_INFILL, PIECE_PLATE, PIECE_WALLS, PLATES, PRINT_SEQUENCES, type PrintSettings } from "./settings";
 
 /** Recognized parameter names inside the `# [Print]` parameter group, alongside each piece's count (`COUNT`) and overrides (`walls_*`, `infill_*`, `plate_*`). */
-const PRINT_KEYS = ["material", "single_color", "walls", "infill", "brim", "supports", "support_material", "ironing", "variable_layers", "layer_height", "slicer_settings", "pauses"] as const;
+const PRINT_KEYS = ["material", "single_color", "print_sequence", "walls", "infill", "brim", "supports", "support_material", "ironing", "variable_layers", "layer_height", "slicer_settings", "pauses"] as const;
 
 /** True for print-only settings in the `Print` group; skipped by the parameter sweep because they do not alter geometry. */
 export const isPrintParam = (p: Param) => /^print$/i.test(p.group) && ((PRINT_KEYS as readonly string[]).includes(p.name) || COUNT.test(p.name) || parseOverride(p.name) !== undefined);
@@ -50,6 +50,10 @@ export function printSettings(read: Reading, runtimePauses?: readonly number[]):
       if (!m) fault(p, `${p.name} = ${p.raw} is not a material the export knows: ${MATERIALS.join(", ")}`);
       else if (p.name === "material") settings.material = m;
       else [settings.supportMaterial, supportMaterial] = [m, p];
+    } else if (p.name === "print_sequence") {
+      const seq = v.kind === "string" ? PRINT_SEQUENCES.find((s) => s === v.value.trim().toLowerCase()) : undefined;
+      if (seq) settings.printSequence = seq;
+      else fault(p, `print_sequence = ${p.raw} is not a print sequence the export knows: ${PRINT_SEQUENCES.join(", ")}`);
     } else if (p.name === "walls") {
       if (v.kind === "number" && Number.isInteger(v.value) && v.value >= 1) settings.walls = v.value;
       else fault(p, `walls = ${p.raw} is not a count of walls: a whole number, 1 or more`);

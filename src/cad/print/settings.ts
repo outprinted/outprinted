@@ -10,6 +10,10 @@ import type { Changed } from "./options";
 export const MATERIALS = ["PLA", "PETG", "TPU", "TPU for AMS", "ASA"] as const;
 export type Material = (typeof MATERIALS)[number];
 
+/** Print sequence modes supported in `# [Print]`: layer by layer (default) or sequential one object after another. */
+export const PRINT_SEQUENCES = ["by layer", "by object"] as const;
+type PrintSequence = (typeof PRINT_SEQUENCES)[number];
+
 /** Per-piece slicer overrides read from `# [Print]` (`walls_<piece>`, `infill_<piece>`, `plate_<piece>`). */
 export interface PieceOverride {
   /** Walls all round for this piece, as a count; unset, the print's `walls` or the slicer's. */
@@ -27,6 +31,8 @@ export interface PrintSettings {
   supportMaterial?: Material;
   /** Collapse every piece and painted face onto one filament of the print's material so the print goes on one plate with zero swaps while keeping CAD colors in the viewport. */
   singleColor?: boolean;
+  /** Print sequence: "by layer" (default) or "by object" to finish each piece before starting the next, spacing objects for printhead clearance. */
+  printSequence?: PrintSequence;
   /** Walls all round, as a count; unset, the slicer's. */
   walls?: number;
   /** Sparse infill, percent; unset, the slicer's. */

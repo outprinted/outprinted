@@ -28,6 +28,7 @@ describe("print settings", () => {
 brim = 12  # [5:1:30]
 # [Print]
 material = "petg"  # [PLA, PETG, TPU, TPU for AMS, ASA]
+print_sequence = "By Object"
 walls = 4
 infill = 40  # [10:5:100]
 supports = True
@@ -39,9 +40,9 @@ pauses = [3.9, 7]
 count_planet_gear = 3  # [0:1:100] planet gear: how many to print
 count_lid = 0
 `;
-    expect(printSettings(await readPython(code))).toEqual({ settings: { material: "PETG", walls: 4, infill: 40, supports: true, supportMaterial: "PLA", ironing: true, variableLayers: false, layerHeight: 0.12, pauses: [3.9, 7], counts: { count_planet_gear: 3, count_lid: 0 } }, faults: [], notes: [] });
+    expect(printSettings(await readPython(code))).toEqual({ settings: { material: "PETG", printSequence: "by object", walls: 4, infill: 40, supports: true, supportMaterial: "PLA", ironing: true, variableLayers: false, layerHeight: 0.12, pauses: [3.9, 7], counts: { count_planet_gear: 3, count_lid: 0 } }, faults: [], notes: [] });
     const wrong = printSettings(
-      await readPython('# [Print]\nmaterial = "PLA+"\nwalls = 2.5\ninfill = 140\nbrim = 1\nvariable_layers = "yes"\nlayer_height = 0.4\npauses = "high"\nsupport_material = "nylon"\ncount_lid = 2.5\ncount_tray = 101\n'),
+      await readPython('# [Print]\nmaterial = "PLA+"\nwalls = 2.5\ninfill = 140\nbrim = 1\nvariable_layers = "yes"\nlayer_height = 0.4\npauses = "high"\nsupport_material = "nylon"\ncount_lid = 2.5\ncount_tray = 101\nprint_sequence = "diagonal"\n'),
     );
     // Each faulty one is left to the slicer.
     expect(wrong.settings).toEqual({});
@@ -56,6 +57,7 @@ count_lid = 0
       [9, 'support_material = "nylon" is not a material the export knows: PLA, PETG, TPU, TPU for AMS, ASA'],
       [10, "count_lid = 2.5 is not how many of the piece to print: a whole number, 0 to leave it off, up to 100"],
       [11, "count_tray = 101 is not how many of the piece to print: a whole number, 0 to leave it off, up to 100"],
+      [12, 'print_sequence = "diagonal" is not a print sequence the export knows: by layer, by object'],
     ]);
     // A support material the part is printed in already changes nothing, and says so.
     const own = printSettings(await readPython('# [Print]\nsupports = True\nsupport_material = "PLA"\n'));
@@ -193,6 +195,66 @@ describe.skipIf(cannotRender())("a program's print settings, built", () => {
     expect(lhSlice.plates[1]!.grams[0]).toBe(0);
     expect(lhSlice.plates[1]!.grams[1]).toBeGreaterThan(0);
     expect(lhSlice.plates[0]!.grams[0]).toBeGreaterThan(lhSlice.plates[1]!.grams[1]!);
+  }, 120_000);
+
+  it("prints different-color pieces sequentially on one plate with print_sequence = \"by object\", one swap per color transition and no prime tower", async () => {
+    const picks = (head: string) =>
+      printed(
+        head,
+        `blue_a = ${block(25, 30, 1.2)}\nblue_a.label, blue_a.color = "blue pick", Color("#1F6FEB")\norange = Pos(35, 0, 0) * ${block(25, 30, 1.2)}\norange.label, orange.color = "orange pick", Color("#F26B1D")\nblue_b = Pos(70, 0, 0) * ${block(25, 30, 1.2)}\nblue_b.label, blue_b.color = "blue spare", Color("#1F6FEB")\nshow(Compound(children=[blue_a, orange, blue_b], label="picks"))`,
+      );
+    const seq = await document(picks('print_sequence = "by object"  # [by layer, by object]\nlayer_height = 0.12\n'));
+    const plan = await printPlan(seq);
+    expect(plan && "plates" in plan ? { plates: plan.plates.map((p) => p.pieces), asked: plan.asked.print_sequence } : null).toEqual({
+      // Color-grouped so both blue picks print before orange, costing 1 swap instead of 2.
+      plates: [["blue pick", "blue spare", "orange pick"]],
+      asked: "by object",
+    });
+    const body = ((await exportFile(seq, "3mf-bambu")) as { body: Uint8Array }).body;
+    const project = JSON.parse((await entryText(body, "Metadata/project_settings.config"))!);
+    expect(project.print_sequence).toBe("by object");
+    expect(project.wipe_tower_x).toBeUndefined();
+    const slicedSeq = await sliced(seq);
+    expect(slicedSeq.plates).toHaveLength(1);
+    expect(slicedSeq.plates[0]).toMatchObject({ swaps: 1, tower: 0 });
+    expect(slicedSeq.plates[0]!.grams.every((g) => g > 0)).toBe(true);
+
+    // Tall-first mixed heights (> A1 25 mm gantry rod clearance) reorder short before tall so OrcaSlicer clears the gantry cleanly.
+    const mixed = await document(
+      printed(
+        'print_sequence = "by object"\n',
+        `tall = ${block(25, 30, 30)}\ntall.label, tall.color = "tall", Color("#1F6FEB")\nshort = Pos(35, 0, 0) * ${block(25, 30, 10)}\nshort.label, short.color = "short", Color("#F26B1D")\nshow(Compound(children=[tall, short], label="pair"))`,
+      ),
+    );
+    const mixedPlan = await printPlan(mixed);
+    expect(mixedPlan && "plates" in mixedPlan ? mixedPlan.plates.map((p) => p.pieces) : []).toEqual([["short", "tall"]]);
+    const mixedSlice = await sliced(mixed);
+    expect(mixedSlice.plates).toHaveLength(1);
+    expect(mixedSlice.plates[0]).toMatchObject({ swaps: 1, tower: 0 });
+
+    // Overriding back to by layer on the Print tab restores per-color plates while preserving plan.asked.
+    const byLayer = { ...seq, printChoices: { changed: { print_sequence: "by layer" } } };
+    const overridden = await printPlan(byLayer);
+    expect(overridden && "plates" in overridden ? { count: overridden.plates.length, asked: overridden.asked.print_sequence } : null).toEqual({
+      count: 2,
+      asked: "by object",
+    });
+
+    // Picking by object on the Print tab without # [Print] also combines same-material colors onto one sequential plate.
+    const plain = await document(picks(""));
+    const tabSeq = { ...plain, printChoices: { changed: { print_sequence: "by object" } } };
+    const tabPlan = await printPlan(tabSeq);
+    expect(tabPlan && "plates" in tabPlan ? tabPlan.plates.map((p) => p.pieces) : []).toEqual([["blue pick", "blue spare", "orange pick"]]);
+
+    // Pieces in different materials still split onto separate plates even in by-object mode.
+    const diffMat = await document(
+      printed(
+        'material = "PLA"\nprint_sequence = "by object"\n',
+        `a = ${block(20, 20, 4)}\na.label, a.color = "pla part", Color("#1F6FEB")\nb = Pos(35, 0, 0) * ${block(20, 20, 4)}\nb.label, b.color, b.print_material = "petg part", Color("#F26B1D"), "PETG"\nshow(Compound(children=[a, b], label="mixed"))`,
+      ),
+    );
+    const diffMatPlan = await printPlan(diffMat);
+    expect(diffMatPlan && "plates" in diffMatPlan ? diffMatPlan.plates.length : 0).toBe(2);
   }, 120_000);
 
   it("print a part given a material of its own on a filament of its color and that material, and refuse one the export knows not", async () => {

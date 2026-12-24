@@ -43,6 +43,7 @@ import {
 } from "../shared/published";
 import type { PanelParam } from "../shared/types";
 import { filesOf } from "../store/project";
+import { renderOgCard } from "./ogCard";
 import { hostOf, siteOrigin, toSite, type Unasked, withSiteDb } from "./site";
 
 /**
@@ -268,11 +269,9 @@ async function pageFiles(s: Session, chose: Chosen): Promise<{ files: Partial<Re
     made[file] = new Uint8Array(await new Response(exported.body as BodyInit).arrayBuffer());
   }
   const mesh = partOf(hardwareView(s) ?? s)!;
-  for (const [file, width, height] of [["part.png", 1200, 900], ["og.png", 1200, 630]] as const) {
-    const [picture] = await inBox("pictures", mesh, { views: ["isometric"], width, height });
-    if (!picture) return { refused: "the part's picture could not be made" };
-    made[file] = Buffer.from(picture.dataUrl.slice(picture.dataUrl.indexOf(",") + 1), "base64");
-  }
+  const [picture] = await inBox("pictures", mesh, { views: ["isometric"], width: 1200, height: 900 });
+  if (!picture) return { refused: "the part's picture could not be made" };
+  made["part.png"] = Buffer.from(picture.dataUrl.slice(picture.dataUrl.indexOf(",") + 1), "base64");
   const report = s.shown.report as CadReport;
   const program = chose.program ? await programOf(s) : undefined;
   const part: PublishedPart = {
@@ -288,6 +287,7 @@ async function pageFiles(s: Session, chose: Chosen): Promise<{ files: Partial<Re
     sliders: program ? (await slidersOf(s.code)).slice(0, 200) : [],
     app: ((await desktopApp())?.app ?? appCommit()?.slice(0, 12) ?? "source").slice(0, 40),
   };
+  made["og.png"] = renderOgCard(made["part.png"], part, { hasProgram: Boolean(program) });
   made["part.json"] = new TextEncoder().encode(JSON.stringify(part));
   if (program) {
     const json = new TextEncoder().encode(JSON.stringify(program));

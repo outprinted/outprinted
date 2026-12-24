@@ -54,6 +54,11 @@ describe.skipIf(cannotRender())("publishing a part", () => {
     const page = site.parts.get(id)!;
     expect(page.owner).toBe("u1");
     expect([...page.files.keys()].sort()).toEqual(["og.png", "part.3mf", "part.glb", "part.json", "part.mesh", "part.png", "part.step", "part.stl", "scene.json"]);
+    const ogPng = page.files.get("og.png")!;
+    expect([...ogPng.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ogView = new DataView(ogPng.buffer, ogPng.byteOffset, ogPng.byteLength);
+    expect([ogView.getUint32(16, false), ogView.getUint32(20, false)]).toEqual([1200, 630]);
+    expect(Buffer.compare(ogPng, page.files.get("part.png")!)).not.toBe(0);
     expect(text(page.files.get("part.step")).startsWith("ISO-10303-21;")).toBe(true);
     expect(isMeshBinary(page.files.get("part.mesh")!)).toBe(true);
     expect(readPublishedScene(text(page.files.get("scene.json")))).toMatchObject({ format: 1 });

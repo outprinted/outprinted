@@ -1,6 +1,6 @@
 {
   "name": "outprinted",
-  "version": "2026.12.6",
+  "version": "2026.12.7",
   "description": "Describe a part to your coding agent, and print it. It designs the part, shows it to you as it takes shape, checks that it will print, slices it, and sends it to a Bambu Lab printer.",
   "author": {
     "name": "outprinted",

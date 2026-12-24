@@ -176,7 +176,7 @@ export function Publish({ sessionId, version, onClose }: { sessionId: string; ve
                 </p>
               </>
             ) : (
-              <p>This puts the part on a page at {host} that anyone with its link can open, to turn it around, see its size and download its STL with no account needed — or sign in for its 3MF and (when within the size limit) STEP. You see how often it's looked at, downloaded, read and opened on your account's page.</p>
+              <p>This puts the part on a page at {host} that anyone with its link can open, to turn it around, see its size and download its STL, 3MF and (when within the size limit) STEP, with no account needed. You see how often it's looked at, downloaded, read and opened on your account's page.</p>
             )}
             <div className="space-y-3 rounded-lg border border-border bg-surface px-3 py-3">
               <Tick checked={listed} onChange={setListed} name="List it in Parts">

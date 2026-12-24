@@ -298,7 +298,7 @@ async function pageFiles(s: Session, chose: Chosen): Promise<{ files: Partial<Re
   if (baseBytes > PUBLISHED_MOST) return { refused: `its files are ${MB(baseBytes)}, over the ${MB(PUBLISHED_MOST)} a published part may be: make it simpler, or publish it in pieces` };
   // Native viewer meshes and scene metadata are optional: build best-effort and include only while within the remaining upload budget.
   await attachViewerScene(s, report, made, PUBLISHED_MOST - baseBytes);
-  // Exact B-Rep STEP is optional: attach best-effort within the remaining upload budget for signed-in downloads.
+  // Exact B-Rep STEP is optional: attach best-effort within the remaining upload budget.
   const usedBytes = Object.values(made).reduce((sum, f) => sum + f.length, 0);
   await attachStep(s, made, PUBLISHED_MOST - usedBytes);
   // Exporting takes a while, and the part may change meanwhile: a page is of one version, whole.

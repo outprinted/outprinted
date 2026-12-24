@@ -580,6 +580,31 @@ test("a part too big for the plate is no longer \"Checks passed\" in the status 
   await expect(page.getByRole("listitem").filter({ hasText: "The slicer refuses to print it" })).toContainText("larger than");
 });
 
+test("a star is asked for once in a browser, at the first plate ready to print and not at one the slicer refuses", async ({ page }) => {
+  // Each a size no other test slices: a plate sliced before comes back sliced, with no Slice to click.
+  const slice = async (size: [number, number, number], kind: string) => {
+    await open(page, await seed(page, py(`show(${block(...size)})`), kind));
+    const tab = await printTab(page);
+    await tab.getByRole("button", { name: "Slice", exact: true }).click();
+    return tab;
+  };
+  const ask = page.getByTestId("star-ask");
+  const refused = await slice([310, 50, 10], "star-refused");
+  await expect(refused.getByTestId("print-plate-said")).toHaveText("The slicer refuses it");
+  await expect(ask).toHaveCount(0);
+
+  await slice([21, 22, 9], "star-ready");
+  const link = ask.getByRole("link", { name: "Star on GitHub" });
+  await expect(link).toHaveAttribute("href", /^https:\/\/github\.com\//);
+  await expect(link).toHaveAttribute("target", "_blank");
+  await ask.getByRole("button", { name: "No thanks" }).click();
+  await expect(ask).toHaveCount(0);
+
+  const next = await slice([23, 22, 9], "star-next");
+  await expect(next.getByTestId("print-time")).toBeVisible();
+  await expect(ask).toHaveCount(0);
+});
+
 test("a stand tall on a narrow base is warned of before it is sliced, with its numbers, among the checks and in the status bar, and a brim added there answers it", async ({ page }) => {
   const id = await seed(page, py(`show(${block(12, 12, 140)})`), "print-tipping");
   await open(page, id);

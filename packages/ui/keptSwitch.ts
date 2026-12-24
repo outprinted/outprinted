@@ -9,6 +9,16 @@ export function keptSwitch(key: string, fallback: boolean): boolean {
   }
 }
 
+/** Keep a switch for next time, and whether the browser let it. */
+export function keepSwitch(key: string, on: boolean): boolean {
+  try {
+    localStorage.setItem(key, String(on));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A kept switch (`keptSwitch`) and its setter, which keeps it for next time
  * where the browser lets it. `fallback` in the first drawing, as the server
@@ -19,11 +29,8 @@ export function useKeptSwitch(key: string, fallback: boolean): [boolean, (on: bo
   useEffect(() => setOn(keptSwitch(key, fallback)), [key, fallback]);
   const set = (to: boolean) => {
     setOn(to);
-    try {
-      localStorage.setItem(key, String(to));
-    } catch {
-      // Not remembered for next time; still used now.
-    }
+    // Where it is not remembered for next time, it is still used now.
+    keepSwitch(key, to);
   };
   return [on, set];
 }

@@ -9,6 +9,7 @@ import { LOADED, PRINTER_CHOSEN } from "../../cad/print/chosen";
 import { INVENTORY_ROUTE } from "../../cad/print/inventory/inventory";
 import { ASSEMBLY_GUIDE, BOM as PRINT_BOM, CHOICES, GCODE, LAYERS, PICTURE as PRINT_PICTURE, PLATES_MESH, PRESET, PRESETS, PRINT, PRINT_OBJECTS, SEND as PRINT_SEND, SLICE, SLICES, TEST as PRINT_TEST, TEST_FILE as PRINT_TEST_FILE } from "../../cad/print/routes";
 import { BUILD_MESH, DRAWINGS, HANDLES, MESH, PICTURE, POINTING, SOURCE } from "../../cad/routes";
+import { SIM_ROUTE } from "../../cad/sim/routes";
 import { PARTS_ROUTE } from "../../commands/project";
 import { json } from "@platform/shared/response.ts";
 import { type Call, handled, type Handlers, type Method, onDocument, type OnDocument } from "./-guard";
@@ -111,6 +112,7 @@ const DOC_ROUTES: ReadonlyArray<{ words: readonly string[]; handlers: ReadyHandl
   { words: ["picture"], handlers: doc(PICTURE) },
   { words: ["drawings"], handlers: doc(DRAWINGS) },
   { words: ["motion"], handlers: doc(MOTION_ROUTE) },
+  { words: ["sim"], handlers: doc(SIM_ROUTE) },
   { words: ["files", "import"], handlers: doc({ POST: useInPart }) },
   { words: ["sheet"], handlers: doc(SHEET) },
   { words: ["sheet", "done"], handlers: doc(SHEET_DONE) },

@@ -4,6 +4,7 @@ import type { RenderResult } from "../../engine/build/runner";
 import { compose, IDENTITY, inverse, type Moments } from "../moves";
 import type { MarkedBought } from "../print/bom/types";
 import type { MotionRange } from "../shared";
+import type { DeclaredLoadCase } from "../sim/types";
 
 /**
  * Per-solid rigid transforms (`3×4` row-major matrices in mm, indexed by solid
@@ -73,6 +74,8 @@ export interface Made {
   givesWay?: number[];
   /** Dynamically evaluated `pauses` heights from the program's runtime scope. */
   pauses?: number[];
+  /** Structural clamp() and load() scenarios declared in the program for `check_load` and viewport simulation. */
+  loadCases?: DeclaredLoadCase[];
 }
 
 /** The printed solids that are no part of what is made, by their places: the supports made with it and its pause blanks. */

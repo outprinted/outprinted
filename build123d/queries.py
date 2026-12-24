@@ -50,11 +50,11 @@ class Clearance(float):
 
 
 class SectionInfo:
-    """2D planar cross-section metrics (area in mm² and outer/inner wire loop counts)."""
+    """2D planar cross-section metrics (area in mm², centroid, second moments in mm⁴, and wire loop counts)."""
 
-    __slots__ = ("axis", "offset", "area", "faces", "outer_loops", "inner_loops", "loops", "bbox", "empty")
+    __slots__ = ("axis", "offset", "area", "faces", "outer_loops", "inner_loops", "loops", "bbox", "empty", "centroid", "i1", "i2", "ixx", "iyy", "ixy")
 
-    def __init__(self, axis, offset, area, faces, outer_loops, inner_loops, bbox):
+    def __init__(self, axis, offset, area, faces, outer_loops, inner_loops, bbox, *, centroid=None, i1=0.0, i2=0.0, ixx=0.0, iyy=0.0, ixy=0.0):
         self.axis = axis
         self.offset = float(offset)
         self.area = float(area)
@@ -64,6 +64,12 @@ class SectionInfo:
         self.loops = int(outer_loops + inner_loops)
         self.bbox = bbox
         self.empty = self.faces == 0
+        self.centroid = centroid
+        self.i1 = float(i1)
+        self.i2 = float(i2)
+        self.ixx = float(ixx)
+        self.iyy = float(iyy)
+        self.ixy = float(ixy)
 
     def __bool__(self):
         return not self.empty
@@ -308,12 +314,14 @@ def _clearance(sa, sb):
 
 
 def section_info(part, offset=0.0, axis="z") -> SectionInfo:
-    """Slices a build123d shape on a coordinate plane (`axis='x'|'y'|'z'` at `offset` mm) or any build123d `Plane` and returns `.area` (mm²), `.faces`, `.outer_loops`, `.inner_loops`, `.loops`, `.bbox`, and `.empty`.
+    """Slices a build123d shape on a coordinate plane (`axis='x'|'y'|'z'` at `offset` mm) or any build123d `Plane` and returns `.area` (mm²), `.centroid`, second moments `.i1`, `.i2`, `.ixx`, `.iyy`, `.ixy` (mm⁴), `.faces`, `.outer_loops`, `.inner_loops`, `.loops`, `.bbox`, and `.empty`.
 
-    Use it to verify internal bores, channels, and wall cross-sections deterministically.
+    Use it to verify internal bores, channels, wall cross-sections, and bending stiffness deterministically.
     Example: `s = section_info(tube, 12); assert s.inner_loops == 1; echo(bore=s)`
     """
     import build123d as bd
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
 
     _wrapped_shape(part, "section_info(part, offset, axis)")
     if isinstance(offset, bd.Plane):
@@ -345,7 +353,47 @@ def section_info(part, offset=0.0, axis="z") -> SectionInfo:
     area = sum(abs(float(f.area)) for f in faces)
     bb = sliced.bounding_box()
     bbox = ((round(bb.min.X, 4), round(bb.min.Y, 4), round(bb.min.Z, 4)), (round(bb.max.X, 4), round(bb.max.Y, 4), round(bb.max.Z, 4)))
-    return SectionInfo(ax, offset_val, round(area, 4), len(faces), outer, inner, bbox)
+
+    # Surface properties in world coordinates, then projected onto the section plane's (x_dir, y_dir) basis.
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(sliced.wrapped, props)
+    cm = props.CentreOfMass()
+    centroid = _pt3(cm)
+    mat = props.MatrixOfInertia()
+    I = (
+        (float(mat.Value(1, 1)), float(mat.Value(1, 2)), float(mat.Value(1, 3))),
+        (float(mat.Value(2, 1)), float(mat.Value(2, 2)), float(mat.Value(2, 3))),
+        (float(mat.Value(3, 1)), float(mat.Value(3, 2)), float(mat.Value(3, 3))),
+    )
+    ux = (float(plane.x_dir.X), float(plane.x_dir.Y), float(plane.x_dir.Z))
+    uy = (float(plane.y_dir.X), float(plane.y_dir.Y), float(plane.y_dir.Z))
+
+    def quad(a, b):
+        return sum(a[r] * I[r][c] * b[c] for r in range(3) for c in range(3))
+
+    # For a planar region, GProp's inertia tensor about ux gives int(v^2 dA) = I_xx (bending about plane X).
+    ixx = max(0.0, quad(ux, ux))
+    iyy = max(0.0, quad(uy, uy))
+    ixy = -quad(ux, uy)
+    avg = 0.5 * (ixx + iyy)
+    rad = math.hypot(0.5 * (ixx - iyy), ixy)
+    i1 = avg + rad
+    i2 = max(0.0, avg - rad)
+    return SectionInfo(
+        ax,
+        offset_val,
+        round(area, 4),
+        len(faces),
+        outer,
+        inner,
+        bbox,
+        centroid=centroid,
+        i1=round(i1, 4),
+        i2=round(i2, 4),
+        ixx=round(ixx, 4),
+        iyy=round(iyy, 4),
+        ixy=round(ixy, 4),
+    )
 
 
 def literal(v):

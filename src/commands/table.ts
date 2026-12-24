@@ -1,4 +1,5 @@
 import { LIBRARY_DOCS } from "../cad/build123d/libdocs";
+import { CHECK_LOAD } from "../cad/checks/load";
 import { CHECK_MOTION } from "../cad/checks/motion";
 import { CHECK_PARAMS } from "../cad/checks/parameters";
 import { DRAW_ON_PART_COMMAND, READ_DRAWINGS_COMMAND } from "../cad/draw";
@@ -21,6 +22,7 @@ export function allCommands(): Record<string, Command> {
   table ??= {
     check_params: CHECK_PARAMS,
     check_motion: CHECK_MOTION,
+    check_load: CHECK_LOAD,
     check_print: CHECK_PRINT,
     test_print: TEST_PRINT,
     send_print: SEND_PRINT,

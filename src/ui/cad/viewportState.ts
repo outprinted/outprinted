@@ -14,6 +14,7 @@ import type { Edge, Pick, V3 } from "./measure";
 import type { FaceGroup, Lines } from "./mesh";
 import type { StageScene } from "./onStage";
 import type { PartRef } from "./partFocus";
+import type { SimRenderInput, SimVisualState, SurfaceHit } from "./sim/simView";
 
 /** Per-part visibility, highlight, readiness color, ghosting, and X-ray state applied across every viewport view. */
 export interface PartDisplay {
@@ -124,6 +125,10 @@ export interface ViewportHandle {
   onOrientation: (cb: ((quat: [number, number, number, number]) => void) | null) => void;
   /** Called with each frame drawn, for what the page lays over the part (Handles.tsx): handed where a point of one of the part's solids is on the canvas, in pixels, as that solid is posed. */
   onFrame: (cb: ((place: Place) => void) | null) => void;
+  /** Render or clear the interactive 3D FEA stress/deformation simulation overlay. */
+  setSimRender: (input: SimRenderInput | null) => void;
+  /** Raycast the undeformed main mesh under screen coordinates for placing clamps and forces. */
+  pickSurface: (clientX: number, clientY: number, bodyFilter?: number) => SurfaceHit | null;
 }
 
 export type StandardView = "iso" | "front" | "back" | "left" | "right" | "top" | "bottom";
@@ -231,6 +236,7 @@ export interface State {
   /** The ring on a spot asked to be shown (`showSpot`), its name in `userData.name`. */
   spotRing: THREE.Group;
   flight: { from: { at: THREE.Vector3; target: THREE.Vector3 }; to: { at: THREE.Vector3; target: THREE.Vector3 }; start: number } | null;
+  sim: SimVisualState | null;
 }
 
 /** The tools' colors, drawn as they are: never tone-mapped with the part (`toneMapped: false`). */

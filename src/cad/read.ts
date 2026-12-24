@@ -128,6 +128,7 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
     programMotion: (await identityOf(doc)).motion,
     ...(assembly ? { pieces: pieces!.names } : {}),
     ...(parts.length ? { parts } : {}),
+    ...(made?.loadCases?.length ? { loadCases: made.loadCases.map((c) => ({ name: c.name, body: c.body })) } : {}),
     ...treeViewFields(doc, report),
   };
   return { fields, ...(line ? { line } : {}), checks: buildChecks(report, pieces?.faults, pieces?.overlap, pieces?.names.length) };

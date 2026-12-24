@@ -27,6 +27,7 @@ import {
   type ViewportHandle,
 } from "./viewportState";
 import type { PartRef } from "./partFocus";
+import { pickMainSurface, syncSimRender, type SimRenderInput, type SurfaceHit } from "./sim/simView";
 
 export type { HardwareState, LeftPose, StandardView, ViewMode, ViewportHandle };
 
@@ -54,6 +55,9 @@ interface Props {
   source?: MeshSource | null;
   /** Disable wheel zoom/pan and preserve vertical page touch-scroll when embedded in a scrolling page. */
   allowZoom?: boolean;
+  /** When true, clicking a face invokes `onSimPick` with exact hit point and surface normal instead of selecting faces. */
+  simPicking?: boolean;
+  onSimPick?: (hit: SurfaceHit) => void;
 }
 
 /**
@@ -61,7 +65,7 @@ interface Props {
  * only renders when camera, scene, overlays, or canvas change.
  */
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true },
+  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, simPicking = false, onSimPick },
   ref,
 ) {
   const sessionIdRef = useRef(sessionId);
@@ -92,6 +96,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   onHoverBodyRef.current = onHoverBody;
   const onBodyContextMenuRef = useRef(onBodyContextMenu);
   onBodyContextMenuRef.current = onBodyContextMenu;
+  const simPickingRef = useRef(simPicking);
+  simPickingRef.current = simPicking;
+  const onSimPickRef = useRef(onSimPick);
+  onSimPickRef.current = onSimPick;
 
   const host = useRef<HTMLDivElement>(null);
   const label = useRef<HTMLDivElement>(null);
@@ -249,9 +257,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     s.redraw();
   };
 
+  const setSimRender = (input: SimRenderInput | null) => {
+    if (state.current) syncSimRender(state.current, input);
+  };
+
+  const pickSurface = (clientX: number, clientY: number, bodyFilter?: number): SurfaceHit | null =>
+    state.current ? pickMainSurface(state.current, clientX, clientY, bodyFilter) : null;
+
   useImperativeHandle(ref, () => {
     const { loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap } = derived;
-    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame };
+    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame, setSimRender, pickSurface };
   });
 
   useEffect(() => {
@@ -319,6 +334,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     }
     if (!s?.shown) return;
     if (s.spotRing.visible && still(e)) showSpotAt(s, null);
+    if (simPickingRef.current && onSimPickRef.current) {
+      if (!still(e)) return;
+      const hit = pickMainSurface(s, e.clientX, e.clientY);
+      if (hit) onSimPickRef.current(hit);
+      return;
+    }
     if (modeRef.current === "measure") return pickMeasure(s, e, onMeasureRef.current);
     if (modeRef.current === "draw") return;
     onPick(pickFace(s, e), e.shiftKey);

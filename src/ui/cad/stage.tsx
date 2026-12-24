@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
+import { ActivityIcon, CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { useUndo } from "@platform/ui/undo.tsx";
 import { cn } from "@platform/ui/utils.ts";
@@ -30,6 +30,9 @@ import { billQuery, slicesQuery } from "./print/job";
 import { useOnHand } from "./print/BoughtParts";
 import { useLoaded } from "./print/Loaded";
 import { SectionControls } from "./Section";
+import { SimAnnotations } from "./sim/SimAnnotations";
+import { SimResultsPanel, SimStageOverlays } from "./sim/SimHud";
+import { useSimulation } from "./sim/useSimulation";
 import { useSpotAsked } from "./spot";
 import { playOffered, SpinControl } from "./Spin";
 import { ViewCube } from "./ViewCube";
@@ -135,6 +138,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const [fitMapLoading, setFitMapLoading] = useState(false);
   const [fitMapStats, setFitMapStats] = useState<FitMapStats | null>(null);
   const fitShown = useMemo(() => fitMapStats && fitTold(fitMapStats), [fitMapStats]);
+  const [simOn, setSimOn] = useState(false);
+  const [simResultsOpen, setSimResultsOpen] = useState(true);
   const [bedPose, setBedPose] = useState(false);
   const [ortho, setOrthoState] = useState(false);
   const fitMapReq = useRef(0);
@@ -152,6 +157,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     if (on) {
       setReadinessOn(false);
       setXrayOn(false);
+      setSimOn(false);
       clearFitMap();
     }
   };
@@ -160,6 +166,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     if (on) {
       setFinishes(false);
       setXrayOn(false);
+      setSimOn(false);
       clearFitMap();
       if (view?.panel.hardware) setHardware(true);
     }
@@ -169,7 +176,25 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     if (on) {
       setFinishes(false);
       setReadinessOn(false);
+      setSimOn(false);
       clearFitMap();
+    }
+  };
+  const switchSim = (on: boolean) => {
+    setSimOn(on);
+    if (on) {
+      setFinishes(false);
+      setReadinessOn(false);
+      setXrayOn(false);
+      clearFitMap();
+      setTreeOpen(false);
+      setMode("select");
+      if (bedPose) {
+        bedPoseReq.current += 1;
+        setBedPose(false);
+        void viewport.current?.setPrintBed(false);
+      }
+      if (hardware) setHardware(false);
     }
   };
   const switchFitMap = (on: boolean) => {
@@ -179,6 +204,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
       setFinishes(false);
       setReadinessOn(false);
       setXrayOn(false);
+      setSimOn(false);
       if (bedPose) {
         bedPoseReq.current += 1;
         setBedPose(false);
@@ -202,7 +228,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   };
   const switchBedPose = (on: boolean) => {
     const req = ++bedPoseReq.current;
-    if (on) clearFitMap();
+    if (on) {
+      clearFitMap();
+      setSimOn(false);
+    }
     void viewport.current?.setPrintBed(on).then((active) => {
       if (bedPoseReq.current === req) setBedPose(active);
     });
@@ -281,6 +310,13 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   /** What another control asks the stage to show: a scene in the part's place (the plates, a plate's layers), or the part with a control more. */
   const shows = useOnStage(sessionId);
   const onStage = !refused && shows?.scene ? shows : null;
+  const sim = useSimulation({
+    sessionId,
+    build,
+    active: simOn && onScreen && !onStage,
+    viewport,
+    onAsk: (text) => ask({ words: text }),
+  });
   /** A spot asked to be shown, until the part is on the stage to show it on: the Print tab gives the stage back as it is asked (PrintStage.tsx). */
   const [spot, setSpot] = useState<{ spot: Spot } | null>(null);
   useSpotAsked(sessionId, (asked) => setSpot({ spot: asked }));
@@ -405,6 +441,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     setFitMapOn(false);
     setFitMapStats(null);
     setFitMapLoading(false);
+    setSimOn(false);
     setBedPose(false);
   }, [sessionId]);
   useEffect(() => {
@@ -523,6 +560,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const waiting = building || rendering;
   const showBottomLeft =
     !onStage &&
+    !simOn &&
     ((!refused && built && mode !== "draw" && (!!hoveredEntry || (!treeOpen && hiddenIds.size > 0) || (readinessOn && parts.length > 0) || (fitMapOn && (!!fitMapStats || fitMapLoading)))) ||
       (own && mode === "select" && selected.length > 0) ||
       mode === "measure");
@@ -541,7 +579,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
 
   return {
     pane: (cover) => (
-      <div ref={setPane} className="relative min-h-0 flex-1 bg-[var(--viewport)]">
+      <div className="flex min-h-0 flex-1 bg-[var(--viewport)]">
+      <div ref={setPane} className="relative min-h-0 min-w-0 flex-1 bg-[var(--viewport)]">
         {sessionId && refused && <PartPicture picture={built && view?.build ? `/api/session/${encodeURIComponent(sessionId)}/picture?build=${encodeURIComponent(view.build)}` : undefined} refused={refused} />}
         {sessionId && !refused && (
           <Viewport
@@ -563,7 +602,9 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             drawings={drawn}
             draw={mode === "draw" ? { pen, onInk: drawings.draw, onErase: drawings.erase, onLabel: (at, { x, y }, of) => setLabelDraft({ at, x, y, of }) } : undefined}
             numbered={mode === "draw" || inkChanged}
-            onHoverBody={parts.length ? setHoveredBody : undefined}
+            simPicking={simOn && (sim.tool === "clamp" || sim.tool === "force")}
+            onSimPick={sim.handleSurfacePick}
+            onHoverBody={parts.length && !simOn ? setHoveredBody : undefined}
             onBodyContextMenu={
               parts.length
                 ? (body, pos) => {
@@ -577,7 +618,45 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           />
         )}
 
-        {sessionId && !refused && !onStage && built && mode === "select" && <Handles sessionId={sessionId} viewport={viewport} />}
+        {sessionId && !refused && !onStage && built && mode === "select" && !simOn && <Handles sessionId={sessionId} viewport={viewport} />}
+
+        {sessionId && !refused && !onStage && built && simOn && (
+          <>
+            <SimAnnotations
+              viewport={viewport}
+              scenario={sim.scenario}
+              result={sim.result}
+              live={sim.live}
+              forceScales={sim.forceScales}
+              exaggerate={sim.exaggerateOn ? sim.exaggerateFactor : 1}
+              onLiveScale={sim.handleLiveScale}
+              onCommitScale={sim.handleCommitScale}
+              onMoveForcePreview={sim.handleMoveForcePreview}
+              onMoveForceCommit={sim.handleMoveForceCommit}
+              onUpdateForce={sim.handleUpdateForce}
+              onRemoveForce={sim.handleRemoveForce}
+              onRemoveClamp={sim.handleRemoveClamp}
+            />
+            <SimStageOverlays
+              scenarios={sim.scenarios}
+              activeId={sim.activeId}
+              scenario={sim.scenario}
+              printedParts={parts.filter((p) => p.kind === "printed")}
+              tool={sim.tool}
+              onTool={sim.setTool}
+              onSelectScenario={sim.setActiveId}
+              onAddScenario={sim.handleAddScenario}
+              onRemoveScenario={sim.handleRemoveScenario}
+              onUpdateScenario={sim.updateScenario}
+              onResetScenario={sim.handleResetScenario}
+              hasResult={!!sim.result}
+              resultsOpen={simResultsOpen}
+              onToggleResults={() => setSimResultsOpen((v) => !v)}
+              onStrengthen={sim.handleStrengthen}
+              onClose={() => switchSim(false)}
+            />
+          </>
+        )}
 
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-2 p-2", (refused || onStage) && "hidden")}>
           <ViewportToolbar
@@ -680,6 +759,24 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       {fitMapLoading ? "Fit map…" : "Fit map"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={simOn}
+                    data-testid="lens-simulate"
+                    onClick={() => switchSim(!simOn)}
+                    title="Run interactive 3D structural FEA simulation (stress heatmap, exaggerated bending, draggable forces, and print-orientation strength)"
+                    className={cn(
+                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
+                      simOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
+                    )}
+                  >
+                    <ActivityIcon className={cn("size-3.5", sim.solving && "animate-pulse")} />
+                    Simulate
+                    {view?.loadCases?.length ? (
+                      <span className="ml-0.5 rounded-full bg-primary/20 px-1 font-mono text-[10px] text-primary">{view.loadCases.length}</span>
+                    ) : null}
+                  </button>
                 </div>
                 {view?.hasPrintedPose && (
                   <>
@@ -1041,11 +1138,30 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           </div>
         )}
 
-        {!phone && (onStage ? onStage.cube : built || inkVisible) && !refused && mode !== "draw" && <ViewCube viewport={viewport} ortho={ortho} onOrtho={switchOrtho} />}
+        {!phone && (onStage ? onStage.cube : built || inkVisible) && !refused && mode !== "draw" && !simOn && <ViewCube viewport={viewport} ortho={ortho} onOrtho={switchOrtho} />}
 
         {cover}
 
         {mode === "draw" && !onStage && canDraw && <DrawPanel drawings={drawings} pen={pen} onPen={setPen} onDone={() => setMode("select")} viewport={viewport} boundary={pane} label={labelDraft} onLabel={setLabelDraft} phone={phone} hasPart={built} />}
+      </div>
+      {sessionId && !refused && !onStage && built && simOn && simResultsOpen && !phone && (
+        <SimResultsPanel
+          scenario={sim.scenario}
+          onUpdateScenario={sim.updateScenario}
+          result={sim.result}
+          live={sim.live}
+          solving={sim.solving}
+          roughPreview={sim.roughPreview}
+          error={sim.error}
+          exaggerateOn={sim.exaggerateOn}
+          exaggerateFactor={sim.exaggerateFactor}
+          onToggleExaggerate={sim.setExaggerateOn}
+          onExaggerateFactor={sim.setExaggerateFactor}
+          onFindWeakPoint={sim.handleFindWeakPoint}
+          onExplain={sim.handleExplain}
+          onCollapse={() => setSimResultsOpen(false)}
+        />
+      )}
       </div>
     ),
     drawing: mode === "draw" || inkVisible,

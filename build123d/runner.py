@@ -349,12 +349,13 @@ def failed(e):
 
 
 import build123d as bd  # noqa: E402
-from _cad_runner import assembly, errors, kept, letters, links, mesh, opcache, patches, poses, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, errors, kept, letters, links, loads, mesh, opcache, patches, poses, queries, sizes, supports  # noqa: E402
 
 patches.register_shipped_fonts(fonts_dir)
 patches.install_build123d_fixes()
 letters.install(bd)
 letters.begin(_in_project, rel, main)
+loads.begin()
 opcache.configure(cache_dir, uses_select, lambda: _warn_count[0], project_key)
 opcache.install_patches()
 patches.install_warehouse_patches(opcache)
@@ -436,10 +437,13 @@ builtins.fit = sizes.fit
 builtins.measured = sizes.measured
 builtins.part = links.part
 builtins.material_rules = supports.material_rules
+builtins.material_strength = supports.material_strength
 builtins.breakaway_fin = supports.breakaway_fin
 builtins.support_pillar = supports.support_pillar
 builtins.hole_skin = supports.hole_skin
 builtins.pause_blank = supports.pause_blank
+builtins.clamp = loads.clamp
+builtins.load = loads.load
 builtins.hardware = assembly.hardware
 builtins.fastener = assembly.fastener
 builtins.heat_set_insert = assembly.heat_set_insert
@@ -1039,6 +1043,9 @@ if gives_way_solids:
     said_made["givesWay"] = gives_way_solids
 if dyn_pauses:
     said_made["pauses"] = dyn_pauses
+load_cases = loads.collect(solid_names, solid_boxes, bought_count)
+if load_cases:
+    said_made["loadCases"] = load_cases
 if kept:
     said_made["poses"] = kept
 say("MADE: " + json.dumps(said_made, separators=(",", ":")))

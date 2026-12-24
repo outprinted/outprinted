@@ -11,6 +11,7 @@ import { InkLayer, onInk } from "./ink";
 import type { V3 } from "./measure";
 import type { StageScene } from "./onStage";
 import { bodyIndicesFor, matchesPart, type PartRef } from "./partFocus";
+import { disposeSimRender } from "./sim/simView";
 import { dropHover } from "./viewportDraw";
 import { placeInk } from "./viewportPose";
 import { disposeMaterial, disposeObject, dress, floorGrid, frameBox, land, lookedFrom, refit, studioBackdrop, syncOrthoCamera } from "./viewportScene";
@@ -141,6 +142,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     depthRing,
     spotRing,
     flight: null,
+    sim: null,
   };
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__viewport = st;
 
@@ -208,6 +210,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     renderer.domElement.removeEventListener("webglcontextrestored", redraw);
     document.removeEventListener("visibilitychange", onVisible);
     ro.disconnect();
+    disposeSimRender(st);
     for (const v of st.views) {
       if (v !== st.main) v.mesh.geometry.dispose();
       disposeMaterial(v.mesh.material);

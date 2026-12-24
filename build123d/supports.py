@@ -92,6 +92,161 @@ def material_rules(material="PLA"):
     return dict(MATERIAL_RULES.get(key, MATERIAL_RULES["PLA"]))
 
 
+# Approximate isotropic stiffness (E in MPa, Poisson ratio nu) and strength limits
+# (short-term XY tensile/yield in MPa, interlayer Z tension in MPa, interlayer shear in MPa,
+# sustained-load creep knockdown factor, and brittle failure flag). Sources: published TDS
+# ranges for FDM filaments (Bambu Lab, Prusament, Polymaker) and standard wrought alloys.
+MECHANICAL_PROPERTIES = {
+    "PLA": {
+        "name": "PLA",
+        "E_mpa": 3300.0,
+        "nu": 0.35,
+        "yield_xy_mpa": 50.0,
+        "yield_z_mpa": 26.0,
+        "shear_z_mpa": 18.0,
+        "creep_factor": 0.45,
+        "brittle": True,
+        "printed": True,
+        "notes": "Stiff and brittle under sharp notches; significant creep under sustained loads and heat above 50 C.",
+    },
+    "PETG": {
+        "name": "PETG",
+        "E_mpa": 2100.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 42.0,
+        "yield_z_mpa": 27.0,
+        "shear_z_mpa": 19.0,
+        "creep_factor": 0.58,
+        "brittle": False,
+        "printed": True,
+        "notes": "Tougher than PLA with strong layer bonding; flexes further before yielding.",
+    },
+    "ABS": {
+        "name": "ABS",
+        "E_mpa": 2200.0,
+        "nu": 0.36,
+        "yield_xy_mpa": 40.0,
+        "yield_z_mpa": 22.0,
+        "shear_z_mpa": 16.0,
+        "creep_factor": 0.65,
+        "brittle": False,
+        "printed": True,
+        "notes": "Good impact and heat resistance; interlayer strength depends strongly on enclosure temperature.",
+    },
+    "ASA": {
+        "name": "ASA",
+        "E_mpa": 2150.0,
+        "nu": 0.36,
+        "yield_xy_mpa": 42.0,
+        "yield_z_mpa": 23.0,
+        "shear_z_mpa": 16.5,
+        "creep_factor": 0.65,
+        "brittle": False,
+        "printed": True,
+        "notes": "UV-stable outdoor polymer similar to ABS; enclose prints for reliable layer fusion.",
+    },
+    "PA": {
+        "name": "PA (Nylon)",
+        "E_mpa": 1700.0,
+        "nu": 0.39,
+        "yield_xy_mpa": 55.0,
+        "yield_z_mpa": 36.0,
+        "shear_z_mpa": 25.0,
+        "creep_factor": 0.60,
+        "brittle": False,
+        "printed": True,
+        "notes": "High toughness and layer adhesion; moisture absorption lowers stiffness and raises ductility.",
+    },
+    "PC": {
+        "name": "PC",
+        "E_mpa": 2350.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 58.0,
+        "yield_z_mpa": 30.0,
+        "shear_z_mpa": 21.0,
+        "creep_factor": 0.70,
+        "brittle": False,
+        "printed": True,
+        "notes": "High temperature and strength; requires hot chamber to avoid interlayer delamination.",
+    },
+    "PC-ABS": {
+        "name": "PC-ABS",
+        "E_mpa": 2400.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 45.0,
+        "yield_z_mpa": 27.0,
+        "shear_z_mpa": 19.0,
+        "creep_factor": 0.68,
+        "brittle": False,
+        "printed": True,
+        "notes": "Balanced toughness and stiffness common in molded and enclosed printed housings.",
+    },
+    "TPU": {
+        "name": "TPU 95A",
+        "E_mpa": 45.0,
+        "nu": 0.45,
+        "yield_xy_mpa": 18.0,
+        "yield_z_mpa": 14.0,
+        "shear_z_mpa": 10.0,
+        "creep_factor": 0.50,
+        "brittle": False,
+        "printed": True,
+        "flexible": True,
+        "notes": "Flexible elastomer: linear small-strain FEA is unreliable for large bending or buckling in TPU.",
+    },
+    "ALUMINUM": {
+        "name": "6061-T6 Aluminum",
+        "E_mpa": 68900.0,
+        "nu": 0.33,
+        "yield_xy_mpa": 240.0,
+        "yield_z_mpa": None,
+        "shear_z_mpa": None,
+        "creep_factor": 1.0,
+        "brittle": False,
+        "printed": False,
+        "notes": "Isotropic wrought 6061-T6 aluminum alloy (CNC or sheet metal).",
+    },
+    "STEEL": {
+        "name": "Mild Steel",
+        "E_mpa": 200000.0,
+        "nu": 0.30,
+        "yield_xy_mpa": 250.0,
+        "yield_z_mpa": None,
+        "shear_z_mpa": None,
+        "creep_factor": 1.0,
+        "brittle": False,
+        "printed": False,
+        "notes": "Isotropic structural mild steel (A36 / 1018).",
+    },
+}
+
+
+def material_strength(material="PLA"):
+    """Return approximate mechanical stiffness and strength properties for structural load checks."""
+    raw = str(material or "PLA").strip().upper()
+    if raw in MECHANICAL_PROPERTIES:
+        return dict(MECHANICAL_PROPERTIES[raw])
+    if "PC-ABS" in raw or "PC/ABS" in raw:
+        return dict(MECHANICAL_PROPERTIES["PC-ABS"])
+    if "ALUM" in raw or "6061" in raw or "7075" in raw:
+        return dict(MECHANICAL_PROPERTIES["ALUMINUM"])
+    if "STEEL" in raw or "STAINLESS" in raw:
+        return dict(MECHANICAL_PROPERTIES["STEEL"])
+    if raw.startswith("TPU"):
+        return dict(MECHANICAL_PROPERTIES["TPU"])
+    if raw.startswith("PA") or "NYLON" in raw:
+        return dict(MECHANICAL_PROPERTIES["PA"])
+    if raw.startswith("PET"):
+        return dict(MECHANICAL_PROPERTIES["PETG"])
+    if raw.startswith("ASA"):
+        return dict(MECHANICAL_PROPERTIES["ASA"])
+    if raw.startswith("ABS"):
+        return dict(MECHANICAL_PROPERTIES["ABS"])
+    if raw.startswith("PC"):
+        return dict(MECHANICAL_PROPERTIES["PC"])
+    return dict(MECHANICAL_PROPERTIES["PLA"])
+
+
 def _mark_support(shape, label, *, kind=True, material=None):
     shape.label = label
     shape.support = kind

@@ -215,6 +215,8 @@ export interface CadView extends DocumentView {
   explode?: ExplodeSlider;
   /** True when the build defines a `printed()` pose so the viewport can toggle Print bed layout instantaneously. */
   hasPrintedPose?: boolean;
+  /** Declared structural load scenarios from `clamp()`/`load()` calls in main.py (name and target body). */
+  loadCases?: Array<{ name: string; body: number }>;
   /** The drawings on the part, oldest first, the document's whatever the version (drawings.ts; CAD's key, drawn.ts); none for none. */
   drawings?: Drawing[];
 }

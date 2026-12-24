@@ -49,6 +49,12 @@ cadquery-ocp-proxy==8.0.1.1.0 \
     #   cadquery-ocp-novtk
     #   ocp-gordon
     #   ocpsvg
+coacd==1.0.14 \
+    --hash=sha256:1242941fc9d49ebcb0368c68f31c86e278b9a6f1a255d11da2f1668797e2626e \
+    --hash=sha256:4cd9e1f327af766f6364e79e384ebfe152780a3d8dbbd09ce0756ec14f9e1256 \
+    --hash=sha256:6b548f44d9a4694cde594dc8cc8fefa678fb7c88153583be4e8b2c707de8fbbd \
+    --hash=sha256:6c135b717af096523bbebf1fd8d326e8950c024237fe9806ad46dedd8b4c31f0
+    # via -r build123d/requirements.in
 ezdxf==1.4.5 \
     --hash=sha256:00910275480cb6eaa93b3fa77750c97df10c872f66d0bab6733d7d62f0c65169 \
     --hash=sha256:0b2b1bd330a4919433434585a363dc981e0d62833f3bde3582b40bedc0b31425 \

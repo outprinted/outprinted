@@ -90,7 +90,7 @@ export function reviewRequest(version: number, focus: string): string {
 }
 
 /** The guide's sections by id, in the order it reads: the core's, the library's, CAD's (cad/guide.ts) and each tool's own. */
-const ORDER = ["building", "document", "work", "units", BUILD123D.id, "parameters", "assembly", "projects", "motion", "checks", "libraries", "photo", "drawings", "models", "fitting", "measuring", "defaults", "bought", "print", "inventory", "talking", "reporting"];
+const ORDER = ["building", "document", "work", "units", BUILD123D.id, "parameters", "assembly", "projects", "motion", "physics", "checks", "libraries", "photo", "drawings", "models", "fitting", "measuring", "defaults", "bought", "print", "inventory", "talking", "reporting"];
 
 function buildGuide(door: Door): Guide {
   const sections: PlacedSection[] = [...Object.entries(CORE).map(([id, text]) => ({ id, text })), { id: BUILD123D.id, text: writing }, ...CAD_GUIDE, INVENTORY_SECTION, PROJECT_SECTION];
@@ -119,6 +119,7 @@ const TOPIC_HINTS: Readonly<Record<string, string>> = {
   assembly: "multi-piece assemblies, joints, one_piece, exploded()",
   projects: 'multi-part projects and part("name") links',
   motion: "moving mechanisms, animations, snap fits",
+  physics: "MuJoCo physics, joints, coupling, check_physics",
   photo: "modeling accurately from reference photos",
   drawings: "3D user ink and annotations",
   models: "importing/rebuilding STEP, STL, 3MF, KiCad PCBs",

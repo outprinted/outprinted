@@ -45,7 +45,7 @@ BOUGHT_CHORD, BOUGHT_ANGLE = 0.002, 0.35
 BOUGHT_MIN_CHORD, BOUGHT_MAX_CHORD = 0.025, 0.12
 PACK_F3 = struct.Struct("<fff").pack
 # In the mesh cache's keys, so an entry laid out or cut as an earlier runner did is never read as this one's.
-_MESH_FORMAT = 6
+_MESH_FORMAT = 7
 
 _mem_meshes = {}  # mesh hex key -> (surfs, exact, vb, cb, fb)
 
@@ -175,21 +175,56 @@ def _exact_box(solid_raw):
     return None if box_lo is None else (box_lo, box_hi)
 
 
+def _tri_inertia(a, b, c, six):
+    """Exact unit-density 3x3 symmetric inertia tensor about the origin for triangles with signed 6*tet volumes `six`."""
+    s = a + b + c
+    w = six / 120.0
+    c_xx = float((w * (a[:, 0] ** 2 + b[:, 0] ** 2 + c[:, 0] ** 2 + s[:, 0] ** 2)).sum())
+    c_yy = float((w * (a[:, 1] ** 2 + b[:, 1] ** 2 + c[:, 1] ** 2 + s[:, 1] ** 2)).sum())
+    c_zz = float((w * (a[:, 2] ** 2 + b[:, 2] ** 2 + c[:, 2] ** 2 + s[:, 2] ** 2)).sum())
+    c_xy = float((w * (a[:, 0] * a[:, 1] + b[:, 0] * b[:, 1] + c[:, 0] * c[:, 1] + s[:, 0] * s[:, 1])).sum())
+    c_xz = float((w * (a[:, 0] * a[:, 2] + b[:, 0] * b[:, 2] + c[:, 0] * c[:, 2] + s[:, 0] * s[:, 2])).sum())
+    c_yz = float((w * (a[:, 1] * a[:, 2] + b[:, 1] * b[:, 2] + c[:, 1] * c[:, 2] + s[:, 1] * s[:, 2])).sum())
+    if six.sum() < 0:
+        c_xx, c_yy, c_zz, c_xy, c_xz, c_yz = -c_xx, -c_yy, -c_zz, -c_xy, -c_xz, -c_yz
+    return [c_yy + c_zz, c_xx + c_zz, c_xx + c_yy, -c_xy, -c_xz, -c_yz]
+
+
+def _rotate_inertia(inert, R):
+    """Rotate a 6-component symmetric inertia tensor [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] by 3x3 rotation matrix R."""
+    ixx, iyy, izz, ixy, ixz, iyz = inert
+    M = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]], dtype=np.float64)
+    Rm = np.asarray(R, dtype=np.float64)
+    W = Rm @ M @ Rm.T
+    return [float(W[0, 0]), float(W[1, 1]), float(W[2, 2]), float(W[0, 1]), float(W[0, 2]), float(W[1, 2])]
+
+
 def _exact_raw(solid_raw):
-    """A solid's volume, center of mass and box from its faces, which its triangles' chords fall inside of (a Ø20 cylinder's are 19.99 across); None where they are not numbers."""
+    """A solid's volume, center of mass, unit-density inertia tensor about COM (mm^5), and box from its faces; None where not finite."""
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(solid_raw, props)
     box = _exact_box(solid_raw)
     if box is None:
         return None
     c = props.CentreOfMass()
-    exact = {"volume": abs(props.Mass()), "center": [c.X(), c.Y(), c.Z()], "min": box[0], "max": box[1]}
-    return exact if all(math.isfinite(x) for x in [exact["volume"], *exact["center"], *box[0], *box[1]]) else None
+    vol = props.Mass()
+    sign = -1.0 if vol < 0 else 1.0
+    m = props.MatrixOfInertia()
+    inertia = [
+        sign * m.Value(1, 1),
+        sign * m.Value(2, 2),
+        sign * m.Value(3, 3),
+        sign * m.Value(1, 2),
+        sign * m.Value(1, 3),
+        sign * m.Value(2, 3),
+    ]
+    exact = {"volume": abs(vol), "center": [c.X(), c.Y(), c.Z()], "inertia": inertia, "min": box[0], "max": box[1]}
+    return exact if all(math.isfinite(x) for x in [exact["volume"], *exact["center"], *inertia, *box[0], *box[1]]) else None
 
 
 def _held_to_triangles(exact, vb, cb, chord):
     """
-    `exact`, its volume and center those of the solid's triangles where the kernel's are further from them than triangles cut to `chord` can be.
+    `exact`, its volume, center, and inertia those of the solid's triangles where the kernel's are further from them than triangles cut to `chord` can be.
     The kernel adds up each face at a few points, and misses what a long curved one does between them: a rounded slab in an elliptic outline
     came out 3% over, and a solid a cut left broken a hundred thousand times over. Its finer sums, slower, go wrong on other faces.
     """
@@ -197,13 +232,18 @@ def _held_to_triangles(exact, vb, cb, chord):
         return exact
     points = np.frombuffer(vb, dtype=np.float32).reshape(-1, 3).astype(np.float64)
     middle = (points.min(axis=0) + points.max(axis=0)) / 2
-    a, b, c = (points[np.frombuffer(cb, dtype=np.uint32).reshape(-1, 3)] - middle).transpose(1, 0, 2)
+    tris = np.frombuffer(cb, dtype=np.uint32).reshape(-1, 3)
+    a, b, c = (points[tris] - middle).transpose(1, 0, 2)
     six = np.einsum("ij,ij->i", a, np.cross(b, c))
     volume = float(six.sum()) / 6
     area = float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()) / 2
     if not volume or abs(exact["volume"] - abs(volume)) <= area * chord:
         return exact
-    return {**exact, "volume": abs(volume), "center": ((six[:, None] * (a + b + c)).sum(axis=0) / 24 / volume + middle).tolist()}
+    com_rel = (six[:, None] * (a + b + c)).sum(axis=0) / 24 / volume
+    com = com_rel + middle
+    a_c, b_c, c_c = (points[tris] - com).transpose(1, 0, 2)
+    six_c = np.einsum("ij,ij->i", a_c, np.cross(b_c, c_c))
+    return {**exact, "volume": abs(volume), "center": com.tolist(), "inertia": _tri_inertia(a_c, b_c, c_c, six_c)}
 
 
 def _exact_placed(local, world_raw, loc, trsf):
@@ -219,7 +259,10 @@ def _exact_placed(local, world_raw, loc, trsf):
         box = _exact_box(world_raw)
         if box is None:
             return None
-    return {"volume": local["volume"], "center": _placed(R, t, local["center"]), "min": box[0], "max": box[1]}
+    out = {"volume": local["volume"], "center": _placed(R, t, local["center"]), "min": box[0], "max": box[1]}
+    if "inertia" in local:
+        out["inertia"] = _rotate_inertia(local["inertia"], R)
+    return out
 
 
 def hex_of(color):
@@ -473,6 +516,7 @@ def write_vxob(vxob_out, piece_list, solids_at, held, above, solid_names, solid_
     chords = []
     solid_boxes = []
     solid_volumes = []
+    solid_exacts = []
     try:
         cut_all = [(leaf, solid.moved(above(leaf))) for _, leaf in piece_list for solid in solids_at[id(leaf)]]
         held_solids = [cut_all[k] for k in held]
@@ -588,6 +632,7 @@ def write_vxob(vxob_out, piece_list, solids_at, held, above, solid_names, solid_
                     _mesh_cache_save(mcache, mkey, surfs, exact, vb, cb, fb, time.perf_counter() - t_m0 >= 0.003)
 
             solid_volumes.append(exact["volume"] if exact is not None else None)
+            solid_exacts.append(exact)
 
             solid_surfaces.append(surfs)
             if listed_surfaces and len(surfs) != max_face + 1:
@@ -632,4 +677,4 @@ def write_vxob(vxob_out, piece_list, solids_at, held, above, solid_names, solid_
     except BaseException as e:
         say_error_and_exit(f"the part's solids could not be cut into triangles: {type(e).__name__}: {e}")
 
-    return chords, solid_boxes, solid_volumes
+    return chords, solid_boxes, solid_volumes, solid_exacts, solid_surfaces

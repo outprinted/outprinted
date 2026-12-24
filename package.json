@@ -33,6 +33,7 @@
     "@agentclientprotocol/sdk": "catalog:",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/server": "2.5.0",
+    "@mujoco/mujoco": "4.2.0",
     "@platform/agent": "workspace:*",
     "@platform/chat": "workspace:*",
     "@platform/desktop": "workspace:*",

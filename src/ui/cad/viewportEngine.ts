@@ -11,6 +11,7 @@ import { InkLayer, onInk } from "./ink";
 import type { V3 } from "./measure";
 import type { StageScene } from "./onStage";
 import { bodyIndicesFor, matchesPart, type PartRef } from "./partFocus";
+import { disposePhysicsScene, syncPhysicsOverlayScale } from "./physics/physicsView";
 import { dropHover } from "./viewportDraw";
 import { placeInk } from "./viewportPose";
 import { disposeMaterial, disposeObject, dress, floorGrid, frameBox, land, lookedFrom, refit, studioBackdrop, syncOrthoCamera } from "./viewportScene";
@@ -36,6 +37,8 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
   const el = dom.host;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.localClippingEnabled = true;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -141,6 +144,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     depthRing,
     spotRing,
     flight: null,
+    physics: null,
   };
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__viewport = st;
 
@@ -170,6 +174,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
       ring.scale.setScalar(px * worldPerPixel(st, ring.position, el.clientHeight));
       if (ring.userData.facing) ring.quaternion.copy(cam.quaternion);
     }
+    if (st.physics?.active) syncPhysicsOverlayScale(st, el.clientHeight);
     renderer.render(drawn(st), cam);
     projectOverlays(st, el, dom);
     st.onFrame?.(placeIn(st, el));
@@ -208,9 +213,11 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     renderer.domElement.removeEventListener("webglcontextrestored", redraw);
     document.removeEventListener("visibilitychange", onVisible);
     ro.disconnect();
+    disposePhysicsScene(st);
     for (const v of st.views) {
       if (v !== st.main) v.mesh.geometry.dispose();
       disposeMaterial(v.mesh.material);
+      if (v.mesh.customDepthMaterial) v.mesh.customDepthMaterial.dispose();
       disposeObject(v.edges);
       v.xform.texture.dispose();
     }

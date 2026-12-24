@@ -700,8 +700,8 @@ function Workbench({
             />
           </main>
 
-          {!phone && layout.inspectorOpen && <Resizer edge="right" label="Inspector width" width={layout.inspectorWidth} min={RAIL.min} max={RAIL.max} fallback={RAIL.inspector} onWidth={(w) => setLayout({ inspectorWidth: w })} />}
-          <aside aria-label="Inspector" className={cn("flex min-h-0 min-w-0 flex-col", phone ? (pane === "controls" ? "flex-1" : "hidden") : layout.inspectorOpen ? "shrink-0" : "hidden")} style={phone ? undefined : { width: layout.inspectorWidth }}>
+          {!phone && layout.inspectorOpen && !stage.fullStage && <Resizer edge="right" label="Inspector width" width={layout.inspectorWidth} min={RAIL.min} max={RAIL.max} fallback={RAIL.inspector} onWidth={(w) => setLayout({ inspectorWidth: w })} />}
+          <aside aria-label="Inspector" className={cn("flex min-h-0 min-w-0 flex-col", phone ? (pane === "controls" ? "flex-1" : "hidden") : layout.inspectorOpen && !stage.fullStage ? "shrink-0" : "hidden")} style={phone ? undefined : { width: layout.inspectorWidth }}>
             {sessionId && (
               <Inspector
                 sessionId={sessionId}

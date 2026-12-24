@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
+import { CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, HandIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { useUndo } from "@platform/ui/undo.tsx";
 import { cn } from "@platform/ui/utils.ts";
@@ -25,6 +25,8 @@ import { MoveControl } from "./Move";
 import { useOnStage } from "./onStage";
 import { matchesPart, setHoveredPart, useFocusPartAsked, useHoveredPart, type PartRef } from "./partFocus";
 import { PartsTree } from "./PartsTree";
+import { PhysicsInspectorPanel, PhysicsStageOverlays } from "./physics/PhysicsHud";
+import { usePhysics } from "./physics/usePhysics";
 import { useTellPicked } from "./picked";
 import { billQuery, slicesQuery } from "./print/job";
 import { useOnHand } from "./print/BoughtParts";
@@ -82,6 +84,8 @@ export interface Stage {
   drawing: boolean;
   /** The document has persisted drawings on the server, so a nameless document can be promoted into `?session=`. */
   savedDrawings: boolean;
+  /** True while interactive Try it physics owns the stage, so the right-hand Parameters pane collapses out of the way. */
+  fullStage: boolean;
   commands: Pick<Commands, "picture" | "clip" | "draw">;
 }
 
@@ -539,9 +543,34 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     }),
   ];
 
+  const physics = usePhysics({
+    sessionId,
+    build: view?.build ?? null,
+    viewport,
+    ask,
+    onExit: () => undefined,
+  });
+
+  const switchTryIt = () => {
+    if (!physics.active) {
+      // Turn off mutually exclusive lenses and turn on Hardware when the assembly has bought context parts.
+      setReadinessOn(false);
+      setXrayOn(false);
+      if (fitMapOn) void switchFitMap(false);
+      if (bedPose) void switchBedPose(false);
+      if (section) toggleSection();
+      setTreeOpen(false);
+      setHiddenIds(new Set());
+      setMode("select");
+      if (view?.panel.hardware && !hardwareOn) setHardware(true);
+    }
+    physics.toggle();
+  };
+
   return {
     pane: (cover) => (
-      <div ref={setPane} className="relative min-h-0 flex-1 bg-[var(--viewport)]">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div ref={setPane} className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--viewport)]">
         {sessionId && refused && <PartPicture picture={built && view?.build ? `/api/session/${encodeURIComponent(sessionId)}/picture?build=${encodeURIComponent(view.build)}` : undefined} refused={refused} />}
         {sessionId && !refused && (
           <Viewport
@@ -563,9 +592,23 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             drawings={drawn}
             draw={mode === "draw" ? { pen, onInk: drawings.draw, onErase: drawings.erase, onLabel: (at, { x, y }, of) => setLabelDraft({ at, x, y, of }) } : undefined}
             numbered={mode === "draw" || inkChanged}
-            onHoverBody={parts.length ? setHoveredBody : undefined}
+            physicsGrab={
+              physics.active
+                ? {
+                    heldBodyId: physics.heldBody?.bodyId ?? null,
+                    onStart: physics.onGrabStart,
+                    onHold: physics.onHoldBody,
+                    onMove: physics.onGrabMove,
+                    onRotate: physics.onGrabRotate,
+                    onLevel: physics.onGrabLevel,
+                    onSyncTarget: physics.onSyncGrabTarget,
+                    onEnd: physics.onGrabEnd,
+                  }
+                : undefined
+            }
+            onHoverBody={parts.length && !physics.active ? setHoveredBody : undefined}
             onBodyContextMenu={
-              parts.length
+              parts.length && !physics.active
                 ? (body, pos) => {
                     const part = bodyToPart.get(body);
                     if (!part || !pane) return;
@@ -577,14 +620,20 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           />
         )}
 
-        {sessionId && !refused && !onStage && built && mode === "select" && <Handles sessionId={sessionId} viewport={viewport} />}
+        {sessionId && !refused && !onStage && built && mode === "select" && !physics.active && <Handles sessionId={sessionId} viewport={viewport} />}
 
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-2 p-2", (refused || onStage) && "hidden")}>
           <ViewportToolbar
             mode={mode}
-            onMode={setMode}
+            onMode={(m) => {
+              if (m !== "select" && physics.active) physics.close();
+              setMode(m);
+            }}
             section={section}
-            onSection={toggleSection}
+            onSection={() => {
+              if (physics.active) physics.close();
+              toggleSection();
+            }}
             finishes={finished ? { on: finishes, onChange: switchFinishes } : undefined}
             drawings={drawings.shown.length ? { shown: inkShown, onChange: setDrawingsShown } : undefined}
             ortho={ortho}
@@ -596,9 +645,13 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             inkVisible={inkVisible}
             boundary={pane}
             // Of the build on screen, the last good one where the latest edit did not build: its own views go on working (the view's panel and CAD's routes are of it).
-            has={{ explode: built && explodes, speed: built && playOffered(view?.motions), motion: built && (view?.motions?.length ?? 0) > 1 }}
+            has={{
+              explode: built && explodes && !physics.active,
+              speed: built && playOffered(view?.motions) && !physics.active,
+              motion: built && (view?.motions?.length ?? 0) > 1 && !physics.active,
+            }}
             controls={
-              sessionId && onScreen
+              sessionId && onScreen && !physics.active
                 ? (room) => (
                     <>
                       <HardwareControl available={!!view?.panel.hardware} on={hardwareOn} state={hardwareState} busy={waiting} onChange={setHardware} compact={room.compact} />
@@ -623,23 +676,30 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                 data-testid="viewport-lens-bar"
                 className="pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border-strong bg-surface/95 p-1 shadow-lg shadow-black/30 backdrop-blur"
               >
-                <Button
-                  size="xs"
-                  variant={treeOpen ? "active" : "ghost"}
-                  aria-pressed={treeOpen}
-                  onClick={() => setTreeOpen((v) => !v)}
-                  title="Show the Parts Tree to search, highlight, and hide or isolate individual pieces"
-                >
-                  <ListTreeIcon />
-                  Parts
-                </Button>
-                <span className="h-4 w-px bg-border" aria-hidden />
+                {!physics.active && (
+                  <>
+                    <Button
+                      size="xs"
+                      variant={treeOpen ? "active" : "ghost"}
+                      aria-pressed={treeOpen}
+                      onClick={() => setTreeOpen((v) => !v)}
+                      title="Show the Parts Tree to search, highlight, and hide or isolate individual pieces"
+                    >
+                      <ListTreeIcon />
+                      Parts
+                    </Button>
+                    <span className="h-4 w-px bg-border" aria-hidden />
+                  </>
+                )}
                 <div className="inline-flex items-center gap-0.5" role="radiogroup" aria-label="Viewport lens">
                   <button
                     type="button"
                     role="radio"
                     aria-checked={readinessOn}
-                    onClick={() => switchReadiness(!readinessOn)}
+                    onClick={() => {
+                      if (physics.active) physics.close();
+                      switchReadiness(!readinessOn);
+                    }}
                     title="Color each part by build readiness — Have, Shipping, To buy, Printed, and To print"
                     className={cn(
                       "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
@@ -653,7 +713,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                     type="button"
                     role="radio"
                     aria-checked={xrayOn}
-                    onClick={() => switchXray(!xrayOn)}
+                    onClick={() => {
+                      if (physics.active) physics.close();
+                      switchXray(!xrayOn);
+                    }}
                     title="Make printed shells translucent so internal cavities and bought hardware show through"
                     className={cn(
                       "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
@@ -669,7 +732,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       role="radio"
                       aria-checked={fitMapOn}
                       data-testid="lens-fit-map"
-                      onClick={() => switchFitMap(!fitMapOn)}
+                      onClick={() => {
+                        if (physics.active) physics.close();
+                        switchFitMap(!fitMapOn);
+                      }}
                       title="Color printed surfaces by exact signed clearance to bought hardware (red interfering, amber touching, green close fit, blue clear)"
                       className={cn(
                         "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
@@ -680,8 +746,28 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       {fitMapLoading ? "Fit map…" : "Fit map"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={physics.active}
+                    data-testid="lens-try-it"
+                    onClick={switchTryIt}
+                    title="Test gravity, tipping, contact, and articulated joints live in MuJoCo physics"
+                    className={cn(
+                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
+                      physics.active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
+                    )}
+                  >
+                    <HandIcon className="size-3.5" />
+                    Try it
+                    {view?.physicsTrials ? (
+                      <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
+                        {view.physicsTrials}
+                      </span>
+                    ) : null}
+                  </button>
                 </div>
-                {view?.hasPrintedPose && (
+                {view?.hasPrintedPose && !physics.active && (
                   <>
                     <span className="h-4 w-px bg-border" aria-hidden />
                     <Button
@@ -699,7 +785,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                 )}
               </div>
 
-              {treeOpen && (
+              {treeOpen && !physics.active && (
                 <PartsTree
                   parts={parts}
                   hiddenIds={hiddenIds}
@@ -1046,8 +1132,56 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
         {cover}
 
         {mode === "draw" && !onStage && canDraw && <DrawPanel drawings={drawings} pen={pen} onPen={setPen} onDone={() => setMode("select")} viewport={viewport} boundary={pane} label={labelDraft} onLabel={setLabelDraft} phone={phone} hasPart={built} />}
+
+        {physics.active && !onStage && !refused && (
+          <PhysicsStageOverlays
+            scene={physics.scene}
+            loading={physics.loading}
+            playing={physics.playing}
+            slowMo={physics.slowMo}
+            showCollisions={physics.showCollisions}
+            panelOpen={physics.panelOpen}
+            grabbingLabel={physics.grabbingLabel}
+            grabMode={physics.grabMode}
+            heldLabel={physics.heldBody?.label ?? null}
+            onLevelHeld={physics.onGrabLevel}
+            onDropHeld={physics.onGrabEnd}
+            onTriggerLiveTrial={physics.onTriggerLiveTrial}
+            onTogglePlay={() => physics.setPlaying((v) => !v)}
+            onReset={physics.onReset}
+            onToggleSlowMo={() => physics.setSlowMo((v) => !v)}
+            onToggleCollisions={physics.onToggleCollisions}
+            onTogglePanel={() => physics.setPanelOpen((v) => !v)}
+            onClose={physics.close}
+          />
+        )}
+      </div>
+
+      {physics.active && physics.panelOpen && !onStage && !refused && (
+        <PhysicsInspectorPanel
+          scene={physics.scene}
+          snapshot={physics.snapshot}
+          penetrations={physics.penetrations}
+          posePenetrations={physics.posePenetrations}
+          activePoseId={physics.activePoseId}
+          loading={physics.loading}
+          error={physics.error}
+          massOverrides={physics.massOverrides}
+          trialReports={physics.trialReports}
+          verifyingTrialId={physics.verifyingTrialId}
+          onSelectPose={physics.onSelectPose}
+          onMassOverride={physics.onMassOverride}
+          onTriggerLiveTrial={physics.onTriggerLiveTrial}
+          onVerifyTrial={physics.onVerifyTrial}
+          onVerifyAll={physics.onVerifyAll}
+          onFixOverlap={physics.onFixOverlap}
+          onAskChange={physics.onAskChange}
+          onCollapse={() => physics.setPanelOpen(false)}
+        />
+      )}
       </div>
     ),
+    fullStage: physics.active,
     drawing: mode === "draw" || inkVisible,
     savedDrawings: (view?.drawings?.length ?? 0) > 0,
     pointing: {

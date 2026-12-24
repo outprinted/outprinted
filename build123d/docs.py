@@ -366,10 +366,11 @@ entries.extend(
     ]
 )
 
-# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, assembly.py).
+# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, physics.py, assembly.py).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import assembly  # noqa: E402
 import links  # noqa: E402
+import physics  # noqa: E402
 import queries  # noqa: E402
 import sizes  # noqa: E402
 import supports  # noqa: E402
@@ -395,6 +396,17 @@ for helper in (
     assembly.cable_length,
     assembly.spin_about,
     assembly.cached_part,
+    physics.rigid_body,
+    physics.joint,
+    physics.contact_pair,
+    physics.prop,
+    physics.trial,
+    physics.spawn_pose,
+    physics.physics_scene,
+    physics.col_box,
+    physics.col_cylinder,
+    physics.col_capsule,
+    physics.col_sphere,
 ):
     entries.append(
         {

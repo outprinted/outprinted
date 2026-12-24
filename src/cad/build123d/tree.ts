@@ -33,7 +33,7 @@ import { marksBought } from "./program";
  * `printed()`; each kept per build on screen, and each knowing what it is.
  */
 const views = keptBeside<{ hardware?: { output: string; view: BuildState }; layout?: { output: string; view: BuildState } }>("build123d");
-const viewing = new WeakMap<BuildState, "hardware" | "layout">();
+const viewing = perProcess("build123d-viewing", () => new WeakMap<BuildState, "hardware" | "layout">());
 
 /** The view `as` of the build on screen, made once per build: a document of the same program, files and build. */
 function viewOf(s: BuildState, as: "hardware" | "layout"): BuildState | null {
@@ -41,7 +41,10 @@ function viewOf(s: BuildState, as: "hardware" | "layout"): BuildState | null {
   if (!built) return null;
   const kept = views(s);
   const was = kept[as];
-  if (was?.output === built.output) return was.view;
+  if (was?.output === built.output) {
+    viewing.set(was.view, as);
+    return was.view;
+  }
   const view: BuildState = { id: s.id, code: s.code, ...(s.filesId ? { filesId: s.filesId } : {}), title: s.title, history: s.history, report: s.report, shown: built };
   viewing.set(view, as);
   kept[as] = { output: built.output, view };

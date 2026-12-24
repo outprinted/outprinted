@@ -349,12 +349,13 @@ def failed(e):
 
 
 import build123d as bd  # noqa: E402
-from _cad_runner import assembly, errors, kept, letters, links, mesh, opcache, patches, poses, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, errors, kept, letters, links, mesh, opcache, patches, physics, poses, queries, sizes, supports  # noqa: E402
 
 patches.register_shipped_fonts(fonts_dir)
 patches.install_build123d_fixes()
 letters.install(bd)
 letters.begin(_in_project, rel, main)
+physics.begin()
 opcache.configure(cache_dir, uses_select, lambda: _warn_count[0], project_key)
 opcache.install_patches()
 patches.install_warehouse_patches(opcache)
@@ -450,6 +451,18 @@ builtins.ribbon = assembly.ribbon
 builtins.cable_length = assembly.cable_length
 builtins.spin_about = assembly.spin_about
 builtins.cached_part = assembly.cached_part
+builtins.rigid_body = physics.rigid_body
+builtins.joint = physics.joint
+builtins.couple = physics.couple
+builtins.contact_pair = physics.contact_pair
+builtins.prop = physics.prop
+builtins.trial = physics.trial
+builtins.spawn_pose = physics.spawn_pose
+builtins.physics_scene = physics.physics_scene
+builtins.col_box = physics.col_box
+builtins.col_cylinder = physics.col_cylinder
+builtins.col_capsule = physics.col_capsule
+builtins.col_sphere = physics.col_sphere
 builtins._cad_keeping = kept.keeping
 builtins._cad_sub = opcache.cad_sub
 builtins._cad_add = opcache.cad_add
@@ -913,7 +926,7 @@ if guide_only:
     done(0)
 
 
-chords, solid_boxes, solid_volumes = mesh.write_vxob(
+chords, solid_boxes, solid_volumes, solid_exacts, solid_surfaces = mesh.write_vxob(
     vxob_out,
     piece_list,
     solids_at,
@@ -1039,6 +1052,20 @@ if gives_way_solids:
     said_made["givesWay"] = gives_way_solids
 if dyn_pauses:
     said_made["pauses"] = dyn_pauses
+physics_meta = physics.collect(
+    step_solids,
+    held,
+    bought,
+    solid_names,
+    solid_boxes,
+    solid_exacts,
+    solid_surfaces,
+    set(fixed_solids),
+    scope,
+    say_warning,
+)
+if physics_meta:
+    said_made["physics"] = physics_meta
 if kept:
     said_made["poses"] = kept
 say("MADE: " + json.dumps(said_made, separators=(",", ":")))

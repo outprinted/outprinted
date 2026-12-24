@@ -110,8 +110,8 @@ export async function slicedFile(s: PrintDoc, plate: number, signal?: AbortSigna
   return bytes ? { bytes, slices: await knownSlices(input), plate: said.sliced } : { unavailable: `OrcaSlicer sliced plate ${plate} and wrote no file of it to print` };
 }
 
-/** What names a plate's slice: the slicer's version, the system it runs on, whose release of it lays some paths otherwise, and everything in the plate's file but the moment it was written (`content`, `print.slicePlates`). The word for what is sliced keeps it apart from a whole print's slice, which a store from before may hold. */
-const sliceKey = (content: string, version: string): string => createHash("sha256").update(`${version} ${SYSTEM} plate\0${content}`).digest("hex");
+/** What names a plate's slice: the slicer's version, the system it runs on, whose release of it lays some paths otherwise, and everything in the plate's file but the moment it was written (`content`, `print.slicePlates`). The word for what is sliced keeps it apart from a whole print's slice, which a store from before may hold; mixed-material plates carry `mix-temp` so cached mixed-temperature refusals from before `--allow-mix-temp` re-slice. */
+const sliceKey = (content: string, version: string, mixed: boolean): string => createHash("sha256").update(`${version} ${SYSTEM} plate${mixed ? " mix-temp" : ""}\0${content}`).digest("hex");
 
 /** Where a plate's toolpaths and the file a printer takes of it are kept, beside its slice (outputs.ts keepMade). */
 const toolpathsName = (key: string): string => `${key}.toolpaths`;
@@ -179,9 +179,10 @@ async function makeInput(s: PrintDoc, region?: Region): Promise<Input | NoInput>
   const presets = await printJobs.inBox("slicerPresets", release, settings);
   const word: Record<string, string> = { machine: "printer", process: "process", filament: "filament" };
   if ("missing" in presets) return { unavailable: `OrcaSlicer ${release}'s profiles have no ${[...new Set(presets.missing.map(({ kind, name }) => `${word[kind]} preset "${name}"`))].join(", ")}` };
+  const mixed = new Set(settings.filament_type ?? []).size > 1;
   return {
     print: project.input,
-    plates: made.plates.map((plate) => ({ ...plate, key: sliceKey(plate.content, release) })),
+    plates: made.plates.map((plate) => ({ ...plate, key: sliceKey(plate.content, release, mixed) })),
     settings,
     machine: presets.machine,
     process: presets.process,
@@ -335,6 +336,8 @@ function prepared(file: Uint8Array, where: Slicer, { machine, process: processPr
     join(dir, "data"),
     "--debug",
     "2",
+    // Intentional dissimilar-filament pairs (e.g. PETG with PLA support interface or breakaway parts) have non-overlapping nozzle temperature ranges.
+    "--allow-mix-temp",
     "--slice",
     String(FILE_PLATE),
     "--export-3mf",

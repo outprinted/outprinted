@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { py, sized } from "../cad/build123d/programs.testing";
 import { getSession, mutateCode } from "../document/session";
 import { cannotRender } from "../engine/build/runner";
+import { pixelsOf } from "../engine/build/standin.testing";
 import { isMeshBinary, readPublishedScene } from "../cad/publishedScene";
 import { readPublishedPart, readPublishedProgram } from "../shared/published";
 import { installed } from "../testing/restart";
@@ -137,6 +138,28 @@ show(Compound(children=[plate, bolt], label="mount"))`),
       nodes: Array<{ name?: string; extras?: { hardware?: boolean } }>;
     };
     expect(gltf.nodes.find((n) => n.name === "bolt")?.extras?.hardware).toBe(true);
+    expect(await unpublish(s.id)).toBe(true);
+  });
+
+  it("pictures the part from where the desk it hangs on does not hide it", async () => {
+    vi.stubEnv("APP_SITE", site.origin);
+    const s = await doc(
+      py(`hook = Box(20, 20, 20)
+hook.label = "hook"
+hook.color = Color("#ff2020")
+desk = Pos(60, 0, 20) * Box(100, 160, 60)
+desk.label = "desk"
+desk.bought = "after"
+desk.have = True
+show(Compound(children=[hook, desk], label="desk hook"))`),
+    );
+    const made = await publish(s, chosen({}));
+    if ("refused" in made) throw new Error(made.refused);
+    const { data } = await pixelsOf(site.parts.get(made.url.split("/p/")[1]!)!.files.get("part.png")!, "image/png");
+    let red = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i]! > 90 && data[i + 1]! < data[i]! / 3) red++;
+    // Hidden behind the desk from the front right, where its near face alone is thousands of pixels from the front left.
+    expect(red).toBeGreaterThan(5_000);
     expect(await unpublish(s.id)).toBe(true);
   });
 });

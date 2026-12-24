@@ -624,6 +624,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     };
     const keyGrab = (e: KeyboardEvent) => {
       if (e.key === "Escape" && state.current?.spotRing.visible) showSpotAt(state.current, null);
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (!state.current?.physics?.active || !physicsGrabRef.current) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const isActiveGrab = activeDragRef.current !== null || physicsGrabRef.current.heldBodyId !== null;

@@ -178,6 +178,9 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setHeldBody(null);
+    setGrabbingLabel(null);
+    setGrabMode(null);
     setTrialReports({});
     setMassOverrides({});
 
@@ -348,7 +351,11 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
       if (!baseScene) return;
       const next = { ...massOverrides, [bodyId]: massG };
       setMassOverrides(next);
-      // Mass changes invalidate prior trial verdicts; preserve the selected start pose and play/pause state!
+      // Mass changes restart the worker and invalidate prior trial verdicts; clear any held-body handle
+      // while preserving the selected start pose and play/pause state.
+      setHeldBody(null);
+      setGrabbingLabel(null);
+      setGrabMode(null);
       setTrialReports({});
       setVerifyingTrialId(null);
       pendingVerifyQueue.current = [];
@@ -402,6 +409,7 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
         return;
       }
       let targetBody = null;
+      let targetProp = null;
       let targetJoint = null;
       if (tr.target !== null && tr.target !== undefined) {
         if (tr.target.trim().length === 0) {
@@ -415,6 +423,9 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
           sc.bodies.find((b) => b.id === tr.target || b.label.toLowerCase() === low) ??
           (targetJoint ? (sc.bodies.find((b) => b.id === targetJoint!.child) ?? null) : null);
         if (!targetBody && !targetJoint) {
+          targetProp = sc.props.find((p) => p.id === tr.target || p.label.toLowerCase() === low) ?? null;
+        }
+        if (!targetBody && !targetProp && !targetJoint) {
           setError(`Trial "${tr.name}" target "${tr.target}" was not found in the scene.`);
           return;
         }
@@ -423,17 +434,22 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
         targetJoint = targetBody ? (sc.joints.find((j) => j.child === targetBody!.id) ?? null) : null;
       }
 
+      const targetEntity = targetBody ?? targetProp;
       setPlaying(true);
       if (tr.action === "drop") {
+        if (targetEntity && targetEntity.fixed) {
+          setError(`Trial "${tr.name}" action "drop" cannot drive fixed body "${targetEntity.label}".`);
+          return;
+        }
         post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId });
         return;
       }
-      if ((tr.action === "push" || tr.action === "pull") && targetBody && !targetBody.fixed) {
+      if ((tr.action === "push" || tr.action === "pull") && targetEntity && !targetEntity.fixed) {
         const dir: Vec3 = tr.dir ?? (tr.action === "pull" ? [0, 0, 1] : [1, 0, 0]);
         post({
           type: "pulse",
           buildId: buildIdRef.current,
-          bodyId: targetBody.id,
+          bodyId: targetEntity.id,
           forceN: tr.forceN ?? 1.0,
           dir,
           durationMs: tr.durationMs,

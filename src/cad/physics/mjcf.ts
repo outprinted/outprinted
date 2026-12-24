@@ -269,14 +269,36 @@ export function compileMjcf(
     }
   };
 
+  // Explicit contact pairs AND parent-child excludes:
+  // MuJoCo's built-in parent-child filter does NOT suppress contacts when the parent is welded to the world (`fixed=True`),
+  // so emit explicit `<exclude>` for every parent-child joint unless `collideParent=True` or an explicit `contact_pair` exists.
+  const explicitBodyPairs = new Set<string>();
+  for (const pr of scene.pairs) {
+    explicitBodyPairs.add(pr.a < pr.b ? `${pr.a}|${pr.b}` : `${pr.b}|${pr.a}`);
+  }
+  const excludeBodyPairs = new Set<string>();
   for (const j of scene.joints) {
-    if (j.collideParent && j.parent) addPair(j.parent, j.child, null, 0);
+    if (!j.parent) continue;
+    if (j.collideParent) {
+      addPair(j.parent, j.child, null, 0);
+    } else {
+      const bKey = j.parent < j.child ? `${j.parent}|${j.child}` : `${j.child}|${j.parent}`;
+      if (!explicitBodyPairs.has(bKey) && !excludeBodyPairs.has(bKey)) {
+        excludeBodyPairs.add(bKey);
+        contactLines.push(`    <exclude body1="${escapeAttr(j.parent)}" body2="${escapeAttr(j.child)}"/>`);
+      }
+    }
   }
   for (const pr of scene.pairs) {
     addPair(pr.a, pr.b, pr.friction, pr.margin);
   }
 
   // Kinematic joint equality couplings (`q_follower = offset + ratio * q_driver`).
+  // MuJoCo computes equality regularization `R` from the unweighted sum `dof_invweight0[j1] + dof_invweight0[j2]`.
+  // When `|c1| < 1` (especially mixed-unit hinge->slide rack-and-pinion where `c1 ~ 0.006 m/rad`), writing
+  // `q_flw - c1*q_drv = 0` scales effective constraint stiffness down by `c1^2` (~30,000x softer!).
+  // Algebraically inverting whenever `|c1| < 1` so `|polycoef[1]| >= 1` keeps the constraint well-conditioned
+  // for both mixed-unit rack-and-pinion drives and speed-reducing gear trains while remaining strictly bounded.
   const jointById = new Map<string, DeclaredJoint>();
   for (const j of scene.joints) jointById.set(j.id, j);
   const equalityLines: string[] = [];
@@ -290,8 +312,19 @@ export function compileMjcf(
     // User relation: `flw_user = offset + ratio * drv_user` => `flw_si = offset * flwScale + (ratio * flwScale / drvScale) * drv_si`.
     const c0 = c.offset * flwScale;
     const c1 = (c.ratio * flwScale) / drvScale;
+    if (!Number.isFinite(c1) || Math.abs(c1) < 1e-9) continue;
+    let eqJ1 = jFlw.id;
+    let eqJ2 = jDrv.id;
+    let p0 = c0;
+    let p1 = c1;
+    if (Math.abs(c1) < 1) {
+      eqJ1 = jDrv.id;
+      eqJ2 = jFlw.id;
+      p0 = -c0 / c1;
+      p1 = 1 / c1;
+    }
     equalityLines.push(
-      `    <joint name="${escapeAttr(c.id)}" joint1="${escapeAttr(jFlw.id)}" joint2="${escapeAttr(jDrv.id)}" polycoef="${fmt(c0)} ${fmt(c1)} 0 0 0" solref="0.002 1" solimp="0.95 0.99 0.001 0.5 2"/>`,
+      `    <joint name="${escapeAttr(c.id)}" joint1="${escapeAttr(eqJ1)}" joint2="${escapeAttr(eqJ2)}" polycoef="${fmt(p0)} ${fmt(p1)} 0 0 0" solref="0.002 1" solimp="0.99 0.9995 0.0002 0.5 2"/>`,
     );
   }
 

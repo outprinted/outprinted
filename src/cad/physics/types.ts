@@ -175,6 +175,8 @@ export interface DeclaredPhysics {
   props?: DeclaredProp[];
   trials?: DeclaredTrial[];
   spawnPoses?: DeclaredSpawnPose[];
+  warnings?: string[];
+  validationErrors?: string[];
 }
 
 export interface CompiledBody {
@@ -231,6 +233,7 @@ export interface CompiledPhysicsScene {
   spawnPoses: DeclaredSpawnPose[];
   mjcf: string;
   warnings: string[];
+  validationErrors?: string[];
   /** Body ordering matching MuJoCo `d.xpos` indices 1..nbody-1. */
   mjBodyIds: string[];
 }

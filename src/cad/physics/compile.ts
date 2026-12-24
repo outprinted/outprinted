@@ -188,17 +188,63 @@ export async function compilePhysicsScene(
   const { mesh } = readMesh(meshBytes);
 
   const declaredBodies = meta.declared && meta.bodies?.length ? meta.bodies : buildZeroConfigBodies(meta, made.pieces);
-  const joints: DeclaredJoint[] = meta.joints ?? [];
+  const rawJoints: DeclaredJoint[] = meta.joints ?? [];
   const rawCouplings: DeclaredCoupling[] = meta.couplings ?? [];
   const pairs = meta.pairs ?? [];
   const props = meta.props ?? [];
   const trials = meta.trials ?? [];
   const spawnPoses: DeclaredSpawnPose[] = meta.spawnPoses ?? [];
-  const warnings: string[] = [];
+  const warnings: string[] = [...(meta.warnings ?? [])];
+  const validationErrors: string[] = [...(meta.validationErrors ?? [])];
 
+  // Reject duplicate joints on the same child body and parent-child cycles cleanly instead of silently dropping bodies.
+  const declaredBodyIds = new Set(declaredBodies.map((b) => b.id));
+  const joints: DeclaredJoint[] = [];
   const jointByChild = new Map<string, DeclaredJoint>();
   const jointById = new Map<string, DeclaredJoint>();
-  for (const j of joints) {
+  for (const j of rawJoints) {
+    if (!declaredBodyIds.has(j.child)) {
+      const msg = `Joint "${j.label}" child "${j.child}" not found in rigid bodies`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    if (j.parent && !declaredBodyIds.has(j.parent)) {
+      const msg = `Joint "${j.label}" parent "${j.parent}" not found in rigid bodies`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    if (j.parent === j.child) {
+      const msg = `Joint "${j.label}" cannot attach body "${j.child}" to itself`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    const existing = jointByChild.get(j.child);
+    if (existing) {
+      const msg = `Duplicate joint "${j.label}" on child "${j.child}" (already jointed by "${existing.label}")`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    // Check if adding `j.child -> j.parent` introduces a kinematic cycle.
+    let cur = j.parent;
+    let createsCycle = false;
+    while (cur) {
+      if (cur === j.child) {
+        createsCycle = true;
+        break;
+      }
+      cur = jointByChild.get(cur)?.parent ?? null;
+    }
+    if (createsCycle) {
+      const msg = `Joint "${j.label}" creates a kinematic cycle involving "${j.child}" and "${j.parent}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    joints.push(j);
     jointByChild.set(j.child, j);
     jointById.set(j.id, j);
   }
@@ -346,16 +392,21 @@ export async function compilePhysicsScene(
   });
 
   const bodyById = new Map(compiledBodies.map((b) => [b.id, b]));
+  const propById = new Map(props.map((p) => [p.id, p]));
   const validatedSpawns: DeclaredSpawnPose[] = spawnPoses.map((sp) => {
     const invalidTargets = [...(sp.invalidTargets ?? [])];
     for (const bid of Object.keys(sp.poses)) {
       const b = bodyById.get(bid);
-      if (!b) {
+      const pr = propById.get(bid);
+      if (!b && !pr) {
         invalidTargets.push(`${bid} (unknown body)`);
         warnings.push(`Spawn pose "${sp.name}" references unknown body "${bid}".`);
-      } else if (b.fixed || jointByChild.has(bid)) {
+      } else if (b && (b.fixed || jointByChild.has(bid))) {
         invalidTargets.push(`${b.label} (${b.fixed ? "fixed" : "jointed"})`);
         warnings.push(`Spawn pose "${sp.name}" targets "${b.label}" which is ${b.fixed ? "fixed" : "jointed"}; only free root bodies can be offset.`);
+      } else if (pr && pr.fixed) {
+        invalidTargets.push(`${pr.label} (fixed)`);
+        warnings.push(`Spawn pose "${sp.name}" targets "${pr.label}" which is fixed; only free root bodies or props can be offset.`);
       }
     }
     return invalidTargets.length > 0 ? { ...sp, invalidTargets } : sp;
@@ -436,6 +487,7 @@ export async function compilePhysicsScene(
     spawnPoses: validatedSpawns,
     mjcf,
     warnings,
+    ...(validationErrors.length > 0 ? { validationErrors } : {}),
     mjBodyIds,
   };
 

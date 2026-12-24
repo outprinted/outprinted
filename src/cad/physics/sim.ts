@@ -137,6 +137,7 @@ interface ActiveMotorDrive {
   cmdQ: number;
   speedSi: number;
   maxEffort: number;
+  intEffort: number;
   ticksLeft: number;
   saturatedTicks: number;
   stalled: boolean;
@@ -343,20 +344,24 @@ function computeMinSceneThicknessM(model: MjModel): number {
   return Math.max(0.0001, minT);
 }
 
-/** Exact oriented local XY bounding box of a MuJoCo body's collision geoms (mm). */
-function computeBodyLocalXYBoundsMm(
+/** Exact oriented local 3D bounding box of a MuJoCo body's collision geoms (mm). */
+function computeBodyLocalBoundsMm(
   model: MjModel,
   mjBody: number,
-): { minX: number; maxX: number; minY: number; maxY: number } {
+): { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  const expand = (x: number, y: number) => {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const expand = (x: number, y: number, z: number) => {
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   };
   const gStart = model.body_geomadr[mjBody] ?? 0;
   const gNum = model.body_geomnum[mjBody] ?? 0;
@@ -365,6 +370,7 @@ function computeBodyLocalXYBoundsMm(
     const gt = model.geom_type[gi]!;
     const px = (model.geom_pos[gi * 3] ?? 0) * 1000;
     const py = (model.geom_pos[gi * 3 + 1] ?? 0) * 1000;
+    const pz = (model.geom_pos[gi * 3 + 2] ?? 0) * 1000;
     if (gt === 7) {
       const dataId = model.geom_dataid[gi] ?? -1;
       if (dataId >= 0 && model.mesh_vert && model.mesh_vertadr && model.mesh_vertnum) {
@@ -382,7 +388,7 @@ function computeBodyLocalXYBoundsMm(
             model.mesh_vert[(vAdr + v) * 3 + 1]! * 1000,
             model.mesh_vert[(vAdr + v) * 3 + 2]! * 1000,
           ]);
-          expand(r[0] + px, r[1] + py);
+          expand(r[0] + px, r[1] + py, r[2] + pz);
         }
       }
     } else if (gt === 6) {
@@ -402,18 +408,37 @@ function computeBodyLocalXYBoundsMm(
       const r10 = Math.abs(2 * (x * y + w * z));
       const r11 = Math.abs(1 - 2 * (x * x + z * z));
       const r12 = Math.abs(2 * (y * z - w * x));
+      const r20 = Math.abs(2 * (x * z - w * y));
+      const r21 = Math.abs(2 * (y * z + w * x));
+      const r22 = Math.abs(1 - 2 * (x * x + y * y));
       const hx = r00 * sx + r01 * sy + r02 * sz;
       const hy = r10 * sx + r11 * sy + r12 * sz;
-      expand(px - hx, py - hy);
-      expand(px + hx, py + hy);
+      const hz = r20 * sx + r21 * sy + r22 * sz;
+      expand(px - hx, py - hy, pz - hz);
+      expand(px + hx, py + hy, pz + hz);
+    } else if (gt === 3 || gt === 5) {
+      const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
+      const hh = (model.geom_size[gi * 3 + 1] ?? 0.012) * 1000;
+      const gq: Quat4 = quatNormalize([
+        model.geom_quat[gi * 4] ?? 1,
+        model.geom_quat[gi * 4 + 1] ?? 0,
+        model.geom_quat[gi * 4 + 2] ?? 0,
+        model.geom_quat[gi * 4 + 3] ?? 0,
+      ]);
+      const a = rotateVecByQuat(gq, [0, 0, 1]);
+      const hx = Math.abs(a[0]) * hh + r;
+      const hy = Math.abs(a[1]) * hh + r;
+      const hz = Math.abs(a[2]) * hh + r;
+      expand(px - hx, py - hy, pz - hz);
+      expand(px + hx, py + hy, pz + hz);
     } else {
       const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
-      expand(px - r, py - r);
-      expand(px + r, py + r);
+      expand(px - r, py - r, pz - r);
+      expand(px + r, py + r, pz + r);
     }
   }
-  if (!Number.isFinite(minX)) return { minX: -12, maxX: 12, minY: -12, maxY: 12 };
-  return { minX, maxX, minY, maxY };
+  if (!Number.isFinite(minX)) return { minX: -12, maxX: 12, minY: -12, maxY: 12, minZ: -12, maxZ: 12 };
+  return { minX, maxX, minY, maxY, minZ, maxZ };
 }
 
 /** Exact lowest world Z point (mm) of a prop primitive from its live orientation matrix. */
@@ -559,15 +584,47 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     return { id: "cad", pose: null, found: false };
   }
 
+  /**
+   * Zero-leak contact iterator: `@mujoco/mujoco` Embind allocates a native wrapper for both
+   * `d.contact` AND every `contacts.get(i)` call, which V8 GC never frees unless `.delete()` is invoked.
+   */
+  function forEachContact(
+    fn: (c: { geom1: number; geom2: number; dist: number; frame: Float64Array | number[] }) => void,
+  ): void {
+    const n = d.ncon;
+    if (n <= 0) return;
+    const contacts = d.contact as unknown as {
+      get(i: number): {
+        geom1: number;
+        geom2: number;
+        dist: number;
+        frame: Float64Array | number[];
+        delete?: () => void;
+      } | null;
+      delete?: () => void;
+    };
+    try {
+      for (let i = 0; i < n; i++) {
+        const c = contacts.get(i);
+        if (!c) continue;
+        try {
+          fn(c);
+        } finally {
+          c.delete?.();
+        }
+      }
+    } finally {
+      contacts.delete?.();
+    }
+  }
+
   function detectInitialPenetrations(tolMm = 0.35, meshChordTolMm = 0.85): InitialPenetration[] {
     const worst = new Map<string, InitialPenetration>();
-    for (let i = 0; i < d.ncon; i++) {
-      const c = d.contact.get(i);
-      if (!c) continue;
+    forEachContact((c) => {
       // Convex-hull decompositions of curved arches have sub-mm chordal sagitta; keep strict 0.35 mm on primitives/floor.
       const bothMesh = model.geom_type[c.geom1] === mjMeshType && model.geom_type[c.geom2] === mjMeshType;
       const limitM = (bothMesh ? meshChordTolMm : tolMm) * MM;
-      if (c.dist >= -limitM) continue;
+      if (c.dist >= -limitM) return;
       const b1 = model.geom_bodyid[c.geom1]!;
       const b2 = model.geom_bodyid[c.geom2]!;
       const idA = b1 === 0 ? "world_floor" : (mjToId.get(b1) ?? `body_${b1}`);
@@ -586,7 +643,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           penetrationMm: penMm,
         });
       }
-    }
+    });
     return [...worst.values()].sort((a, b) => b.penetrationMm - a.penetrationMm);
   }
 
@@ -725,15 +782,57 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     return { inertia: Math.max(1e-10, totalI), damping: totalD };
   }
 
-  function bodyHasActiveContact(mjBody: number): boolean {
-    for (let i = 0; i < d.ncon; i++) {
-      const c = d.contact.get(i);
-      if (!c) continue;
+  /**
+   * Inspect contacts around `mjBody` without leaking Embind wrappers:
+   * - `supportedFromBelow`: true when a surface underneath pushes upward (`normal into mjBody Z > 0.35`).
+   * - `carriedMassKg`: total mass of loose dynamic bodies (including stacked payloads) resting atop `mjBody`.
+   */
+  function bodyContactSummary(mjBody: number): { supportedFromBelow: boolean; carriedMassKg: number } {
+    if (d.ncon <= 0) return { supportedFromBelow: false, carriedMassKg: 0 };
+    const ownRoot = rootBodyOf(mjBody).root;
+    let supportedFromBelow = false;
+    const aboveBySupport = new Map<number, number[]>();
+    const addSupportEdge = (supportRoot: number, carriedRoot: number) => {
+      if (supportRoot === carriedRoot) return;
+      let list = aboveBySupport.get(supportRoot);
+      if (!list) {
+        list = [];
+        aboveBySupport.set(supportRoot, list);
+      }
+      if (!list.includes(carriedRoot)) list.push(carriedRoot);
+    };
+
+    forEachContact((c) => {
       const b1 = model.geom_bodyid[c.geom1]!;
       const b2 = model.geom_bodyid[c.geom2]!;
-      if (b1 === mjBody || b2 === mjBody) return true;
+      if (b1 === b2) return;
+      // MuJoCo contact frame[0..2] is the unit normal pointing from geom1 toward geom2.
+      const nz = c.frame[2] ?? 0;
+      const r1 = b1 > 0 ? rootBodyOf(b1) : { root: 0, freeRoot: false };
+      const r2 = b2 > 0 ? rootBodyOf(b2) : { root: 0, freeRoot: false };
+      if (r1.root === ownRoot && -nz > 0.35) supportedFromBelow = true;
+      if (r2.root === ownRoot && nz > 0.35) supportedFromBelow = true;
+      if (b1 > 0 && b2 > 0) {
+        if (nz > 0.35 && r2.freeRoot) addSupportEdge(r1.root, r2.root);
+        else if (-nz > 0.35 && r1.freeRoot) addSupportEdge(r2.root, r1.root);
+      }
+    });
+
+    let carriedMassKg = 0;
+    const seen = new Set<number>([ownRoot]);
+    const queue: number[] = [ownRoot];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const nextList = aboveBySupport.get(cur);
+      if (!nextList) continue;
+      for (const nxt of nextList) {
+        if (seen.has(nxt)) continue;
+        seen.add(nxt);
+        carriedMassKg += Math.max(0, model.body_subtreemass[nxt] ?? model.body_mass[nxt] ?? 0);
+        queue.push(nxt);
+      }
     }
-    return false;
+    return { supportedFromBelow, carriedMassKg: Math.min(20, carriedMassKg) };
   }
 
   function jointWorldFrameMm(jb: JointBinding): { originMm: Vec3; axis: Vec3 } {
@@ -913,6 +1012,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const comM: Vec3 = [d.xipos[g.mjBody * 3]!, d.xipos[g.mjBody * 3 + 1]!, d.xipos[g.mjBody * 3 + 2]!];
       const rWorldM: Vec3 = [ptM[0] - comM[0], ptM[1] - comM[1], ptM[2] - comM[2]];
 
+      const contactSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
+      const supportedMassKg = g.actualMassKg + contactSummary.carriedMassKg;
+
       if (!g.orientLocked) {
         // NATURAL HUMAN-HAND PINCH-AND-DANGLE:
         // Fingers pull & support the weight ONLY at the pinched spot (`ptM`) while real gravity pulls COM straight down!
@@ -943,21 +1045,20 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
         // Apply weight support AT THE PINCH POINT (NOT at COM!) so the pinched spot tracks the cursor with zero sag
         // while generating the exact real physical pendulum gravity torque `r x (-m*g)` that swings the earcups straight down!
-        // While still resting on a support surface with no upward pull yet, ramp support smoothly from 0->1 over 6 mm
+        // While still resting on a support surface underneath with no upward pull yet, ramp support smoothly from 0->1 over 6 mm
         // of lift so touching a part on a desk never causes an artificial upward hop.
         if (g.freeRoot) {
-          const touching = bodyHasActiveContact(g.mjBody);
           const pullUpMm = g.smoothTargetMm[2] - ptM[2] * 1000;
-          const gravScale = touching ? Math.max(0, Math.min(1, pullUpMm / 6.0)) : 1.0;
+          const gravScale = contactSummary.supportedFromBelow ? Math.max(0, Math.min(1, pullUpMm / 6.0)) : 1.0;
           fW = [
-            fW[0] - gravScale * g.actualMassKg * scene.gravity[0],
-            fW[1] - gravScale * g.actualMassKg * scene.gravity[1],
-            fW[2] - gravScale * g.actualMassKg * scene.gravity[2],
+            fW[0] - gravScale * supportedMassKg * scene.gravity[0],
+            fW[1] - gravScale * supportedMassKg * scene.gravity[1],
+            fW[2] - gravScale * supportedMassKg * scene.gravity[2],
           ];
         }
 
-        // Bounded hand force prevents tunneling through thin walls or forcing through undersized openings.
-        const fCap = Math.max(0.02, g.actualMassKg * 45);
+        // Bounded hand force scales with the grabbed part + carried payloads while staying capped against fixed walls.
+        const fCap = Math.max(0.02, supportedMassKg * 45);
         const fMag = Math.hypot(fW[0], fW[1], fW[2]);
         if (fMag > fCap) {
           const s = fCap / fMag;
@@ -998,7 +1099,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           tauW = [tauW[0], tauW[1], tauW[2] + iWorldZ * kpYaw * yawErr];
         }
 
-        const tauCap = Math.max(0.005, g.actualMassKg * 4.0);
+        const tauCap = Math.max(0.005, supportedMassKg * 4.0);
         const tMag = Math.hypot(tauW[0], tauW[1], tauW[2]);
         if (tMag > tauCap) {
           const s = tauCap / tMag;
@@ -1032,7 +1133,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         mBody * (kpLin * errComM[2] - kdLin * vCom[2]),
       ];
 
-      const fCap = Math.max(0.02, g.actualMassKg * 45);
+      const fCap = Math.max(0.02, supportedMassKg * 45);
       const fMag = Math.hypot(fW[0], fW[1], fW[2]);
       if (fMag > fCap) {
         const s = fCap / fMag;
@@ -1042,9 +1143,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
       if (g.freeRoot) {
         addBodyForceAtCom(g.mjBody, [
-          -g.actualMassKg * scene.gravity[0],
-          -g.actualMassKg * scene.gravity[1],
-          -g.actualMassKg * scene.gravity[2],
+          -supportedMassKg * scene.gravity[0],
+          -supportedMassKg * scene.gravity[1],
+          -supportedMassKg * scene.gravity[2],
         ]);
       }
 
@@ -1060,7 +1161,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         i2 * (kpRotRate * errRotP[2] - kdRotRate * omegaP[2]),
       ];
       let tauW = inertialFrameToWorld(d, g.mjBody, tauP);
-      const tauCap = Math.max(0.005, g.actualMassKg * 4.5);
+      const tauCap = Math.max(0.005, supportedMassKg * 4.5);
       const tMag = Math.hypot(tauW[0], tauW[1], tauW[2]);
       if (tMag > tauCap) {
         const s = tauCap / tMag;
@@ -1122,6 +1223,20 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     const safeDist = 0.25 * minSceneThickM;
     if (maxLinSpeed * baseDt > safeDist) {
       sub = Math.min(16, Math.max(sub, Math.ceil((maxLinSpeed * baseDt) / safeDist)));
+    }
+
+    // Subdivide active motor drives on light joints so the servo reaches full declared effort stably.
+    if (motorDriveState && motorDriveState.ticksLeft > 0) {
+      const md = motorDriveState;
+      const isHinge = md.jb.decl.kind === "hinge";
+      const maxLead = isHinge ? 12 * DEG_TO_RAD : 4 * MM;
+      const { inertia: effI, damping: effDamp } = effectiveJointInertia(md.jb);
+      const jStiff = Math.max(0, md.jb.decl.stiffness);
+      const kpWant = Math.max(effI * 1200, jStiff * 4, effDamp * 30, (2.5 * md.maxEffort) / maxLead);
+      const kpBaseStable = (0.08 * (effI + effDamp * baseDt)) / (baseDt * baseDt);
+      if (kpWant > kpBaseStable) {
+        sub = Math.min(32, Math.max(sub, Math.ceil(Math.sqrt(kpWant / Math.max(1e-12, kpBaseStable)))));
+      }
     }
 
     // Subdivide high-speed limited hinge/slide joints approaching stops so stop deflection stays strictly bounded.
@@ -1191,26 +1306,42 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           if (md.cmdQ - q > maxLead) md.cmdQ = q + maxLead;
           else if (md.cmdQ - q < -maxLead) md.cmdQ = q - maxLead;
 
+          const err = md.cmdQ - q;
           const { inertia: effI, damping: effDamp } = effectiveJointInertia(jb);
           const jStiff = Math.max(0, jb.decl.stiffness);
           const springRefSi = jb.decl.springref * (isHinge ? DEG_TO_RAD : MM);
-          const kpStable = (0.14 * (effI + effDamp * subDt)) / (subDt * subDt);
-          const kp = Math.min(kpStable, Math.max(effI * 1200, jStiff * 4, effDamp * 30, isHinge ? 0.35 : 80));
+          const kpStable = (0.08 * (effI + effDamp * subDt)) / (subDt * subDt);
+          const kpWant = Math.max(effI * 1200, jStiff * 4, effDamp * 30, (2.5 * md.maxEffort) / maxLead);
+          const kp = Math.min(kpStable, kpWant);
           const kdNeed = Math.max(0, 1.9 * Math.sqrt((kp + jStiff) * effI) - effDamp);
-          const kd = Math.min((0.24 * effI) / subDt, kdNeed);
-          const rawEffort = kp * (md.cmdQ - q) - kd * qd + jStiff * (md.cmdQ - springRefSi);
+          const kd = Math.min((0.4 * effI) / subDt, kdNeed);
+
+          // Conditional-integration anti-windup PI-D servo overcomes static gravity/friction up to full declared `maxEffort`.
+          const wn = Math.sqrt((kp + jStiff) / Math.max(1e-10, effI));
+          const ki = Math.min(0.18 * kp * wn, Math.max(kp * 4, (md.maxEffort * 10) / maxLead));
+          const pAndD = kp * err - kd * qd + jStiff * (md.cmdQ - springRefSi);
+          const rawBeforeI = pAndD + md.intEffort;
+          const saturatedSameDir =
+            (rawBeforeI >= md.maxEffort && err > 0) || (rawBeforeI <= -md.maxEffort && err < 0);
+          if (!saturatedSameDir) {
+            md.intEffort = Math.max(-md.maxEffort, Math.min(md.maxEffort, md.intEffort + ki * err * subDt));
+          }
+          const rawEffort = pAndD + md.intEffort;
           const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
           d.qfrc_applied[jb.dofAdr] = applied;
 
+          // Stall requires effort near saturation, significant lag from target, AND speed well below commanded `speedSi`.
           const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
-          const stallVelTol = isHinge ? 0.15 : 0.005;
-          if (
+          const stallVelTol = Math.min(isHinge ? 0.15 : 0.005, 0.25 * md.speedSi);
+          const isStallingNow =
             Math.abs(applied) >= 0.9 * md.maxEffort &&
             Math.abs(md.targetQ - q) > stallErrTol &&
-            Math.abs(qd) < stallVelTol
-          ) {
+            Math.abs(qd) < stallVelTol;
+          if (isStallingNow) {
             md.saturatedTicks += 1 / sub;
             if (md.saturatedTicks >= 80) md.stalled = true;
+          } else {
+            md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
           }
         }
 
@@ -1631,12 +1762,19 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     grabState = null;
   }
 
-  function applyPulse(bodyId: string, forceN: number, dir: Vec3, durationMs: number, worldPointMm: Vec3 | null = null) {
+  function applyPulse(bodyId: string, forceN: number, dir: Vec3, durationMs: number, cadPointMm: Vec3 | null = null) {
     const mjBody = idToMj.get(bodyId);
     if (mjBody === undefined) return;
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
     const ticks = Math.max(1, Math.round(durationMs / (baseDt * 1000)));
-    const localPointMm = worldPointMm ? toLocalMm(bodyWorldMatrixMm(d, mjBody), worldPointMm) : null;
+    // Trial `point` coordinates are declared in CAD rest coordinates, so map through the body's CAD rest origin
+    // so pulses track `spawn_pose` offsets and rotations identically to the CAD rest pose.
+    const restOrigin = bodyMeta.get(bodyId)?.restPos ?? propMeta.get(bodyId)?.pos ?? null;
+    const localPointMm: Vec3 | null = cadPointMm
+      ? restOrigin
+        ? [cadPointMm[0] - restOrigin[0], cadPointMm[1] - restOrigin[1], cadPointMm[2] - restOrigin[2]]
+        : toLocalMm(bodyWorldMatrixMm(d, mjBody), cadPointMm)
+      : null;
     pulseState = {
       mjBody,
       forceN: [(dir[0] / len) * forceN, (dir[1] / len) * forceN, (dir[2] / len) * forceN],
@@ -1674,15 +1812,28 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       cmdQ: q0,
       speedSi,
       maxEffort: Math.max(1e-4, Math.abs(maxEffort)),
+      intEffort: 0,
       ticksLeft: ticks,
       saturatedTicks: 0,
       stalled: false,
     };
   }
 
+  function hasNonFiniteState(): boolean {
+    if (!Number.isFinite(peakContactForceN)) return true;
+    for (let k = 0; k < model.nq; k++) if (!Number.isFinite(d.qpos[k]!)) return true;
+    for (let k = 0; k < model.nv; k++) if (!Number.isFinite(d.qvel[k]!)) return true;
+    return false;
+  }
+
   function runTrial(tr: DeclaredTrial): PhysicsTrialReport {
     const notes: string[] = [];
     let invalidReason = false;
+
+    if (scene.validationErrors && scene.validationErrors.length > 0) {
+      invalidReason = true;
+      for (const err of scene.validationErrors) notes.push(err);
+    }
 
     const poseResolved = resolvePose(tr.spawnPose ?? "cad");
     if (!poseResolved.found) {
@@ -1808,29 +1959,34 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
     // Settle phase before applying external action (for drop, start from t=0 so drop height is measured accurately).
     const settleTicks = tr.action === "drop" ? 0 : Math.round(tr.settleMs / (baseDt * 1000));
-    if (settleTicks > 0) step(settleTicks);
-    peakContactForceN = 0;
+    let diverged = false;
+    if (settleTicks > 0) {
+      step(settleTicks);
+      if (hasNonFiniteState() || peakContactForceN > 1e6) {
+        diverged = true;
+        invalidReason = true;
+        notes.push(
+          `Simulation diverged during settle (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
+        );
+      }
+    }
+    if (!diverged) peakContactForceN = 0;
 
     const startPos: Vec3 =
       targetMj !== undefined
         ? [d.xpos[targetMj * 3]! * 1000, d.xpos[targetMj * 3 + 1]! * 1000, d.xpos[targetMj * 3 + 2]! * 1000]
         : [0, 0, 0];
 
-    const bodyXYBounds = targetMj !== undefined ? computeBodyLocalXYBoundsMm(model, targetMj) : null;
-    const propStart = scene.props.map((p) => {
-      const mjIdx = idToMj.get(p.id);
-      const pz = mjIdx !== undefined ? d.xpos[mjIdx * 3 + 2]! * 1000 : p.pos[2];
-      return { z: pz };
-    });
+    const bodyBounds = targetMj !== undefined ? computeBodyLocalBoundsMm(model, targetMj) : null;
 
-    if ((tr.action === "push" || tr.action === "pull") && targetId && !targetBody?.fixed && !targetProp?.fixed) {
+    if (!diverged && (tr.action === "push" || tr.action === "pull") && targetId && !targetBody?.fixed && !targetProp?.fixed) {
       const f = tr.forceN ?? 1.0;
       const dir: Vec3 = tr.dir ?? (tr.action === "pull" ? [0, 0, 1] : [1, 0, 0]);
       applyPulse(targetId, f, dir, tr.durationMs, tr.point);
-    } else if ((tr.action === "turn" || tr.action === "press") && targetJoint) {
+    } else if (!diverged && (tr.action === "turn" || tr.action === "press") && targetJoint) {
       const effort = tr.torqueNm ?? tr.forceN ?? (tr.action === "turn" ? 0.08 : 5.0);
       applyJointDrive(targetJoint.decl.id, effort, tr.durationMs);
-    } else if (tr.action === "drive" && targetJoint && targetJoint.decl.kind !== "ball") {
+    } else if (!diverged && tr.action === "drive" && targetJoint && targetJoint.decl.kind !== "ball") {
       const isHinge = targetJoint.decl.kind === "hinge";
       const targetUser = isHinge ? (tr.targetDeg ?? 0) : (tr.targetMm ?? 0);
       const maxEffort = isHinge
@@ -1851,8 +2007,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     // Sample joint extrema inside EVERY MuJoCo substep so sub-millisecond transient stop peaks never hide!
     const chunk = 10;
     try {
-      for (let t = 0; t < obsTicks; t += chunk) {
+      for (let t = 0; !diverged && t < obsTicks; t += chunk) {
         step(Math.min(chunk, obsTicks - t));
+        if (hasNonFiniteState() || peakContactForceN > 1e6) {
+          diverged = true;
+          invalidReason = true;
+          notes.push(
+            `Simulation diverged (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
+          );
+          break;
+        }
         if (motorDriveState?.stalled) motorStalled = true;
         if (targetMj !== undefined) {
           const tilt = tiltDegOf(d, targetMj);
@@ -1897,25 +2061,27 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     if (scene.props.length > 0) {
       let kept = 0;
       const targetWorldM = targetMj !== undefined ? bodyWorldMatrixMm(d, targetMj) : null;
-      scene.props.forEach((p, idx) => {
+      scene.props.forEach((p) => {
         const mjIdx = idToMj.get(p.id);
         if (mjIdx === undefined) return;
         const xNow = d.xpos[mjIdx * 3]! * 1000;
         const yNow = d.xpos[mjIdx * 3 + 1]! * 1000;
         const zNow = d.xpos[mjIdx * 3 + 2]! * 1000;
         const zBottom = propBottomZMm(d, mjIdx, p);
-        // Must stay elevated off the world floor AND inside the holder's actual oriented local XY bounding footprint.
-        const vertOk = zBottom > scene.floorZ + 2.5 && Math.abs(zNow - propStart[idx]!.z) < 80;
-        let horizOk = true;
-        if (targetWorldM && bodyXYBounds) {
+        // Must stay elevated off the world floor (0.4 mm handles thin 1-2 mm printed tray floors cleanly)
+        // AND remain inside the holder's actual oriented local 3D bounding footprint.
+        let inHolder = zBottom > scene.floorZ + 0.4;
+        if (inHolder && targetWorldM && bodyBounds) {
           const loc = toLocalMm(targetWorldM, [xNow, yNow, zNow]);
-          horizOk =
-            loc[0] >= bodyXYBounds.minX - 6 &&
-            loc[0] <= bodyXYBounds.maxX + 6 &&
-            loc[1] >= bodyXYBounds.minY - 6 &&
-            loc[1] <= bodyXYBounds.maxY + 6;
+          inHolder =
+            loc[0] >= bodyBounds.minX - 6 &&
+            loc[0] <= bodyBounds.maxX + 6 &&
+            loc[1] >= bodyBounds.minY - 6 &&
+            loc[1] <= bodyBounds.maxY + 6 &&
+            loc[2] >= bodyBounds.minZ - 4 &&
+            loc[2] <= bodyBounds.maxZ + 120;
         }
-        if (vertOk && horizOk) kept++;
+        if (inHolder) kept++;
       });
       retainedProps = kept;
     }
@@ -2055,18 +2221,19 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
+    const safeRound = (v: number, scale: number) => (Number.isFinite(v) ? Math.round(v * scale) / scale : 0);
     return {
       id: tr.id,
       name: tr.name,
       action: tr.action,
       target: targetId,
       initialPenetrations: initPens,
-      peakTiltDeg: Math.round(peakTiltDeg * 10) / 10,
-      finalTiltDeg: Math.round(finalTiltDeg * 10) / 10,
-      maxDisplacementMm: Math.round(maxDispMm * 10) / 10,
-      finalDropMm: Math.round(finalDropMm * 10) / 10,
+      peakTiltDeg: safeRound(peakTiltDeg, 10),
+      finalTiltDeg: safeRound(finalTiltDeg, 10),
+      maxDisplacementMm: safeRound(maxDispMm, 10),
+      finalDropMm: safeRound(finalDropMm, 10),
       tippedOver,
-      peakContactForceN: Math.round(peakContactForceN * 100) / 100,
+      peakContactForceN: Number.isFinite(peakContactForceN) ? Math.round(peakContactForceN * 100) / 100 : 1e9,
       jointMin: jMin,
       jointMax: jMax,
       jointFinal,

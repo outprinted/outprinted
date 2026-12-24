@@ -1053,6 +1053,43 @@ export function alignSideViewDragDepth(
   if (ray.ray.intersectPlane(seatPlane, seatHit) && seatHit.z > restSeatTopZ) {
     const tAbove = Math.min(1, (seatHit.z - restSeatTopZ) / 60);
     approachLeadMm = 45 * tAbove;
+    // Clamp outward approach lead if a fixed wall/obstacle sits behind the rest pose along `travelXY`
+    // so side-view hover never pushes the target into a wall behind a wall-mounted holder.
+    if (approachLeadMm > 0 && s.shown) {
+      const [tx, ty] = guide.travelXY;
+      const [rx, ry] = guide.restAnchorMm;
+      const hoverMinZ = Math.min(seatHit.z, restSeatTopZ) - 20;
+      const hoverMaxZ = Math.max(seatHit.z, restSeatTopZ) + 40;
+      const perpX = -ty;
+      const perpY = tx;
+      const bodyHalfPerp =
+        Math.abs(perpX) * 0.5 * (_sideRestBox.max.x - _sideRestBox.min.x) +
+        Math.abs(perpY) * 0.5 * (_sideRestBox.max.y - _sideRestBox.min.y);
+      const bodyHalfAlong =
+        Math.abs(tx) * 0.5 * (_sideRestBox.max.x - _sideRestBox.min.x) +
+        Math.abs(ty) * 0.5 * (_sideRestBox.max.y - _sideRestBox.min.y);
+      for (const fb of p.scene.bodies) {
+        if (!fb.fixed) continue;
+        for (const sIdx of fb.solids) {
+          const lb = s.shown.xform.localBoxes[sIdx];
+          if (!lb) continue;
+          if (lb[5]! < hoverMinZ || lb[2]! > hoverMaxZ) continue;
+          const cx = 0.5 * (lb[0]! + lb[3]!);
+          const cy = 0.5 * (lb[1]! + lb[4]!);
+          const hx = 0.5 * (lb[3]! - lb[0]!);
+          const hy = 0.5 * (lb[4]! - lb[1]!);
+          const dPerp = Math.abs((cx - rx) * perpX + (cy - ry) * perpY);
+          const fHalfPerp = Math.abs(perpX) * hx + Math.abs(perpY) * hy;
+          if (dPerp > fHalfPerp + bodyHalfPerp) continue;
+          const dAlong = (cx - rx) * tx + (cy - ry) * ty;
+          const fHalfAlong = Math.abs(tx) * hx + Math.abs(ty) * hy;
+          const frontFace = dAlong - fHalfAlong;
+          if (frontFace > 0 && frontFace < approachLeadMm + bodyHalfAlong) {
+            approachLeadMm = Math.max(0, Math.min(approachLeadMm, frontFace - bodyHalfAlong));
+          }
+        }
+      }
+    }
   }
   _sideRestPt.set(
     guide.restAnchorMm[0] + guide.travelXY[0] * approachLeadMm,

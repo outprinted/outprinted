@@ -41,7 +41,13 @@ export const PHYSICS_ROUTE = {
       const { initialPenetrations, posePenetrations } = await checkInitialPenetrations(scene);
       let reports = undefined;
       if (parsed.data.runAllTrials || parsed.data.trialId) {
-        const subset = parsed.data.trialId ? scene.trials.filter((t) => t.id === parsed.data.trialId) : undefined;
+        let subset: typeof scene.trials | undefined;
+        if (parsed.data.trialId) {
+          subset = scene.trials.filter((t) => t.id === parsed.data.trialId);
+          if (subset.length === 0) {
+            return json({ ok: false, error: `Unknown trialId "${parsed.data.trialId}"` }, 404);
+          }
+        }
         reports = await runHeadlessTrials(scene, subset);
       }
       return json({ ok: true, scene, initialPenetrations, posePenetrations, ...(reports ? { reports } : {}) });

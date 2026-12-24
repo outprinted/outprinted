@@ -46,6 +46,15 @@ def _state():
     return _STATE
 
 
+def _finite(v, name, *, positive=False):
+    val = float(v)
+    if not math.isfinite(val):
+        raise ValueError(f"{name} must be a finite number, got {v!r}")
+    if positive and val <= 0.0:
+        raise ValueError(f"{name} must be positive, got {v!r}")
+    return val
+
+
 def _vec3(v, name):
     if hasattr(v, "X") and hasattr(v, "Y") and hasattr(v, "Z"):
         out = [float(v.X), float(v.Y), float(v.Z)]
@@ -62,10 +71,10 @@ def _friction(val):
     if val is None:
         return None
     if isinstance(val, (int, float)):
-        f = float(val)
+        f = _finite(val, "friction")
         return [f, round(f * 0.002, 6), round(f * 0.0002, 6)]
     if isinstance(val, (list, tuple)) and len(val) == 3:
-        return [float(val[0]), float(val[1]), float(val[2])]
+        return [_finite(val[0], "friction[0]"), _finite(val[1], "friction[1]"), _finite(val[2], "friction[2]")]
     raise ValueError("friction must be a float or (sliding, torsional, rolling) triple")
 
 
@@ -103,7 +112,7 @@ def col_cylinder(pos, radius, half_height, *, rot=(0.0, 0.0, 0.0), friction=None
     """Authored cylinder collision primitive in build coordinates: center `pos` (mm), `radius` (mm), `half_height` (mm), XYZ Euler `rot` (deg)."""
     p = _vec3(pos, "pos")
     r = _vec3(rot, "rot")
-    out = {"kind": "cylinder", "pos": p, "radius": float(radius), "halfHeight": float(half_height), "eulerDeg": r}
+    out = {"kind": "cylinder", "pos": p, "radius": _finite(radius, "radius", positive=True), "halfHeight": _finite(half_height, "half_height", positive=True), "eulerDeg": r}
     fr = _friction(friction)
     if fr:
         out["friction"] = fr
@@ -114,7 +123,7 @@ def col_capsule(pos, radius, half_length, *, rot=(0.0, 0.0, 0.0), friction=None)
     """Authored capsule collision primitive in build coordinates: center `pos` (mm), `radius` (mm), `half_length` (mm), XYZ Euler `rot` (deg)."""
     p = _vec3(pos, "pos")
     r = _vec3(rot, "rot")
-    out = {"kind": "capsule", "pos": p, "radius": float(radius), "halfHeight": float(half_length), "eulerDeg": r}
+    out = {"kind": "capsule", "pos": p, "radius": _finite(radius, "radius", positive=True), "halfHeight": _finite(half_length, "half_length", positive=True), "eulerDeg": r}
     fr = _friction(friction)
     if fr:
         out["friction"] = fr
@@ -123,7 +132,7 @@ def col_capsule(pos, radius, half_length, *, rot=(0.0, 0.0, 0.0), friction=None)
 
 def col_sphere(pos, radius, *, friction=None):
     """Authored sphere collision primitive in build coordinates: center `pos` (mm), `radius` (mm)."""
-    out = {"kind": "sphere", "pos": _vec3(pos, "pos"), "radius": float(radius)}
+    out = {"kind": "sphere", "pos": _vec3(pos, "pos"), "radius": _finite(radius, "radius", positive=True)}
     fr = _friction(friction)
     if fr:
         out["friction"] = fr
@@ -151,6 +160,10 @@ def rigid_body(
     `exclude_collision` names sub-parts (e.g. a soft fabric strap) that stay visually attached
     and keep their mass/inertia, but are explicitly excluded from rigid collision shapes.
     """
+    if isinstance(collision, str) and collision not in ("auto", "convex", "coacd"):
+        raise ValueError(f"collision must be 'auto', 'convex', 'coacd', or a list of col_* primitives, got {collision!r}")
+    if not isinstance(collision, (str, list, dict)):
+        raise ValueError(f"collision must be 'auto', 'convex', 'coacd', or a list of col_* primitives, got {type(collision).__name__}")
     st = _state()
     inferred_label = label
     if not inferred_label:
@@ -166,7 +179,7 @@ def rigid_body(
         "target": part,
         "leafIds": _leaf_ids_of(part),
         "excludeLeafIds": _leaf_ids_of(exclude_collision) if exclude_collision is not None else [],
-        "massG": float(mass_g) if mass_g is not None else None,
+        "massG": _finite(mass_g, "mass_g", positive=True) if mass_g is not None else None,
         "material": str(material) if material is not None else None,
         "fixed": bool(fixed),
         "friction": _friction(friction),
@@ -209,7 +222,10 @@ def joint(
     if range is not None:
         if not isinstance(range, (list, tuple)) or len(range) != 2:
             raise ValueError("joint range must be a (min, max) pair")
-        rng = [float(range[0]), float(range[1])]
+        lo_r, hi_r = _finite(range[0], "range[0]"), _finite(range[1], "range[1]")
+        if lo_r > hi_r:
+            raise ValueError(f"joint range min ({lo_r}) must be <= max ({hi_r})")
+        rng = [lo_r, hi_r]
     idx = len(st["joints"]) + 1
     entry = {
         "id": f"joint_{idx}",
@@ -220,10 +236,10 @@ def joint(
         "axis": ax,
         "anchor": anc,
         "range": rng,
-        "damping": float(damping),
-        "stiffness": float(stiffness),
-        "springref": float(springref),
-        "frictionloss": float(frictionloss),
+        "damping": _finite(damping, "damping"),
+        "stiffness": _finite(stiffness, "stiffness"),
+        "springref": _finite(springref, "springref"),
+        "frictionloss": _finite(frictionloss, "frictionloss"),
         "collideParent": bool(collide_parent),
     }
     st["joints"].append(entry)
@@ -264,7 +280,7 @@ def couple(driver, follower, *, ratio, offset=0.0, label=None):
 def contact_pair(a, b, *, friction=None, margin=0.0):
     """Explicitly enable a MuJoCo contact pair between rigid bodies `a` and `b` (including parent-child bodies)."""
     st = _state()
-    st["pairs"].append({"a": a, "b": b, "friction": _friction(friction), "margin": float(margin)})
+    st["pairs"].append({"a": a, "b": b, "friction": _friction(friction), "margin": _finite(margin, "margin")})
 
 
 def prop(
@@ -289,11 +305,11 @@ def prop(
     st = _state()
     idx = len(st["props"]) + 1
     if kind == "sphere":
-        sz = [float(size[0] if isinstance(size, (list, tuple)) else size)]
+        sz = [_finite(size[0] if isinstance(size, (list, tuple)) else size, "size", positive=True)]
     elif kind in ("cylinder", "capsule"):
         if not isinstance(size, (list, tuple)) or len(size) != 2:
             raise ValueError(f"{kind} prop size must be (radius, half_length) in mm")
-        sz = [float(size[0]), float(size[1])]
+        sz = [_finite(size[0], "size[0]", positive=True), _finite(size[1], "size[1]", positive=True)]
     else:
         sz = _vec3(size, "size")
     entry = {
@@ -303,7 +319,7 @@ def prop(
         "pos": _vec3(pos, "pos"),
         "eulerDeg": _vec3(rot, "rot"),
         "size": sz,
-        "massG": float(mass_g),
+        "massG": _finite(mass_g, "mass_g", positive=True),
         "color": str(color),
         "fixed": bool(fixed),
         "friction": _friction(friction),
@@ -360,18 +376,18 @@ def trial(
         "action": action,
         "target": target,
         "observe": observe,
-        "forceN": float(force_n) if force_n is not None else None,
+        "forceN": _finite(force_n, "force_n") if force_n is not None else None,
         "dir": d,
         "point": pt,
-        "torqueNm": float(torque_nm) if torque_nm is not None else None,
-        "targetDeg": float(target_deg) if target_deg is not None else None,
-        "targetMm": float(target_mm) if target_mm is not None else None,
-        "maxTorqueNm": float(max_torque_nm) if max_torque_nm is not None else None,
-        "maxForceN": float(max_force_n) if max_force_n is not None else None,
-        "speed": float(speed) if speed is not None else None,
-        "durationMs": max(1, int(duration_ms)),
-        "settleMs": max(0, int(settle_ms)),
-        "runMs": max(100, int(run_ms)),
+        "torqueNm": _finite(torque_nm, "torque_nm") if torque_nm is not None else None,
+        "targetDeg": _finite(target_deg, "target_deg") if target_deg is not None else None,
+        "targetMm": _finite(target_mm, "target_mm") if target_mm is not None else None,
+        "maxTorqueNm": _finite(max_torque_nm, "max_torque_nm", positive=True) if max_torque_nm is not None else None,
+        "maxForceN": _finite(max_force_n, "max_force_n", positive=True) if max_force_n is not None else None,
+        "speed": _finite(speed, "speed", positive=True) if speed is not None else None,
+        "durationMs": max(1, int(_finite(duration_ms, "duration_ms"))),
+        "settleMs": max(0, int(_finite(settle_ms, "settle_ms"))),
+        "runMs": max(100, int(_finite(run_ms, "run_ms"))),
         "spawnPose": str(spawn_pose) if spawn_pose is not None else None,
         "expect": expect if isinstance(expect, dict) else None,
     }
@@ -415,7 +431,7 @@ def physics_scene(*, floor_z=None, gravity=(0.0, 0.0, -9.81), friction=None):
     """Configure scene-level MuJoCo physics options (world-fixed `floor_z` in mm, gravity m/s^2, default friction)."""
     st = _state()
     if floor_z is not None:
-        st["scene"]["floorZ"] = float(floor_z)
+        st["scene"]["floorZ"] = _finite(floor_z, "floor_z")
     if gravity is not None:
         st["scene"]["gravity"] = _vec3(gravity, "gravity")
     fr = _friction(friction)
@@ -610,6 +626,14 @@ def collect(
     and emit per-solid exact mass/inertia metadata + explicit bodies, joints, props, and trials.
     """
     st = _state()
+    py_warnings = []
+    _orig_warn = say_warning
+
+    def say_warning(msg):
+        if msg not in py_warnings:
+            py_warnings.append(msg)
+        _orig_warn(msg)
+
     default_mat = str(scope.get("material", "PLA")) if isinstance(scope.get("material"), str) else "PLA"
     default_infill = float(scope.get("infill", 20)) if isinstance(scope.get("infill"), (int, float)) else 20.0
 
@@ -681,6 +705,11 @@ def collect(
         # Per-body density if material overridden (all solids — including collision-excluded straps — retain real mass & inertia).
         body_dens = list(densities)
         if b["material"]:
+            mat_key = b["material"].strip().upper()
+            if mat_key not in MATERIAL_DENSITY:
+                say_warning(
+                    f"rigid_body({b['label']!r}): unknown material {b['material']!r}; falling back to PLA density (1.24 g/cm^3) — pass mass_g for an exact weight"
+                )
             for h in sids:
                 body_dens[h] = _density_for(b["material"], not bought[held[h]], default_infill)
         mass_g, com, diag, quat = _aggregate_inertia(sids, solid_exacts, body_dens, override_mass_g=b["massG"])
@@ -721,6 +750,14 @@ def collect(
         for lid in b["leafIds"]:
             body_by_ref.setdefault(lid, b["id"])
 
+    # Warn when a declared physics scene leaves visible solids outside any rigid_body() (they won't collide in MuJoCo).
+    if resolved_bodies:
+        unclaimed = [solid_names[h] for h in range(len(held)) if h not in claimed_solids]
+        if unclaimed:
+            say_warning(
+                f"Visible solids have no rigid_body() and will not collide in physics: {', '.join(unclaimed)}"
+            )
+
     def resolve_ref(ref):
         if ref is None:
             return None
@@ -728,12 +765,26 @@ def collect(
             return ref
         return body_by_ref.get(id(ref))
 
+    def describe_ref(ref):
+        lbl = getattr(ref, "label", None)
+        return str(lbl) if lbl else (str(ref) if isinstance(ref, str) else type(ref).__name__)
+
+    validation_errors = []
+
     resolved_joints = []
     for j in st["joints"]:
         cid = resolve_ref(j["child"])
-        pid = resolve_ref(j["parent"])
+        raw_parent = j["parent"]
+        pid = resolve_ref(raw_parent)
         if not cid:
-            say_warning(f"joint({j['label']!r}) child was not registered with rigid_body()")
+            msg = f"joint({j['label']!r}) child {describe_ref(j['child'])!r} was not registered with rigid_body()"
+            validation_errors.append(msg)
+            say_warning(msg)
+            continue
+        if raw_parent is not None and (not pid or (isinstance(pid, str) and pid not in body_by_ref)):
+            msg = f"joint({j['label']!r}) parent {describe_ref(raw_parent)!r} was not registered with rigid_body()"
+            validation_errors.append(msg)
+            say_warning(msg)
             continue
         resolved_joints.append(
             {
@@ -773,10 +824,6 @@ def collect(
             return joint_by_child[bid]
         return None
 
-    def describe_ref(ref):
-        lbl = getattr(ref, "label", None)
-        return str(lbl) if lbl else (str(ref) if isinstance(ref, str) else type(ref).__name__)
-
     resolved_couplings = []
     for c in st["couplings"]:
         drv = resolve_joint_ref(c["driver"])
@@ -807,8 +854,12 @@ def collect(
     for pr in st["pairs"]:
         a = resolve_ref(pr["a"])
         b = resolve_ref(pr["b"])
-        if a and b:
-            resolved_pairs.append({"a": a, "b": b, "friction": pr["friction"], "margin": pr["margin"]})
+        if not a or a not in body_by_ref or not b or b not in body_by_ref:
+            msg = f"contact_pair({describe_ref(pr['a'])!r}, {describe_ref(pr['b'])!r}) references an unregistered rigid_body()"
+            validation_errors.append(msg)
+            say_warning(msg)
+            continue
+        resolved_pairs.append({"a": a, "b": b, "friction": pr["friction"], "margin": pr["margin"]})
 
     resolved_trials = []
     for tr in st["trials"]:
@@ -872,4 +923,6 @@ def collect(
         "props": st["props"],
         "trials": resolved_trials,
         **({"spawnPoses": resolved_spawns} if resolved_spawns else {}),
+        **({"warnings": py_warnings} if py_warnings else {}),
+        **({"validationErrors": validation_errors} if validation_errors else {}),
     }

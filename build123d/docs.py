@@ -398,6 +398,7 @@ for helper in (
     assembly.cached_part,
     physics.rigid_body,
     physics.joint,
+    physics.couple,
     physics.contact_pair,
     physics.prop,
     physics.trial,

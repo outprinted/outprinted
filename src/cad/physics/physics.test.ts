@@ -1253,4 +1253,281 @@ contact_pair(b_a, b_b)
     const clashScene = await compilePhysicsScene(clashDoc);
     expect(clashScene.warnings.some((w) => /avoid colliding gear teeth alongside kinematic joint equality/i.test(w))).toBe(true);
   });
+
+  it("fixes PR #14 review findings: zero WASM contact leak, fixed-parent <exclude>, vertical rack-and-pinion, motor drive force/stall, thin-tray retention, carried payload, spawn-pose point, and strict validation", { timeout: 180_000 }, async () => {
+    const mj = await loadMujoco();
+
+    // 1. P1-1: Zero Embind memory leak while holding a body with many active contacts AND across create/close cycles.
+    const leakCode = `from build123d import *
+from ocp_vscode import show
+
+parts = []
+for i in range(7):
+    b = Pos((i - 3) * 28, 0, 10) * Box(20, 20, 20)
+    b.label = f"Block {i}"
+    rigid_body(b, mass_g=25, collision=[col_box(((i - 3) * 28, 0, 10), (10, 10, 10))], label=f"Block {i}")
+    parts.append(b)
+show(Compound(children=parts, label="Seven blocks"))
+`;
+    const leakDoc = await getSession(`phys-p1-leak-${Date.now()}`);
+    expect((await mutateCode(leakDoc, () => leakCode, "build seven blocks")).ok).toBe(true);
+    const leakScene = await compilePhysicsScene(leakDoc);
+    const leakSim = createPhysicsSim(mj, leakScene);
+    try {
+      leakSim.step(200);
+      const firstId = leakScene.bodies[0]!.id;
+      const b0 = leakScene.bodies[0]!;
+      expect(leakSim.grab(firstId, [b0.com[0], b0.com[1], b0.com[2]])).toBe(true);
+      leakSim.moveGrab([b0.com[0], b0.com[1], b0.com[2] + 45]);
+      leakSim.step(50);
+      const bytesBefore = leakSim.data.qpos.buffer.byteLength;
+      // 3,000 grabbed ticks with 6 floor blocks (~24 active contacts/step) previously grew WASM heap > 600 MB.
+      leakSim.step(3000);
+      const bytesAfter = leakSim.data.qpos.buffer.byteLength;
+      expect(bytesAfter).toBeLessThanOrEqual(bytesBefore + 2 * 1024 * 1024);
+    } finally {
+      leakSim.close();
+    }
+    const baseHeapBytes = (() => {
+      const s = createPhysicsSim(mj, leakScene);
+      const n = s.data.qpos.buffer.byteLength;
+      s.close();
+      return n;
+    })();
+    for (let cycle = 0; cycle < 40; cycle++) {
+      const s = createPhysicsSim(mj, leakScene);
+      s.step(5);
+      s.close();
+    }
+    const postCycleBytes = (() => {
+      const s = createPhysicsSim(mj, leakScene);
+      const n = s.data.qpos.buffer.byteLength;
+      s.close();
+      return n;
+    })();
+    expect(postCycleBytes).toBeLessThanOrEqual(baseHeapBytes + 4 * 1024 * 1024);
+
+    // 2. P1-2: Fixed parent + hinged child shaft-in-hole emits <exclude> so it turns cleanly without exploding.
+    const fixedParentCode = `from build123d import *
+from ocp_vscode import show
+
+base = Box(60, 60, 20) - Cylinder(3.2, 20)
+base.label = "Bracket"
+knob = Pos(0, 0, 16) * Cylinder(12, 8) + Pos(0, 0, 2) * Cylinder(3.0, 20)
+knob.label = "Knob"
+b0 = rigid_body(base, fixed=True, label="Bracket")
+b1 = rigid_body(knob, label="Knob")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 0), parent=b0, damping=0.001)
+trial("Turn", action="turn", target=j, torque_nm=0.02, duration_ms=300, run_ms=600, expect={"min_travel": 90})
+trial("Unforced rest", action="drop", target=j, run_ms=400, expect={"joint_final_min": -1, "joint_final_max": 1})
+show(Compound(children=[base, knob], label="Fixed bracket with shaft knob"))
+`;
+    const fpDoc = await getSession(`phys-p1-fixedparent-${Date.now()}`);
+    expect((await mutateCode(fpDoc, () => fixedParentCode, "build fixed parent shaft knob")).ok).toBe(true);
+    const fpScene = await compilePhysicsScene(fpDoc);
+    expect(fpScene.mjcf).toContain("<exclude");
+    const fpReports = await runHeadlessTrials(fpScene);
+    expect(fpReports[0]!.passed, fpReports[0]!.notes.join("; ")).toBe(true);
+    expect(fpReports[0]!.peakContactForceN).toBeLessThan(1);
+    expect(fpReports[0]!.jointFinal!).toBeGreaterThan(150);
+    expect(fpReports[1]!.passed, fpReports[1]!.notes.join("; ")).toBe(true);
+    expect(Math.abs(fpReports[1]!.jointFinal!)).toBeLessThan(0.5);
+
+    // 3. P1-3: Vertical rack-and-pinion lifts against gravity AND stalls cleanly on its rack stop.
+    const vertRackCode = `from build123d import *
+from ocp_vscode import show
+
+rail = Pos(0, 40, 5) * Box(120, 20, 10)
+rail.label = "Rail"
+pinion = Pos(0, 0, 60) * Rot(90, 0, 0) * Cylinder(8, 8)
+pinion.label = "Pinion"
+rack = Pos(30, 0, 60) * Box(8, 8, 60)
+rack.label = "Rack"
+b0 = rigid_body(rail, fixed=True, label="Rail")
+b1 = rigid_body(pinion, label="Pinion")
+b2 = rigid_body(rack, label="Rack")
+j1 = joint(b1, kind="hinge", axis=(0, 1, 0), anchor=(0, 0, 60), parent=b0, damping=0.0005)
+j2 = joint(b2, kind="slide", axis=(0, 0, 1), anchor=(30, 0, 60), parent=b0, range=(-20, 20), damping=0.01)
+couple(j1, j2, ratio=0.1, label="Vertical rack")
+trial("Lift", action="drive", target=j1, observe=j2, target_deg=200, max_torque_nm=0.06, speed=180, run_ms=2200,
+      expect={"observed_final_min": 19, "observed_final_max": 20.5, "stalled": False})
+trial("Stop stall", action="drive", target=j1, observe=j2, target_deg=360, max_torque_nm=0.06, speed=180, run_ms=2600,
+      expect={"observed_final_min": 19, "observed_final_max": 20.5, "joint_final_max": 225, "stalled": True})
+show(Compound(children=[rail, pinion, rack], label="Vertical rack and pinion"))
+`;
+    const vrDoc = await getSession(`phys-p1-vertrack-${Date.now()}`);
+    expect((await mutateCode(vrDoc, () => vertRackCode, "build vertical rack")).ok).toBe(true);
+    const vrScene = await compilePhysicsScene(vrDoc);
+    const vrReports = await runHeadlessTrials(vrScene);
+    expect(vrReports[0]!.passed, vrReports[0]!.notes.join("; ")).toBe(true);
+    expect(vrReports[0]!.observedJointFinal!).toBeGreaterThanOrEqual(19);
+    expect(vrReports[1]!.passed, vrReports[1]!.notes.join("; ")).toBe(true);
+    expect(vrReports[1]!.stalled).toBe(true);
+    expect(vrReports[1]!.jointFinal!).toBeLessThan(225);
+
+    // 4. P1-4: action="drive" reaches full declared force on vertical slides & reports stalls honestly across 0.05..0.5 Nm and slow frictional drives.
+    const driveCode = `from build123d import *
+from ocp_vscode import show
+
+frame = Pos(0, 0, 5) * Box(140, 60, 10)
+wall = Pos(50, 14, 24) * Box(8, 12, 24)
+base = frame + wall
+base.label = "Base"
+s100 = Pos(-40, 0, 25) * Box(16, 16, 16)
+s100.label = "Slide 100g"
+s20 = Pos(-15, 0, 25) * Box(12, 12, 12)
+s20.label = "Slide 20g"
+arm = Pos(35, 0, 24) * Box(30, 8, 8)
+arm.label = "Blocked arm"
+fric_knob = Pos(0, -20, 24) * Cylinder(12, 10)
+fric_knob.label = "Friction knob"
+
+b_base = rigid_body(base, fixed=True, collision=[col_box((0, 0, 5), (70, 30, 5)), col_box((50, 14, 24), (4, 6, 12))], label="Base")
+b_s100 = rigid_body(s100, mass_g=100, collision=[col_box((-40, 0, 25), (8, 8, 8))], label="Slide 100g")
+b_s20 = rigid_body(s20, mass_g=20, collision=[col_box((-15, 0, 25), (6, 6, 6))], label="Slide 20g")
+b_arm = rigid_body(arm, mass_g=15, collision=[col_box((35, 0, 24), (15, 4, 4))], label="Blocked arm")
+b_fk = rigid_body(fric_knob, mass_g=25, collision=[col_cylinder((0, -20, 24), 12, 5)], label="Friction knob")
+
+j_s100 = joint(b_s100, kind="slide", axis=(0, 0, 1), anchor=(-40, 0, 25), parent=b_base, range=(0, 40), damping=0.02)
+j_s20 = joint(b_s20, kind="slide", axis=(0, 0, 1), anchor=(-15, 0, 25), parent=b_base, range=(0, 40), damping=0.01)
+j_arm = joint(b_arm, kind="hinge", axis=(0, 0, 1), anchor=(20, 0, 24), parent=b_base, damping=0.0005, collide_parent=True)
+j_fk = joint(b_fk, kind="hinge", axis=(0, 0, 1), anchor=(0, -20, 24), parent=b_base, frictionloss=0.05, damping=0.0005)
+
+trial("Lift 100g", action="drive", target=j_s100, target_mm=30, max_force_n=6, speed=60, run_ms=1400,
+      expect={"joint_final_min": 29, "joint_final_max": 31, "stalled": False})
+trial("Lift 20g", action="drive", target=j_s20, target_mm=30, max_force_n=6, speed=60, run_ms=1400,
+      expect={"joint_final_min": 29.5, "joint_final_max": 30.5, "stalled": False})
+trial("Wall stall 0.05Nm", action="drive", target=j_arm, target_deg=90, max_torque_nm=0.05, speed=120, run_ms=1200,
+      expect={"stalled": True})
+trial("Wall stall 0.50Nm", action="drive", target=j_arm, target_deg=90, max_torque_nm=0.5, speed=120, run_ms=1200,
+      expect={"stalled": True})
+trial("Friction 0.50Nm", action="drive", target=j_fk, target_deg=30, max_torque_nm=0.5, speed=90, run_ms=1400,
+      expect={"joint_final_min": 29, "joint_final_max": 31, "stalled": False})
+trial("Slow friction 8deg/s", action="drive", target=j_fk, target_deg=30, max_torque_nm=0.055, speed=8, run_ms=5200,
+      expect={"joint_final_min": 28.5, "joint_final_max": 31.5, "stalled": False})
+show(Compound(children=[base, s100, s20, arm, fric_knob], label="Motor drive suite"))
+`;
+    const drvDoc = await getSession(`phys-p1-drive-${Date.now()}`);
+    expect((await mutateCode(drvDoc, () => driveCode, "build motor drive suite")).ok).toBe(true);
+    const drvScene = await compilePhysicsScene(drvDoc);
+    const drvReports = await runHeadlessTrials(drvScene);
+    for (const r of drvReports) {
+      expect(r.passed, `${r.name}: ${r.notes.join("; ")} (final=${r.jointFinal}, stalled=${r.stalled})`).toBe(true);
+    }
+
+    // 5. P2-2 + P2-9: Thin 1.6 mm tray floor retains resting AND 100 mm dropped props, and lifting a 20 g tray lifts its 100 g payload.
+    const trayCode = `from build123d import *
+from ocp_vscode import show
+
+tray = (Pos(0, 0, 6) * Box(80, 80, 12)) - (Pos(0, 0, 7.6) * Box(74, 74, 12))
+tray.label = "Thin tray"
+b_tray = rigid_body(
+    tray,
+    mass_g=20,
+    collision=[
+        col_box((0, 0, 0.8), (40, 40, 0.8)),
+        col_box((-38.5, 0, 6), (1.5, 40, 6)),
+        col_box((38.5, 0, 6), (1.5, 40, 6)),
+        col_box((0, -38.5, 6), (40, 1.5, 6)),
+        col_box((0, 38.5, 6), (40, 1.5, 6)),
+    ],
+    label="Thin tray",
+)
+p_rest = prop("box", size=(12, 12, 8), pos=(0, 0, 9.8), mass_g=100, label="Heavy block")
+trial("Thin floor retention", action="drop", target=b_tray, run_ms=700, expect={"retained_count": 1})
+spawn_pose("High drop", {p_rest: {"offset": (0, 0, 100)}})
+trial("100mm drop retention", action="drop", target=b_tray, spawn_pose="High drop", run_ms=1100, expect={"retained_count": 1})
+show(tray)
+`;
+    const trayDoc = await getSession(`phys-p2-tray-${Date.now()}`);
+    expect((await mutateCode(trayDoc, () => trayCode, "build thin tray")).ok).toBe(true);
+    const trayScene = await compilePhysicsScene(trayDoc);
+    const trayReports = await runHeadlessTrials(trayScene);
+    expect(trayReports[0]!.passed, trayReports[0]!.notes.join("; ")).toBe(true);
+    expect(trayReports[0]!.retainedProps).toBe(1);
+    expect(trayReports[1]!.passed, trayReports[1]!.notes.join("; ")).toBe(true);
+    expect(trayReports[1]!.retainedProps).toBe(1);
+
+    // P2-9: Grabbing the 20 g tray with the 100 g block sitting inside lifts both ~50 mm cleanly!
+    const traySim = createPhysicsSim(mj, trayScene);
+    try {
+      traySim.step(250);
+      const trayId = trayScene.bodies[0]!.id;
+      const zBefore = traySim.snapshot().bodies[0]!.posMm[2];
+      expect(traySim.grab(trayId, [0, 0, zBefore])).toBe(true);
+      for (let i = 1; i <= 20; i++) {
+        traySim.moveGrab([0, 0, zBefore + i * 2.5]);
+        traySim.step(20);
+      }
+      const liftedSnap = traySim.step(500);
+      const zAfter = liftedSnap.bodies[0]!.posMm[2];
+      expect(zAfter - zBefore).toBeGreaterThan(42);
+    } finally {
+      traySim.close();
+    }
+
+    // 6. P2-8: Trial `point` tracks `spawn_pose` instead of turning into a 300 mm lever arm.
+    const pointPoseCode = `from build123d import *
+from ocp_vscode import show
+
+blk = Pos(0, 0, 10) * Box(20, 20, 20)
+blk.label = "Block"
+b = rigid_body(blk, mass_g=50, label="Block")
+spawn_pose("Shifted", {b: {"offset": (300, 0, 0)}})
+trial("Push rest", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), run_ms=500, expect={"max_tilt_deg": 5})
+trial("Push shifted", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), spawn_pose="Shifted", run_ms=500, expect={"max_tilt_deg": 5})
+show(blk)
+`;
+    const ptDoc = await getSession(`phys-p2-point-${Date.now()}`);
+    expect((await mutateCode(ptDoc, () => pointPoseCode, "build point spawn pose")).ok).toBe(true);
+    const ptScene = await compilePhysicsScene(ptDoc);
+    const ptReports = await runHeadlessTrials(ptScene);
+    expect(ptReports[0]!.passed, ptReports[0]!.notes.join("; ")).toBe(true);
+    expect(ptReports[1]!.passed, ptReports[1]!.notes.join("; ")).toBe(true);
+    expect(ptReports[1]!.peakTiltDeg).toBeLessThan(2);
+
+    // 7. P2-4 + P2-5 + P2-6 + P2-7: Non-finite values fail Python cleanly; duplicate joints, bad refs, unknown materials & unclaimed solids report honestly.
+    const infDoc = await getSession(`phys-p2-inf-${Date.now()}`);
+    const infBuilt = await mutateCode(
+      infDoc,
+      () => `from build123d import *
+from ocp_vscode import show
+a = Pos(0, 0, 10) * Box(20, 20, 20)
+b = rigid_body(a, label="Box")
+joint(b, kind="hinge", range=(0, float("inf")))
+show(a)
+`,
+      "build non-finite joint range",
+    );
+    expect(infBuilt.ok).toBe(false);
+    expect(infBuilt.ok ? "" : infBuilt.error).toMatch(/finite/i);
+
+    const dupJointDoc = await getSession(`phys-p2-dupj-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          dupJointDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(60, 60, 10)
+part = Pos(0, 0, 20) * Box(12, 12, 12)
+unclaimed = Pos(0, 0, 35) * Box(8, 8, 8)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(part, material="Titanium", label="Part")
+joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, label="J1")
+joint(b1, kind="slide", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, label="J2")
+trial("Check", action="drop", target=b1, run_ms=200)
+show(Compound(children=[base, part, unclaimed], label="Validation test"))
+`,
+          "build duplicate joint and warnings",
+        )
+      ).ok,
+    ).toBe(true);
+    const dupScene = await compilePhysicsScene(dupJointDoc);
+    expect(dupScene.validationErrors?.some((e) => /duplicate joint/i.test(e))).toBe(true);
+    expect(dupScene.warnings.some((w) => /Titanium/i.test(w))).toBe(true);
+    expect(dupScene.warnings.some((w) => /no rigid_body\(\)/i.test(w))).toBe(true);
+    const dupReports = await runHeadlessTrials(dupScene);
+    expect(dupReports[0]!.passed).toBe(false);
+  });
 });

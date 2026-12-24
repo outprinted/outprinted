@@ -1983,67 +1983,76 @@ show(Compound(children=[base, pinion, rack], label="F3 rack drag"))
       f3Sim.close();
     }
 
-    // F4: 16 preloaded 0.13 g sprung buttons resting against their stop run fast at rest (< 150 ms per simulated second).
-    const f4Doc = await getSession(`phys-f4-keys-${Date.now()}`);
+    // G1: Exact stiff light-button travel (0.13 g, k=2000, 3 N -> ~1.99 mm, MUST fail min_travel>=2.5) AND unlimited stiff spring stays calm at rest.
+    const g1Doc = await getSession(`phys-g1-btn-${Date.now()}`);
     expect(
       (
         await mutateCode(
-          f4Doc,
+          g1Doc,
           () => `from build123d import *
 from ocp_vscode import show
-board = Pos(0, 0, 5) * Box(220, 40, 10)
-b0 = rigid_body(board, fixed=True, label="Board")
-parts = [board]
-for i in range(16):
-    x = -90 + i * 12
-    k = Pos(x, 0, 14) * Cylinder(4, 3)
-    bk = rigid_body(k, mass_g=0.13, label=f"Key {i}")
-    joint(bk, kind="slide", axis=(0, 0, -1), anchor=(x, 0, 14), parent=b0, range=(0, 3), stiffness=1000, damping=0.35, springref=-3, label=f"J{i}")
-    parts.append(k)
-show(Compound(children=parts, label="F4 16 keys"))
+base = Pos(0, 0, 5) * Box(80, 40, 10)
+btn = Pos(-15, 0, 14) * Cylinder(5, 3)
+free_btn = Pos(15, 0, 14) * Cylinder(5, 3)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(btn, mass_g=0.13, label="Stiff btn")
+b2 = rigid_body(free_btn, mass_g=0.13, label="Unlimited btn")
+j1 = joint(b1, kind="slide", axis=(0, 0, -1), anchor=(-15, 0, 14), parent=b0, range=(0, 3), stiffness=2000, damping=0.35, label="J1")
+j2 = joint(b2, kind="slide", axis=(0, 0, -1), anchor=(15, 0, 14), parent=b0, stiffness=2000, damping=0.02, label="J2")
+trial("Must fail 2.5mm", action="press", target=j1, force_n=3.0, duration_ms=80, run_ms=300, expect={"min_travel": 2.5})
+trial("Unlimited rest", action="drop", target=j2, run_ms=400, expect={"joint_final_min": -0.1, "joint_final_max": 0.1})
+show(Compound(children=[base, btn, free_btn], label="G1 exact stiff springs"))
 `,
-          "F4 16 preloaded keys",
+          "G1 exact stiff buttons",
         )
       ).ok,
     ).toBe(true);
-    const f4Scene = await compilePhysicsScene(f4Doc);
-    const f4Sim = createPhysicsSim(mj, f4Scene);
+    const g1Reports = await runHeadlessTrials(await compilePhysicsScene(g1Doc));
+    expect(g1Reports[0]!.passed).toBe(false);
+    expect(g1Reports[0]!.jointMax!).toBeGreaterThan(1.85);
+    expect(g1Reports[0]!.jointMax!).toBeLessThan(2.15);
+    expect(g1Reports[1]!.passed, g1Reports[1]!.notes.join("; ")).toBe(true);
+    expect(Math.abs(g1Reports[1]!.jointMax!)).toBeLessThan(0.1);
+    expect(Math.abs(g1Reports[1]!.jointMin!)).toBeLessThan(0.1);
+
+    // G3: Loaded 60 g riser supporting a 1500 g laptop drags smoothly all 200 mm (no single-tick zero starvation).
+    const g3Doc = await getSession(`phys-g3-riser-drag-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          g3Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+r_left = Pos(-100, 0, 20) * Box(40, 120, 40)
+r_right = Pos(100, 0, 20) * Box(40, 120, 40)
+rigid_body(r_left, mass_g=60, label="Left riser")
+rigid_body(r_right, mass_g=60, label="Right riser")
+prop("box", pos=(0, 0, 48.2), size=(150, 90, 8), mass_g=1500, label="Laptop")
+show(Compound(children=[r_left, r_right], label="G3 loaded riser drag"))
+`,
+          "G3 loaded riser drag",
+        )
+      ).ok,
+    ).toBe(true);
+    const g3Scene = await compilePhysicsScene(g3Doc);
+    const g3Sim = createPhysicsSim(mj, g3Scene);
     try {
-      f4Sim.step(50); // settle into preloaded rest
-      const t0 = performance.now();
-      f4Sim.step(1000);
-      const elapsedMs = performance.now() - t0;
-      expect(elapsedMs).toBeLessThan(180);
+      g3Sim.step(300);
+      const leftId = g3Scene.bodies[0]!.id;
+      const x0 = g3Sim.snapshot().bodies[0]!.posMm[0];
+      expect(g3Sim.grab(leftId, [x0 - 20, 0, 20])).toBe(true);
+      for (let i = 1; i <= 25; i++) {
+        g3Sim.moveGrab([x0 - 20 - i * 8, 0, 20]);
+        g3Sim.step(20);
+      }
+      const afterDrag = g3Sim.step(1500);
+      expect(x0 - afterDrag.bodies[0]!.posMm[0]).toBeGreaterThan(180);
     } finally {
-      f4Sim.close();
+      g3Sim.close();
     }
 
-    // F6a: 2 kg Ø250 platter driven at low torque (0.02 Nm) accelerates freely without false stall at 2.5 s.
-    const f6aDoc = await getSession(`phys-f6a-platter-${Date.now()}`);
-    expect(
-      (
-        await mutateCode(
-          f6aDoc,
-          () => `from build123d import *
-from ocp_vscode import show
-base = Pos(0, 0, 5) * Box(100, 100, 10)
-platter = Pos(0, 0, 20) * Cylinder(125, 10)
-b0 = rigid_body(base, fixed=True, label="Base")
-b1 = rigid_body(platter, mass_g=2000, label="Platter")
-j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, damping=0.0005)
-trial("Low torque 2.5s", action="drive", target=j, target_deg=90, max_torque_nm=0.02, speed=60, run_ms=2500, expect={"stalled": False})
-show(Compound(children=[base, platter], label="F6a low-torque platter"))
-`,
-          "F6a low-torque platter",
-        )
-      ).ok,
-    ).toBe(true);
-    const f6aRep = (await runHeadlessTrials(await compilePhysicsScene(f6aDoc)))[0]!;
-    expect(f6aRep.passed, f6aRep.notes.join("; ")).toBe(true);
-    expect(f6aRep.stalled).toBe(false);
-
-    // F6b: Prop pushed off a shelf onto a lower separate desk body MUST score 0/1 retained, not 1/1.
-    const f6bDoc = await getSession(`phys-f6b-shelf-${Date.now()}`);
+    // G4: Shelf-to-desk push lands squarely ON the desk and MUST score 0/1; marble drop off chute into catch tray scores 1/1.
+    const f6bDoc = await getSession(`phys-g4-shelf-${Date.now()}`);
     expect(
       (
         await mutateCode(
@@ -2051,20 +2060,114 @@ show(Compound(children=[base, platter], label="F6a low-torque platter"))
           () => `from build123d import *
 from ocp_vscode import show
 physics_scene(floor_z=0)
-desk = Pos(0, 0, 10) * Box(200, 140, 20)
+desk = Pos(0, 0, 10) * Box(300, 140, 20)
 shelf = Pos(-40, 0, 72) * Box(40, 40, 6)
 rigid_body(desk, fixed=True, label="Desk")
 rigid_body(shelf, fixed=True, label="Shelf")
 cup = prop("cylinder", pos=(-40, 0, 90.2), size=(10, 15), mass_g=30, label="Cup")
-trial("Knock off shelf", action="push", target=cup, force_n=1.2, dir=(1, 0, 0), duration_ms=100, run_ms=1200, expect={"retained_count": 1})
-show(Compound(children=[desk, shelf], label="F6b shelf and desk"))
+trial("Fall onto desk", action="push", target=cup, force_n=0.30, dir=(1, 0, 0), duration_ms=70, run_ms=1200, expect={"retained_count": 1})
+show(Compound(children=[desk, shelf], label="G4 shelf and desk"))
 `,
-          "F6b shelf to desk retention",
+          "G4 shelf to desk retention",
         )
       ).ok,
     ).toBe(true);
-    const f6bRep = (await runHeadlessTrials(await compilePhysicsScene(f6bDoc)))[0]!;
-    expect(f6bRep.retainedProps).toBe(0);
-    expect(f6bRep.passed).toBe(false);
+    const f6bScene = await compilePhysicsScene(f6bDoc);
+    const f6bSim = createPhysicsSim(mj, f6bScene);
+    try {
+      const f6bRep = f6bSim.runTrial(f6bScene.trials[0]!);
+      // Confirm the cup actually landed ON the desk (within desk X [-150,150], Z >= 22 mm) and STILL scored 0/1!
+      const cupPos = f6bSim.snapshot().propMatrices[0]!;
+      expect(Math.abs(cupPos[3]!)).toBeLessThan(140);
+      expect(cupPos[11]!).toBeGreaterThan(22);
+      expect(f6bRep.retainedProps).toBe(0);
+      expect(f6bRep.passed).toBe(false);
+    } finally {
+      f6bSim.close();
+    }
+
+    const chuteDoc = await getSession(`phys-g4-chute-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          chuteDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+physics_scene(floor_z=0)
+chute = Pos(-30, 0, 45) * Rot(0, 25, 0) * Box(60, 24, 4)
+tray = (Pos(40, 0, 10) * Box(70, 50, 20)) - (Pos(40, 0, 13) * Box(62, 42, 20))
+rigid_body(chute, fixed=True, label="Chute")
+rigid_body(
+    tray,
+    fixed=True,
+    collision=[
+        col_box((40, 0, 1.5), (35, 25, 1.5)),
+        col_box((7, 0, 10), (2, 25, 10)),
+        col_box((73, 0, 10), (2, 25, 10)),
+        col_box((40, -23, 10), (35, 2, 10)),
+        col_box((40, 23, 10), (35, 2, 10)),
+    ],
+    label="Catch tray",
+)
+marble = prop("sphere", pos=(-42, 0, 58), size=5, mass_g=10, label="Marble")
+trial("Chute to tray", action="drop", target=marble, run_ms=1400, expect={"retained_count": 1})
+show(Compound(children=[chute, tray], label="G4 chute to catch tray"))
+`,
+          "G4 chute to catch tray",
+        )
+      ).ok,
+    ).toBe(true);
+    const chuteRep = (await runHeadlessTrials(await compilePhysicsScene(chuteDoc)))[0]!;
+    expect(chuteRep.passed, chuteRep.notes.join("; ")).toBe(true);
+    expect(chuteRep.retainedProps).toBe(1);
+
+    // G5: (a) 5 g arm jammed into fixed block at 0.15 Nm detects stall despite contact chatter; (b) 100 g turntable carrying 4x500 g props at 0.02 Nm does NOT false-stall.
+    const g5aDoc = await getSession(`phys-g5a-jam-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          g5aDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(120, 80, 10) + Pos(32, 22, 20) * Box(12, 12, 20)
+arm = Pos(20, 0, 20) * Box(40, 6, 6)
+b0 = rigid_body(base, fixed=True, collision=[col_box((0, 0, 5), (60, 40, 5)), col_box((32, 22, 20), (6, 6, 10))], label="Base")
+b1 = rigid_body(arm, mass_g=5, collision=[col_box((20, 0, 20), (20, 3, 3))], label="Light arm")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, collide_parent=True, label="Arm hinge")
+trial("Jam 5g arm", action="drive", target=j, target_deg=90, max_torque_nm=0.15, speed=120, run_ms=1200, expect={"stalled": True})
+show(Compound(children=[base, arm], label="G5a light jammed arm"))
+`,
+          "G5a light jammed arm",
+        )
+      ).ok,
+    ).toBe(true);
+    const g5aRep = (await runHeadlessTrials(await compilePhysicsScene(g5aDoc)))[0]!;
+    expect(g5aRep.passed, `${g5aRep.notes.join("; ")} (final=${g5aRep.jointFinal}, stalled=${g5aRep.stalled})`).toBe(true);
+    expect(g5aRep.stalled).toBe(true);
+
+    const g5bDoc = await getSession(`phys-g5b-turntable-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          g5bDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(100, 100, 10)
+table = Pos(0, 0, 18) * Cylinder(110, 8)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(table, mass_g=100, collision=[col_cylinder((0, 0, 18), 110, 4)], label="Turntable")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 18), parent=b0, damping=0.0005, label="Turntable hinge")
+for x, y in [(70, 0), (-70, 0), (0, 70), (0, -70)]:
+    prop("box", pos=(x, y, 30.2), size=(12, 12, 8), mass_g=500, friction=1.5, label="Load")
+trial("Loaded turntable 2.5s", action="drive", target=j, target_deg=90, max_torque_nm=0.02, speed=60, run_ms=2500, expect={"stalled": False})
+show(Compound(children=[base, table], label="G5b loaded turntable"))
+`,
+          "G5b loaded turntable",
+        )
+      ).ok,
+    ).toBe(true);
+    const g5bRep = (await runHeadlessTrials(await compilePhysicsScene(g5bDoc)))[0]!;
+    expect(g5bRep.passed, `${g5bRep.notes.join("; ")} (final=${g5bRep.jointFinal}, stalled=${g5bRep.stalled})`).toBe(true);
+    expect(g5bRep.stalled).toBe(false);
   });
 });

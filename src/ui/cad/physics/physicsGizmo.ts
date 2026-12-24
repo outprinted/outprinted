@@ -60,6 +60,8 @@ export interface PhysicsGizmoRig {
   guideLine: THREE.Line;
   hitMeshes: THREE.Mesh[];
   axisHolders: Map<GizmoHandleId, THREE.Object3D>;
+  planeHolders: Map<GizmoHandleId, THREE.Object3D>;
+  rotHolders: Map<GizmoHandleId, THREE.Object3D>;
   visualMats: Map<GizmoHandleId, Array<THREE.MeshBasicMaterial | THREE.LineBasicMaterial>>;
   hovered: GizmoHandleId | null;
   active: GizmoHandleId | null;
@@ -120,6 +122,8 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
   gizmoGroup.visible = false;
   const hitMeshes: THREE.Mesh[] = [];
   const axisHolders = new Map<GizmoHandleId, THREE.Object3D>();
+  const planeHolders = new Map<GizmoHandleId, THREE.Object3D>();
+  const rotHolders = new Map<GizmoHandleId, THREE.Object3D>();
   const visualMats = new Map<GizmoHandleId, Array<THREE.MeshBasicMaterial | THREE.LineBasicMaterial>>();
   const hitMat = makeHitMat();
 
@@ -206,7 +210,10 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
     const hit = new THREE.Mesh(quadGeom, hitMat);
     hit.userData.gizmoHandle = cfg.id;
     hit.renderOrder = 14;
-    gizmoGroup.add(quad, border, hit);
+    const planeHolder = new THREE.Group();
+    planeHolder.add(quad, border, hit);
+    gizmoGroup.add(planeHolder);
+    planeHolders.set(cfg.id, planeHolder);
     hitMeshes.push(hit);
   }
 
@@ -226,6 +233,7 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
     hit.renderOrder = 14;
     holder.add(ring, hit);
     gizmoGroup.add(holder);
+    rotHolders.set(id, holder);
     hitMeshes.push(hit);
   }
 
@@ -296,6 +304,8 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
     guideLine,
     hitMeshes,
     axisHolders,
+    planeHolders,
+    rotHolders,
     visualMats,
     hovered: null,
     active: null,
@@ -309,7 +319,7 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
   };
 }
 
-/** Keep the 3D gizmo at a crisp, comfortable screen size (~88 px radius) across all camera zoom distances, hiding axis arrows viewed end-on. */
+/** Keep the 3D gizmo at a crisp, comfortable screen size (~88 px radius) across all camera zoom distances, hiding end-on arrows and edge-on planes/rings. */
 export function scalePhysicsGizmo(rig: PhysicsGizmoRig, s: State, viewportHeightPx: number) {
   if (!rig.gizmoGroup.visible || viewportHeightPx <= 0) return;
   const wpp = worldPerPixel(s, rig.gizmoGroup.position, viewportHeightPx);
@@ -319,6 +329,12 @@ export function scalePhysicsGizmo(rig: PhysicsGizmoRig, s: State, viewportHeight
   activeCamera(s).getWorldDirection(camDir);
   for (const [id, holder] of rig.axisHolders.entries()) {
     holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) <= 0.94;
+  }
+  for (const [id, holder] of rig.planeHolders.entries()) {
+    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
+  }
+  for (const [id, holder] of rig.rotHolders.entries()) {
+    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
   }
 }
 
@@ -379,7 +395,7 @@ export function pickGizmoHandle(
     if (camDir) {
       const align = Math.abs(camDir.dot(spec.axis));
       if (spec.kind === "axis" && align > 0.94) continue;
-      if (spec.kind === "plane" && align < 0.12) continue;
+      if ((spec.kind === "plane" || spec.kind === "rotate") && align < 0.22) continue;
     }
     const p = priority(id);
     if (p < bestPrio || (p === bestPrio && h.distance < bestDist)) {
@@ -450,12 +466,12 @@ export function startGizmoDrag(
     };
   }
 
-  // Rotation ring: intersect cursor ray with the ring's own plane (fallback to camera plane when viewed nearly edge-on).
+  // Rotation ring: intersect cursor ray with the ring's own plane; reject edge-on rings so dragging across the
+  // center in Top/Front views never flips a held part ~180 deg via a degenerate camera-plane projection.
   const camDir = new THREE.Vector3();
   activeCamera(s).getWorldDirection(camDir);
-  const edgeOn = Math.abs(camDir.dot(handle.axis)) < 0.2;
-  const planeNormal = edgeOn ? camDir.clone().negate() : handle.axis;
-  const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, origin);
+  if (Math.abs(camDir.dot(handle.axis)) < 0.22) return null;
+  const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(handle.axis, origin);
   const hit0 = new THREE.Vector3();
   if (!ray.ray.intersectPlane(dragPlane, hit0)) return null;
   const rel = hit0.clone().sub(origin);

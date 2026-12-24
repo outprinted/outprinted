@@ -103,8 +103,6 @@ interface ActiveGrab {
   smoothTargetMm: Vec3;
   /** True supported mass (kg): subtree mass for free roots, body mass otherwise. */
   actualMassKg: number;
-  /** Low-pass filtered carried payload mass (kg) resting on this body/subtree. */
-  smoothCarriedMassKg: number;
   /** Whether the root of this kinematic chain is free-floating (gets gravity compensation). */
   freeRoot: boolean;
   /** Desired world orientation quaternion [w,x,y,z] when `orientLocked` is true. */
@@ -1087,15 +1085,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const rWorldM: Vec3 = [ptM[0] - comM[0], ptM[1] - comM[1], ptM[2] - comM[2]];
 
       const contactSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
-      // Asymmetric load filter: ramp smoothly upward over 40 ms when picking up load, but drop instantaneously when
-      // a payload slides off or unloads so residual carried-load compensation never launches a light part into the air.
-      if (contactSummary.carriedMassKg <= g.smoothCarriedMassKg) {
-        g.smoothCarriedMassKg = contactSummary.carriedMassKg;
-      } else {
-        const loadAlpha = Math.min(1, subDt / 0.04);
-        g.smoothCarriedMassKg += (contactSummary.carriedMassKg - g.smoothCarriedMassKg) * loadAlpha;
-      }
-      const supportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
+      // Instantaneous fair-share + measured-force carried mass: avoids both post-unload upward launch (F1) and
+      // single-tick contact-zero starvation during loaded drags (G3) while keeping shared loads calm (N4).
+      const supportedMassKg = g.actualMassKg + contactSummary.carriedMassKg;
 
       if (!g.orientLocked) {
         // NATURAL HUMAN-HAND PINCH-AND-DANGLE:
@@ -1255,13 +1247,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
     // Articulated handle/lever lift: Jacobian `mj_jac * qvel` + true subtree mass + carried payloads inside the container.
     const artSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
-    if (artSummary.carriedMassKg <= g.smoothCarriedMassKg) {
-      g.smoothCarriedMassKg = artSummary.carriedMassKg;
-    } else {
-      const artAlpha = Math.min(1, subDt / 0.04);
-      g.smoothCarriedMassKg += (artSummary.carriedMassKg - g.smoothCarriedMassKg) * artAlpha;
-    }
-    const artSupportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
+    const artSupportedMassKg = g.actualMassKg + artSummary.carriedMassKg;
     const errM: Vec3 = [
       g.smoothTargetMm[0] * MM - ptM[0],
       g.smoothTargetMm[1] * MM - ptM[1],
@@ -1329,8 +1315,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
-    // Subdivide stiff-sprung or high-speed limited hinge/slide joints ONLY when active/moving so
-    // preloaded buttons resting motionless against their stop stay fast (sub=1) instead of 20x slower.
+    // Subdivide stiff-sprung or high-speed limited hinge/slide joints so spring resonance and stops stay accurate.
     for (const jb of jointBindings) {
       if (jb.decl.kind === "ball") continue;
       const childMj = idToMj.get(jb.decl.child);
@@ -1343,27 +1328,15 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const q = d.qpos[jb.qposAdr] ?? 0;
       const qd = d.qvel[jb.dofAdr] ?? 0;
       const springRefSi = jb.decl.springref * scale;
-      const driven =
-        (jointDriveState !== null && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) ||
-        (motorDriveState !== null && motorDriveState.ticksLeft > 0 && motorDriveState.jb.dofAdr === jb.dofAdr) ||
-        grabState?.joint?.dofAdr === jb.dofAdr;
-      const velTol = isHinge ? 0.05 : 0.005;
-      const posTol = isHinge ? 0.01 : 0.0005;
-      const lo = jb.decl.range ? jb.decl.range[0] * scale : -Infinity;
-      const hi = jb.decl.range ? jb.decl.range[1] * scale : Infinity;
-      const restingAtStop =
-        jb.decl.range !== null &&
-        ((q <= lo + posTol && springRefSi <= lo + posTol) || (q >= hi - posTol && springRefSi >= hi - posTol));
-      const restingAtEq = Math.abs(q - springRefSi) <= posTol;
-      const activeJoint = driven || Math.abs(qd) > velTol || (!restingAtStop && !restingAtEq);
-
-      if (jb.decl.stiffness > 0 && activeJoint) {
+      if (jb.decl.stiffness > 0) {
         const omegaN = Math.sqrt(jb.decl.stiffness / Math.max(1e-10, effI));
         if (omegaN * baseDt > 0.25) {
           sub = Math.min(32, Math.max(sub, Math.ceil((omegaN * baseDt) / 0.25)));
         }
       }
-      if (!jb.decl.range || !activeJoint) continue;
+      if (!jb.decl.range) continue;
+      const lo = jb.decl.range[0] * scale;
+      const hi = jb.decl.range[1] * scale;
       let accelPred = jb.decl.stiffness > 0 ? Math.abs(jb.decl.stiffness * (q - springRefSi)) / effI : 0;
       if (jointDriveState && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) {
         accelPred += Math.abs(jointDriveState.force) / effI;
@@ -1440,35 +1413,29 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
           d.qfrc_applied[jb.dofAdr] = applied;
 
-          // Stall requires effort near saturation, significant lag from target, speed well below commanded `speedSi`,
-          // negligible forward acceleration vs `applied / effI` (so heavy flywheels freely accelerating at low torque
-          // never false-stall), AND staying pinned within a narrow band.
+          // Chatter-tolerant windowed stall detector: a joint is stalled iff it remains pinned within `stallMoveTol`
+          // under >= 90% effort saturation for `stallWindowMs` while still short of `targetQ`. Because it measures
+          // net windowed progress rather than instantaneous `qd` or bare-body `effI`, it catches light chattering
+          // arms jammed against blocks while never false-stalling heavy loaded turntables turning around at low torque.
           const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
-          const stallMoveTol = isHinge ? 1.0 * DEG_TO_RAD : 0.3 * MM;
-          const stallVelTol = Math.min(isHinge ? 0.15 : 0.005, 0.25 * md.speedSi);
-          const qacc = d.qacc[jb.dofAdr] ?? 0;
-          const freeAccel = Math.abs(applied) / Math.max(1e-10, effI);
-          const acceleratingFreely = applied * qacc > 0 && Math.abs(qacc) > 0.2 * freeAccel;
+          const stallMoveTol = isHinge ? 1.5 * DEG_TO_RAD : 0.4 * MM;
+          const stallWindowMs = Math.max(300, Math.min(1000, (stallMoveTol / Math.max(1e-4, 0.25 * md.speedSi)) * 1000));
           if (Math.abs(md.targetQ - q) <= stallErrTol) {
             md.saturatedTicks = 0;
             md.stallAnchorQ = q;
             md.stalled = false;
-          } else {
-            const isStallingNow =
-              Math.abs(applied) >= 0.9 * md.maxEffort &&
-              Math.abs(qd) < stallVelTol &&
-              !acceleratingFreely;
-            if (isStallingNow) {
-              if (md.saturatedTicks <= 0 || Math.abs(q - md.stallAnchorQ) > stallMoveTol) {
-                md.stallAnchorQ = q;
-                md.saturatedTicks = 0;
-              }
-              md.saturatedTicks += 1 / sub;
-              if (md.saturatedTicks >= 100) md.stalled = true;
+          } else if (Math.abs(applied) >= 0.9 * md.maxEffort) {
+            if (md.saturatedTicks <= 0 || Math.abs(q - md.stallAnchorQ) > stallMoveTol) {
+              md.stallAnchorQ = q;
+              md.saturatedTicks = 1 / sub;
+              md.stalled = false;
             } else {
-              md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
-              if (Math.abs(q - md.stallAnchorQ) > stallMoveTol * 2 || acceleratingFreely) md.stalled = false;
+              md.saturatedTicks += 1 / sub;
+              if (md.saturatedTicks >= stallWindowMs) md.stalled = true;
             }
+          } else {
+            md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
+            if (Math.abs(q - md.stallAnchorQ) > stallMoveTol) md.stalled = false;
           }
         }
 
@@ -1649,7 +1616,6 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       targetMm: [...worldPointMm],
       smoothTargetMm: [...worldPointMm],
       actualMassKg: subMass,
-      smoothCarriedMassKg: 0,
       freeRoot,
       targetQuat: bodyQuat(d, mjBody),
       joint,
@@ -2164,17 +2130,55 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
-    // For prop-targeted trials, lock each prop to the CAD body holding it at trial start (e.g. a shelf,
-    // NOT a separate desk 55 mm below it) so falling off a shelf onto another body is not counted as retained.
+    // For prop-targeted push/pull trials, identify each prop's exact starting support CAD body from live downward
+    // contacts at t=0 (falling back to the closest enclosing holder surface) so knocking a cup off a shelf onto a
+    // separate lower desk scores 0/1, while `action="drop"` (e.g. marble rolling off a chute into a catch tray) still
+    // accepts any CAD holder body.
     const propStartHolders = new Map<string, Array<{ mjIdx: number; bounds: ReturnType<typeof computeBodyLocalBoundsMm> }>>();
-    if (!targetBody && scene.props.length > 0 && allCadHolders.length > 0) {
+    if (!targetBody && tr.action !== "drop" && scene.props.length > 0 && allCadHolders.length > 0) {
+      const holderByMj = new Map(allCadHolders.map((h) => [h.mjIdx, h]));
+      const contactSupportByPropMj = new Map<number, Set<number>>();
+      forEachContact((c) => {
+        const b1 = model.geom_bodyid[c.geom1]!;
+        const b2 = model.geom_bodyid[c.geom2]!;
+        if (b1 === b2 || b1 <= 0 || b2 <= 0) return;
+        const nz = c.frame[2] ?? 0;
+        if (nz > 0.35 && holderByMj.has(b1)) {
+          let s = contactSupportByPropMj.get(b2);
+          if (!s) contactSupportByPropMj.set(b2, (s = new Set()));
+          s.add(b1);
+        } else if (-nz > 0.35 && holderByMj.has(b2)) {
+          let s = contactSupportByPropMj.get(b1);
+          if (!s) contactSupportByPropMj.set(b1, (s = new Set()));
+          s.add(b2);
+        }
+      });
       const initFrames = allCadHolders.map((h) => ({ h, worldM: bodyWorldMatrixMm(d, h.mjIdx) }));
       for (const p of scene.props) {
         const mjIdx = idToMj.get(p.id);
         if (mjIdx === undefined) continue;
+        const directContacts = contactSupportByPropMj.get(mjIdx);
+        if (directContacts && directContacts.size > 0) {
+          propStartHolders.set(
+            p.id,
+            [...directContacts].map((m) => holderByMj.get(m)!).filter(Boolean),
+          );
+          continue;
+        }
         const pt: Vec3 = [d.xpos[mjIdx * 3]! * 1000, d.xpos[mjIdx * 3 + 1]! * 1000, d.xpos[mjIdx * 3 + 2]! * 1000];
-        const containing = initFrames.filter(({ h, worldM }) => isPointInHolder(pt, worldM, h.bounds)).map(({ h }) => h);
-        if (containing.length > 0) propStartHolders.set(p.id, containing);
+        const zBottom = propBottomZMm(d, mjIdx, p);
+        let bestH: (typeof allCadHolders)[number] | null = null;
+        let bestGap = Infinity;
+        for (const { h, worldM } of initFrames) {
+          if (!isPointInHolder(pt, worldM, h.bounds)) continue;
+          const locBot = toLocalMm(worldM, [pt[0], pt[1], zBottom]);
+          const gap = Math.abs(locBot[2] - h.bounds.maxZ);
+          if (gap < bestGap) {
+            bestGap = gap;
+            bestH = h;
+          }
+        }
+        if (bestH) propStartHolders.set(p.id, [bestH]);
       }
     }
 

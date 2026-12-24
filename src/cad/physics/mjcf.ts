@@ -91,13 +91,7 @@ function serializePrimitiveGeom(
   return `<geom name="${escapeAttr(name)}" type="sphere" pos="${fmtVec(relPos, MM)}" size="${fmt(prim.radius * MM)}"${frAttr}/>`;
 }
 
-function serializeJointTag(
-  j: DeclaredJoint,
-  childRestPos: Vec3,
-  coupled: boolean,
-  timestep: number,
-  childBody: CompiledBody,
-): string {
+function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolean, timestep: number): string {
   const relAnchor = sub3(j.anchor, childRestPos);
   const attrs: string[] = [
     `name="${escapeAttr(j.id)}"`,
@@ -122,23 +116,13 @@ function serializeJointTag(
     attrs.push(`stiffness="${fmt(j.stiffness)}"`, `springref="${fmt(j.springref * refScale)}"`);
   }
   if (j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`);
-  // MuJoCo computes constraint pre-accelerations using bare `M` while implicitfast integrates with `M + dt*D + dt^2*K`.
-  // Stabilize coupled joints AND limited stiff-sprung micro-joints whenever implicit `dt*D + dt^2*K` exceeds bare inertia
-  // so coupled gears stay tight and preloaded micro-buttons rest calmly at sub=1 instead of chattering or pumping energy.
-  if (j.kind !== "ball") {
-    const implicitDiag = j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5;
-    if (coupled) {
-      const minArm = j.kind === "hinge" ? 1e-6 : 1e-4;
-      attrs.push(`armature="${fmt(Math.max(minArm, implicitDiag))}"`);
-    } else if (j.range && implicitDiag > 0) {
-      const baseI =
-        j.kind === "slide"
-          ? Math.max(1e-5, childBody.massG * 1e-3)
-          : Math.max(1e-10, Math.min(...childBody.diagInertiaGmm2) * 1e-9);
-      if (implicitDiag > 0.5 * baseI) {
-        attrs.push(`armature="${fmt(implicitDiag - 0.5 * baseI)}"`);
-      }
-    }
+  // On coupled 1-DOF joints ONLY, MuJoCo computes constraint pre-accelerations with bare `M` while implicitfast
+  // integrates with `M + dt*D + dt^2*K`. Stabilizing armature on coupled joints keeps both undamped and damped
+  // couplings tight and unconditionally stable without altering uncoupled button/spring dynamics.
+  if (coupled && j.kind !== "ball") {
+    const minArm = j.kind === "hinge" ? 1e-6 : 1e-4;
+    const arm = Math.max(minArm, j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5);
+    attrs.push(`armature="${fmt(arm)}"`);
   }
   return `<joint ${attrs.join(" ")}/>`;
 }
@@ -223,7 +207,7 @@ export function compileMjcf(
 
     const j = jointByChild.get(b.id);
     if (j) {
-      lines.push(`${pad}  ${serializeJointTag(j, b.restPos, coupledJointIds.has(j.id), scene.timestep, b)}`);
+      lines.push(`${pad}  ${serializeJointTag(j, b.restPos, coupledJointIds.has(j.id), scene.timestep)}`);
     } else if (!b.fixed) {
       lines.push(`${pad}  <freejoint/>`);
     }

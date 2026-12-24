@@ -19,4 +19,4 @@ The first call downloads the app, 250 to 450 MB, once. Until it runs, a call is 
 
 ## No outprinted tools here?
 
-Offer to run `npx -y outprinted install`: it connects the coding agents on this computer, gets the app ready, and says what is in the way where it cannot. The person starts you again after it. `npx` comes with Node.js 22.18 or newer (https://nodejs.org). Without it, they can install the app itself (https://outprinted.com/download) and connect you in its Settings.
+Offer to run `npx -y outprinted install`: it connects the coding agents on this computer, gets the app ready, and says what is in the way where it cannot. The person starts you again after it. `npx` comes with Node.js 22.18 or newer (https://nodejs.org). Without it, they can install the app itself (https://outprinted.com/#download) and connect you in its Settings.

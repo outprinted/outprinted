@@ -7,8 +7,9 @@
 <p align="center">
   <a href="https://outprinted.com">Website</a> ·
   <a href="https://github.com/outprinted/outprinted/blob/main/docs/install.md">Install</a> ·
-  <a href="https://outprinted.com/download">Desktop app</a> ·
-  <a href="https://outprinted.com/parts">Parts and kits</a> ·
+  <a href="https://outprinted.com/#download">Desktop app</a> ·
+  <a href="https://outprinted.com/parts">Parts</a> ·
+  <a href="https://outprinted.com/kits">Kits</a> ·
   <a href="https://github.com/outprinted/outprinted/blob/main/CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -18,7 +19,7 @@
   <a href="https://github.com/outprinted/outprinted/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-267ec9?style=flat" alt="AGPL-3.0 License"></a>
 </p>
 
-outprinted is a desktop app and MCP server for 3D printing. Ask for a headphone hook 40 mm deep and your agent writes `main.py`, a [build123d](https://github.com/gumyr/build123d) model on your computer. Need 42 mm? Move a slider or edit the Python. Keep the project in Git.
+outprinted is a local-first text-to-CAD desktop app and MCP server for parametric 3D printing. Ask for a headphone hook 40 mm deep and your agent writes `main.py`, an editable [build123d](https://github.com/gumyr/build123d) Python CAD model on your computer. Need 42 mm? Move a slider or edit the code, and keep the project in Git.
 
 outprinted checks for thin walls, overhangs and collisions. Slice with [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer), preview the layers and export a 3MF or confirm a print on a supported Bambu Lab printer.
 
@@ -54,7 +55,7 @@ codex plugin add outprinted@outprinted
 agy plugin install https://github.com/outprinted/outprinted/tree/main/plugin
 ```
 
-**Desktop app.** [Download outprinted](https://outprinted.com/download) for macOS, Windows or Linux. Open the example bracket and try its sliders before connecting an agent.
+**Desktop app.** [Download outprinted](https://outprinted.com/#download) for macOS, Windows or Linux. Open the example bracket and try its sliders before connecting an agent.
 
 [docs/install.md](docs/install.md) has what it needs, other MCP clients, updating and removing.
 
@@ -81,7 +82,7 @@ agy plugin install https://github.com/outprinted/outprinted/tree/main/plugin
 - **Not printing it?** The same model exports as STEP, for a machine shop or a larger assembly.
 - **Files in:** STEP, IGES, BREP, STL, OBJ, OFF, 3MF, KiCad boards, images, videos and PDFs.
 - **Files out:** 3MF for Bambu Studio and OrcaSlicer, STL, STEP, GLB, a dimensioned drawing (SVG), an A4 print sheet, the project as a ZIP, PNG pictures and an MP4 of the part turning.
-- **Assemblies.** Parts of several pieces, with real hardware in place, joints that move, a parts list, and kits to build on, your own or [other people's](https://outprinted.com/parts).
+- **Assemblies.** Parts of several pieces, with real hardware in place, joints that move, a parts list, and [kits](https://outprinted.com/kits) to build on, your own or [other people's parts](https://outprinted.com/parts).
 
 ## What your agent does
 

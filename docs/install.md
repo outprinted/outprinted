@@ -69,7 +69,7 @@ agy plugin install https://github.com/outprinted/outprinted/tree/main/plugin
 
 ## The desktop app
 
-It has a window, and a chat of its own that runs on Claude Code, Codex, opencode or Antigravity (Cursor connects over MCP). Download it at [outprinted.com/download](https://outprinted.com/download), or install it from a terminal:
+It has a window, and a chat of its own that runs on Claude Code, Codex, opencode or Antigravity (Cursor connects over MCP). Download it at [outprinted.com/#download](https://outprinted.com/#download), or install it from a terminal:
 
 ```bash
 # macOS and Linux

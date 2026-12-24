@@ -60,7 +60,7 @@ writeFileSync(
     {
       name: brand.id,
       version,
-      description: `${brand.name}: ${ABOUT}. Its tools over MCP, and the app they work in.`,
+      description: `${brand.name}: ${ABOUT} — local parametric 3D CAD (build123d), printability checks, and OrcaSlicer over MCP.`,
       keywords: KEYWORDS,
       ...(homepage ? { homepage } : {}),
       // Where npm looks for the README's pictures, and what a package published by the repository's own workflow has to name.

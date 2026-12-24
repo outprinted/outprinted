@@ -1530,4 +1530,348 @@ show(Compound(children=[base, part, unclaimed], label="Validation test"))
     const dupReports = await runHeadlessTrials(dupScene);
     expect(dupReports[0]!.passed).toBe(false);
   });
+
+  it("fixes PR #14 round-2 findings N1-N10: default-damping couplings, auto-reset divergence, rotated prop points, shared supports, heavy platter stall, body-prop pairs, loaded handle lifts, prop-target retention, light sprung buttons, and strict schema", { timeout: 180_000 }, async () => {
+    const mj = await loadMujoco();
+
+    // N1: Default damping=0.02 on light pinion + rack (natural & 60 g), non-zero offset, and r5->r50 1:10 gear train.
+    const makeN1Rack = (extraRackArg: string, offset = 0, drvDamp = 0.02, ratioExpr = "3.14159265 * 8 / 180") => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 60, 5) * Box(200, 20, 10)
+pinion = Pos(0, 0, 60) * Rot(90, 0, 0) * Cylinder(8, 10)
+rack = Pos(80, 0, 60) * Box(80, 8, 8)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(pinion, label="Pinion")
+b2 = rigid_body(rack, ${extraRackArg}label="Rack")
+j1 = joint(b1, kind="hinge", axis=(0, 1, 0), anchor=(0, 0, 60), parent=b0, damping=${drvDamp})
+j2 = joint(b2, kind="slide", axis=(1, 0, 0), anchor=(80, 0, 60), parent=b0, damping=0.02)
+couple(j1, j2, ratio=${ratioExpr}, offset=${offset})
+trial("Drive", action="drive", target=j1, observe=j2, target_deg=100, max_torque_nm=0.3, speed=180, run_ms=1500,
+      expect={"joint_final_min": 95, "joint_final_max": 105, "stalled": False})
+show(Compound(children=[base, pinion, rack], label="N1 rack"))
+`;
+    const rNatDoc = await getSession(`phys-n1-nat-${Date.now()}`);
+    expect((await mutateCode(rNatDoc, () => makeN1Rack(""), "N1 natural rack")).ok).toBe(true);
+    const rNatRep = (await runHeadlessTrials(await compilePhysicsScene(rNatDoc)))[0]!;
+    expect(rNatRep.passed, rNatRep.notes.join("; ")).toBe(true);
+    expect(rNatRep.observedJointFinal!).toBeGreaterThan(13.2);
+    expect(rNatRep.observedJointFinal!).toBeLessThan(14.7);
+
+    const r60Doc = await getSession(`phys-n1-60g-${Date.now()}`);
+    expect((await mutateCode(r60Doc, () => makeN1Rack("mass_g=60, "), "N1 60g rack")).ok).toBe(true);
+    const r60Rep = (await runHeadlessTrials(await compilePhysicsScene(r60Doc)))[0]!;
+    expect(r60Rep.passed, r60Rep.notes.join("; ")).toBe(true);
+    expect(r60Rep.observedJointFinal!).toBeGreaterThan(13.2);
+    expect(r60Rep.observedJointFinal!).toBeLessThan(14.7);
+
+    const rOffDoc = await getSession(`phys-n1-off-${Date.now()}`);
+    expect((await mutateCode(rOffDoc, () => makeN1Rack("mass_g=50, ", 0.5, 0.0005, "0.1"), "N1 offset rack")).ok).toBe(true);
+    const rOffRep = (await runHeadlessTrials(await compilePhysicsScene(rOffDoc)))[0]!;
+    expect(rOffRep.passed, rOffRep.notes.join("; ")).toBe(true);
+    expect(rOffRep.observedJointFinal!).toBeGreaterThan(10.0);
+    expect(rOffRep.observedJointFinal!).toBeLessThan(11.0);
+
+    // N1 gear reduction r5 -> r50 (`ratio=-10/100`) at default damping=0.02.
+    const g10Doc = await getSession(`phys-n1-g10-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          g10Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(25, 0, 5) * Box(140, 120, 10)
+g1 = Pos(0, 0, 20) * Cylinder(5, 6)
+g2 = Pos(55, 0, 20) * Cylinder(50, 6)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(g1, label="Small gear")
+b2 = rigid_body(g2, label="Big gear")
+j1 = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0)
+j2 = joint(b2, kind="hinge", axis=(0, 0, 1), anchor=(55, 0, 20), parent=b0)
+couple(j1, j2, ratio=-10 / 100)
+trial("Drive 1:10", action="drive", target=j1, observe=j2, target_deg=360, max_torque_nm=0.2, speed=180, run_ms=2600,
+      expect={"joint_final_min": 357, "joint_final_max": 363, "observed_final_min": -37, "observed_final_max": -35, "stalled": False})
+show(Compound(children=[base, g1, g2], label="1:10 gears"))
+`,
+          "N1 1:10 gears",
+        )
+      ).ok,
+    ).toBe(true);
+    const g10Rep = (await runHeadlessTrials(await compilePhysicsScene(g10Doc)))[0]!;
+    expect(g10Rep.passed, g10Rep.notes.join("; ")).toBe(true);
+
+    // N2: MuJoCo auto-reset divergence MUST fail the trial instead of reporting Passed.
+    const n2Doc = await getSession(`phys-n2-reset-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n2Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(40, 40, 10)
+lever = Pos(15, 0, 15) * Box(30, 6, 3)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(lever, label="Tiny lever")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 15), parent=b0, stiffness=50000, damping=0.0)
+trial("Explode", action="turn", target=j, torque_nm=50, duration_ms=100, run_ms=400, expect={"min_travel": 1})
+show(Compound(children=[base, lever], label="Diverging lever"))
+`,
+          "N2 diverging lever",
+        )
+      ).ok,
+    ).toBe(true);
+    const n2Rep = (await runHeadlessTrials(await compilePhysicsScene(n2Doc)))[0]!;
+    expect(n2Rep.passed).toBe(false);
+    expect(n2Rep.notes.join(" ")).toMatch(/diverged|auto-reset/i);
+
+    // N3: Trial `point` on a rotated prop applies real lever torque instead of collapsing to center push.
+    const n3Doc = await getSession(`phys-n3-rotprop-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n3Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+pad = Pos(0, 0, -5) * Box(200, 100, 10)
+rigid_body(pad, fixed=True, label="Pad")
+rod = prop("cylinder", pos=(0, 0, 10.5), rot=(0, 90, 0), size=(10, 50), mass_g=40, label="Rod")
+trial("Tip lift", action="push", target=rod, force_n=2.0, dir=(0, 0, 1), point=(50, 0, 10.5), duration_ms=80, settle_ms=100, run_ms=250)
+show(pad)
+`,
+          "N3 rotated prop tip push",
+        )
+      ).ok,
+    ).toBe(true);
+    const n3Scene = await compilePhysicsScene(n3Doc);
+    const n3Sim = createPhysicsSim(mj, n3Scene);
+    try {
+      n3Sim.reset(100);
+      const qBefore = n3Sim.snapshot().propMatrices[0]!;
+      n3Sim.applyPulse("prop_1", 2.0, [0, 0, 1], 80, [50, 0, 10.5]);
+      n3Sim.step(80);
+      const qAfter = n3Sim.snapshot().propMatrices[0]!;
+      // Lifting the +X tip of the horizontal cylinder tilts its local Z axis (column 2 of world matrix) upward in Z (`r[8]`).
+      expect(Math.abs(qAfter[8]! - qBefore[8]!)).toBeGreaterThan(0.15);
+    } finally {
+      n3Sim.close();
+    }
+
+    // N4: Holding one of two risers supporting a heavy 1500 g laptop does NOT launch the laptop.
+    const n4Doc = await getSession(`phys-n4-shared-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n4Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+r_left = Pos(-100, 0, 20) * Box(40, 120, 40)
+r_right = Pos(100, 0, 20) * Box(40, 120, 40)
+b_l = rigid_body(r_left, mass_g=60, label="Left riser")
+b_r = rigid_body(r_right, mass_g=60, label="Right riser")
+prop("box", pos=(0, 0, 48.2), size=(150, 90, 8), mass_g=1500, label="Laptop")
+show(Compound(children=[r_left, r_right], label="Two risers"))
+`,
+          "N4 shared laptop risers",
+        )
+      ).ok,
+    ).toBe(true);
+    const n4Scene = await compilePhysicsScene(n4Doc);
+    const n4Sim = createPhysicsSim(mj, n4Scene);
+    try {
+      n4Sim.step(300);
+      const leftId = n4Scene.bodies[0]!.id;
+      expect(n4Sim.holdBody(leftId, 3)).toBe(true);
+      let maxRiserZ = 0;
+      let maxLaptopZ = 0;
+      for (let i = 0; i < 40; i++) {
+        const snap = n4Sim.step(25);
+        maxRiserZ = Math.max(maxRiserZ, snap.bodies[0]!.posMm[2]);
+        maxLaptopZ = Math.max(maxLaptopZ, snap.propMatrices[0]![11]!);
+      }
+      // Left riser stays smoothly near 23 mm (never pogo-bouncing to 86 mm) and laptop stays seated near 50 mm!
+      expect(maxRiserZ).toBeLessThan(30);
+      expect(maxLaptopZ).toBeLessThan(60);
+    } finally {
+      n4Sim.close();
+    }
+
+    // N5: Heavy 2 kg Ø250 platter reaches 90° smoothly without false stall during overshoot turnaround.
+    const n5Doc = await getSession(`phys-n5-platter-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n5Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(100, 100, 10)
+platter = Pos(0, 0, 20) * Cylinder(125, 10)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(platter, mass_g=2000, label="Platter")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, damping=0.0005)
+trial("Turn platter", action="drive", target=j, target_deg=90, max_torque_nm=0.05, speed=60, run_ms=4000,
+      expect={"joint_final_min": 89, "joint_final_max": 91, "stalled": False})
+show(Compound(children=[base, platter], label="Heavy platter"))
+`,
+          "N5 heavy platter",
+        )
+      ).ok,
+    ).toBe(true);
+    const n5Rep = (await runHeadlessTrials(await compilePhysicsScene(n5Doc)))[0]!;
+    expect(n5Rep.passed, `${n5Rep.notes.join("; ")} (final=${n5Rep.jointFinal}, stalled=${n5Rep.stalled})`).toBe(true);
+    expect(n5Rep.stalled).toBe(false);
+
+    // N6 + N8: `contact_pair(body, prop)` works cleanly, and `retained_count` counts both props when a trial targets one prop.
+    const n68Doc = await getSession(`phys-n68-pair-prop-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n68Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+tray = (Pos(0, 0, 6) * Box(100, 50, 12)) - (Pos(-24, 0, 8) * Box(40, 40, 12)) - (Pos(24, 0, 8) * Box(40, 40, 12))
+b_tray = rigid_body(
+    tray,
+    fixed=True,
+    collision=[
+        col_box((0, 0, 1), (50, 25, 1)),
+        col_box((0, 0, 6), (4, 25, 6)),
+        col_box((-47, 0, 6), (3, 25, 6)),
+        col_box((47, 0, 6), (3, 25, 6)),
+        col_box((0, -22.5, 6), (50, 2.5, 6)),
+        col_box((0, 22.5, 6), (50, 2.5, 6)),
+    ],
+    label="Dual pocket tray",
+)
+p1 = prop("box", pos=(-24, 0, 10.5), size=(8, 8, 8), mass_g=20, label="Cube A")
+p2 = prop("box", pos=(24, 0, 10.5), size=(8, 8, 8), mass_g=20, label="Cube B")
+contact_pair(b_tray, p1, friction=0.9)
+trial("Nudge Cube A", action="push", target=p1, force_n=0.1, dir=(1, 0, 0), run_ms=500, expect={"retained_count": 2})
+show(tray)
+`,
+          "N6+N8 body-prop pair and prop-target retention",
+        )
+      ).ok,
+    ).toBe(true);
+    const n68Scene = await compilePhysicsScene(n68Doc);
+    expect(n68Scene.validationErrors ?? []).toHaveLength(0);
+    expect(n68Scene.pairs).toHaveLength(1);
+    const n68Rep = (await runHeadlessTrials(n68Scene))[0]!;
+    expect(n68Rep.passed, n68Rep.notes.join("; ")).toBe(true);
+    expect(n68Rep.retainedProps).toBe(2);
+
+    // N7: Loaded 100 g caddy carrying 2x300 g blocks lifts cleanly by its 20 g hinged handle.
+    const n7Doc = await getSession(`phys-n7-handle-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n7Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+caddy = (Pos(0, 0, 12) * Box(100, 60, 24)) - (Pos(0, 0, 16) * Box(92, 52, 24))
+handle = Pos(0, 0, 44) * Box(80, 10, 10)
+b_cad = rigid_body(
+    caddy,
+    mass_g=100,
+    collision=[
+        col_box((0, 0, 2), (50, 30, 2)),
+        col_box((-48, 0, 12), (2, 30, 12)),
+        col_box((48, 0, 12), (2, 30, 12)),
+        col_box((0, -28, 12), (50, 2, 12)),
+        col_box((0, 28, 12), (50, 2, 12)),
+    ],
+    label="Caddy",
+)
+b_hdl = rigid_body(handle, mass_g=20, collision=[col_box((0, 0, 44), (40, 5, 5))], label="Handle")
+joint(b_hdl, kind="hinge", axis=(1, 0, 0), anchor=(0, 0, 24), parent=b_cad, range=(-45, 45), damping=0.005, label="Handle hinge")
+prop("box", pos=(-20, 0, 14.5), size=(14, 14, 10), mass_g=300, label="Weight 1")
+prop("box", pos=(20, 0, 14.5), size=(14, 14, 10), mass_g=300, label="Weight 2")
+show(Compound(children=[caddy, handle], label="Loaded caddy"))
+`,
+          "N7 loaded caddy hinged handle",
+        )
+      ).ok,
+    ).toBe(true);
+    const n7Scene = await compilePhysicsScene(n7Doc);
+    const n7Sim = createPhysicsSim(mj, n7Scene);
+    try {
+      n7Sim.step(300);
+      const caddyZ0 = n7Sim.snapshot().bodies[0]!.posMm[2];
+      const hdlId = n7Scene.bodies[1]!.id;
+      expect(n7Sim.grab(hdlId, [0, 0, 44])).toBe(true);
+      for (let i = 1; i <= 25; i++) {
+        n7Sim.moveGrab([0, 0, 44 + i * 2.5]);
+        n7Sim.step(20);
+      }
+      const lifted = n7Sim.step(400);
+      expect(lifted.bodies[0]!.posMm[2] - caddyZ0).toBeGreaterThan(45);
+    } finally {
+      n7Sim.close();
+    }
+
+    // N9: Light 0.13 g sprung button (stiffness=1000, damping=0.35, range=(0,3)) presses and returns cleanly with zero stop breach.
+    const n9Doc = await getSession(`phys-n9-button-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n9Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+housing = Pos(0, 0, 5) * Box(40, 40, 10)
+btn = Pos(0, 0, 14) * Cylinder(5, 3)
+b0 = rigid_body(housing, fixed=True, label="Housing")
+b1 = rigid_body(btn, mass_g=0.13, label="Micro button")
+j = joint(b1, kind="slide", axis=(0, 0, -1), anchor=(0, 0, 14), parent=b0, range=(0, 3), stiffness=1000, damping=0.35, label="Button")
+trial("Press micro button", action="press", target=j, force_n=3.0, duration_ms=180, run_ms=500, expect={"min_travel": 2.5, "returns_within": 0.2})
+show(Compound(children=[housing, btn], label="Micro button"))
+`,
+          "N9 micro sprung button",
+        )
+      ).ok,
+    ).toBe(true);
+    const n9Rep = (await runHeadlessTrials(await compilePhysicsScene(n9Doc)))[0]!;
+    expect(n9Rep.passed, n9Rep.notes.join("; ")).toBe(true);
+
+    // N10: Strict schema rejections (expect inf, empty collision=[], negative col_box size, zero-span range=(0,0)) & single col_box wrap.
+    const n10BadCases: Array<[string, string, RegExp]> = [
+      [
+        "expect inf",
+        `from build123d import *\nfrom ocp_vscode import show\na = Pos(0,0,10)*Box(20,20,20)\nb = rigid_body(a)\ntrial("T", target=b, expect={"max_drop_mm": float("inf")})\nshow(a)`,
+        /finite/i,
+      ],
+      [
+        "empty collision",
+        `from build123d import *\nfrom ocp_vscode import show\na = Pos(0,0,10)*Box(20,20,20)\nrigid_body(a, collision=[])\nshow(a)`,
+        /at least one/i,
+      ],
+      [
+        "non-positive col_box",
+        `from build123d import *\nfrom ocp_vscode import show\na = Pos(0,0,10)*Box(20,20,20)\nrigid_body(a, collision=[col_box((0,0,10),(10,0,10))])\nshow(a)`,
+        /positive/i,
+      ],
+      [
+        "zero range",
+        `from build123d import *\nfrom ocp_vscode import show\na = Pos(0,0,10)*Box(20,20,20)\nb = rigid_body(a)\njoint(b, kind="hinge", range=(0, 0))\nshow(a)`,
+        /strictly less/i,
+      ],
+    ];
+    for (const [lbl, code, pat] of n10BadCases) {
+      const d = await getSession(`phys-n10-${lbl.replace(/\s+/g, "-")}-${Date.now()}`);
+      const res = await mutateCode(d, () => code, lbl);
+      expect(res.ok, `${lbl} should fail cleanly`).toBe(false);
+      expect(res.ok ? "" : res.error).toMatch(pat);
+    }
+    // Single col_box(...) without list brackets wraps cleanly into primitives instead of falling back to CoACD.
+    const n10SingleDoc = await getSession(`phys-n10-single-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          n10SingleDoc,
+          () => `from build123d import *\nfrom ocp_vscode import show\na = Pos(0,0,10)*Box(20,20,20)\nrigid_body(a, collision=col_box((0,0,10),(10,10,10)))\nshow(a)`,
+          "N10 single col_box",
+        )
+      ).ok,
+    ).toBe(true);
+    const n10SingleScene = await compilePhysicsScene(n10SingleDoc);
+    expect(n10SingleScene.bodies[0]!.collisionKind).toBe("primitives");
+    expect(n10SingleScene.bodies[0]!.primitives).toHaveLength(1);
+  });
 });

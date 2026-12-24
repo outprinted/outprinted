@@ -91,7 +91,7 @@ function serializePrimitiveGeom(
   return `<geom name="${escapeAttr(name)}" type="sphere" pos="${fmtVec(relPos, MM)}" size="${fmt(prim.radius * MM)}"${frAttr}/>`;
 }
 
-function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3): string {
+function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolean, timestep: number): string {
   const relAnchor = sub3(j.anchor, childRestPos);
   const attrs: string[] = [
     `name="${escapeAttr(j.id)}"`,
@@ -116,6 +116,13 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3): string {
     attrs.push(`stiffness="${fmt(j.stiffness)}"`, `springref="${fmt(j.springref * refScale)}"`);
   }
   if (j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`);
+  // On coupled 1-DOF joints, MuJoCo computes constraint pre-accelerations with bare `M` while implicitfast integrates
+  // with `M + dt*D + dt^2*K`. Adding matching stabilizing armature keeps `dt*D/M_eff < 1` so coupled light pinions
+  // never pump positive energy at default damping.
+  if (coupled && j.kind !== "ball") {
+    const arm = Math.max(0, j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5);
+    if (arm > 1e-12) attrs.push(`armature="${fmt(arm)}"`);
+  }
   return `<joint ${attrs.join(" ")}/>`;
 }
 
@@ -166,6 +173,12 @@ export function compileMjcf(
   const childrenOf = new Map<string, CompiledBody[]>();
   const jointByChild = new Map<string, DeclaredJoint>();
   for (const j of scene.joints) jointByChild.set(j.child, j);
+  const coupledJointIds = new Set<string>();
+  for (const c of scene.couplings ?? []) {
+    if (c.error) continue;
+    coupledJointIds.add(c.driver);
+    coupledJointIds.add(c.follower);
+  }
   for (const b of scene.bodies) {
     bodyMap.set(b.id, b);
     if (b.parentId) {
@@ -193,7 +206,7 @@ export function compileMjcf(
 
     const j = jointByChild.get(b.id);
     if (j) {
-      lines.push(`${pad}  ${serializeJointTag(j, b.restPos)}`);
+      lines.push(`${pad}  ${serializeJointTag(j, b.restPos, coupledJointIds.has(j.id), scene.timestep)}`);
     } else if (!b.fixed) {
       lines.push(`${pad}  <freejoint/>`);
     }
@@ -293,14 +306,14 @@ export function compileMjcf(
     addPair(pr.a, pr.b, pr.friction, pr.margin);
   }
 
-  // Kinematic joint equality couplings (`q_follower = offset + ratio * q_driver`).
-  // MuJoCo computes equality regularization `R` from the unweighted sum `dof_invweight0[j1] + dof_invweight0[j2]`.
-  // When `|c1| < 1` (especially mixed-unit hinge->slide rack-and-pinion where `c1 ~ 0.006 m/rad`), writing
-  // `q_flw - c1*q_drv = 0` scales effective constraint stiffness down by `c1^2` (~30,000x softer!).
-  // Algebraically inverting whenever `|c1| < 1` so `|polycoef[1]| >= 1` keeps the constraint well-conditioned
-  // for both mixed-unit rack-and-pinion drives and speed-reducing gear trains while remaining strictly bounded.
+  // Kinematic joint couplings (`q_follower = offset + ratio * q_driver`).
+  // Emit a fixed tendon (`L = 1*q_flw - c1*q_drv`) + `<equality><tendon>` instead of `<equality><joint>`:
+  // MuJoCo computes `tendon_invweight0` using the exact Jacobian-weighted `J*M^-1*J^T = invM_flw + c1^2*invM_drv`
+  // rather than the unweighted `dof_invweight0[j1] + dof_invweight0[j2]` sum, so mixed-unit hinge<->slide ratios,
+  // high-reduction gears, non-zero offsets, and rack stops all stay uniformly stiff and unconditionally stable.
   const jointById = new Map<string, DeclaredJoint>();
   for (const j of scene.joints) jointById.set(j.id, j);
+  const tendonLines: string[] = [];
   const equalityLines: string[] = [];
   for (const c of scene.couplings ?? []) {
     if (c.error) continue;
@@ -309,22 +322,19 @@ export function compileMjcf(
     if (!jDrv || !jFlw || jDrv.kind === "ball" || jFlw.kind === "ball" || jDrv.id === jFlw.id) continue;
     const drvScale = jDrv.kind === "hinge" ? DEG : MM;
     const flwScale = jFlw.kind === "hinge" ? DEG : MM;
-    // User relation: `flw_user = offset + ratio * drv_user` => `flw_si = offset * flwScale + (ratio * flwScale / drvScale) * drv_si`.
+    // User relation: `flw_user = offset + ratio * drv_user` => `flw_si - (ratio * flwScale / drvScale) * drv_si = offset * flwScale`.
     const c0 = c.offset * flwScale;
     const c1 = (c.ratio * flwScale) / drvScale;
     if (!Number.isFinite(c1) || Math.abs(c1) < 1e-9) continue;
-    let eqJ1 = jFlw.id;
-    let eqJ2 = jDrv.id;
-    let p0 = c0;
-    let p1 = c1;
-    if (Math.abs(c1) < 1) {
-      eqJ1 = jDrv.id;
-      eqJ2 = jFlw.id;
-      p0 = -c0 / c1;
-      p1 = 1 / c1;
-    }
+    const tName = `t_${c.id}`;
+    tendonLines.push(
+      `    <fixed name="${escapeAttr(tName)}">`,
+      `      <joint joint="${escapeAttr(jFlw.id)}" coef="1"/>`,
+      `      <joint joint="${escapeAttr(jDrv.id)}" coef="${fmt(-c1)}"/>`,
+      `    </fixed>`,
+    );
     equalityLines.push(
-      `    <joint name="${escapeAttr(c.id)}" joint1="${escapeAttr(eqJ1)}" joint2="${escapeAttr(eqJ2)}" polycoef="${fmt(p0)} ${fmt(p1)} 0 0 0" solref="0.002 1" solimp="0.99 0.9995 0.0002 0.5 2"/>`,
+      `    <tendon name="${escapeAttr(c.id)}" tendon1="${escapeAttr(tName)}" polycoef="${fmt(c0)} 0 0 0 0" solref="0.004 1" solimp="0.95 0.995 0.001 0.5 2"/>`,
     );
   }
 
@@ -342,6 +352,9 @@ export function compileMjcf(
     parts.push("  <asset>", ...assets, "  </asset>");
   }
   parts.push("  <worldbody>", ...worldLines, "  </worldbody>");
+  if (tendonLines.length > 0) {
+    parts.push("  <tendon>", ...tendonLines, "  </tendon>");
+  }
   if (equalityLines.length > 0) {
     parts.push("  <equality>", ...equalityLines, "  </equality>");
   }

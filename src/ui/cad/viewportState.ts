@@ -128,7 +128,12 @@ export interface ViewportHandle {
   /** Called with each frame drawn, for what the page lays over the part (Handles.tsx): handed where a point of one of the part's solids is on the canvas, in pixels, as that solid is posed. */
   onFrame: (cb: ((place: Place) => void) | null) => void;
   /** Mount MuJoCo `Try it` physics scene (world-fixed floor, props, collision hulls). */
-  mountPhysics: (scene: CompiledPhysicsScene, penetrations: readonly InitialPenetration[], showCollisions: boolean) => void;
+  mountPhysics: (
+    scene: CompiledPhysicsScene,
+    penetrations: readonly InitialPenetration[],
+    showCollisions: boolean,
+    preserveCamera?: boolean,
+  ) => void;
   /** Stream a 60 fps MuJoCo snapshot into GPU body transforms and props. */
   applyPhysics: (snapshot: PhysicsSnapshot) => void;
   /** Toggle visibility of MuJoCo collision shapes / CoACD convex hulls overlay. */

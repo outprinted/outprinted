@@ -103,12 +103,12 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
       sc: CompiledPhysicsScene,
       initPen: InitialPenetration[],
       colVisible: boolean,
-      opts?: { poseId?: string; preservePlaying?: boolean },
+      opts?: { poseId?: string; preservePlaying?: boolean; preserveCamera?: boolean },
     ) => {
       stopWorker();
       const bId = `${sc.build}:${Date.now()}`;
       buildIdRef.current = bId;
-      viewport.current?.mountPhysics(sc, initPen, colVisible);
+      viewport.current?.mountPhysics(sc, initPen, colVisible, opts?.preserveCamera);
 
       const w = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
       workerRef.current = w;
@@ -366,6 +366,7 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
       startWorkerWithScene(updated, keepPens, showCollisions, {
         poseId: keepPose,
         preservePlaying: playingRef.current,
+        preserveCamera: true,
       });
     },
     [baseScene, massOverrides, penetrations, showCollisions, startWorkerWithScene],

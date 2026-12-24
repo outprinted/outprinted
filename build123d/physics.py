@@ -96,10 +96,17 @@ def _leaf_ids_of(target):
     return out
 
 
+def _vec3_positive(v, name):
+    out = _vec3(v, name)
+    if not all(x > 0.0 for x in out):
+        raise ValueError(f"{name} components must be positive, got {v!r}")
+    return out
+
+
 def col_box(pos, size, *, rot=(0.0, 0.0, 0.0), friction=None):
     """Authored box collision primitive in build coordinates: center `pos` (mm), half-extents `size` (mm), XYZ Euler `rot` (deg)."""
     p = _vec3(pos, "pos")
-    s = _vec3(size, "size")
+    s = _vec3_positive(size, "size")
     r = _vec3(rot, "rot")
     out = {"kind": "box", "pos": p, "size": s, "eulerDeg": r}
     fr = _friction(friction)
@@ -160,9 +167,20 @@ def rigid_body(
     `exclude_collision` names sub-parts (e.g. a soft fabric strap) that stay visually attached
     and keep their mass/inertia, but are explicitly excluded from rigid collision shapes.
     """
-    if isinstance(collision, str) and collision not in ("auto", "convex", "coacd"):
-        raise ValueError(f"collision must be 'auto', 'convex', 'coacd', or a list of col_* primitives, got {collision!r}")
-    if not isinstance(collision, (str, list, dict)):
+    if isinstance(collision, str):
+        if collision not in ("auto", "convex", "coacd"):
+            raise ValueError(f"collision must be 'auto', 'convex', 'coacd', or a list of col_* primitives, got {collision!r}")
+    elif isinstance(collision, dict):
+        if "kind" in collision:
+            collision = [collision]
+        elif "mode" not in collision:
+            raise ValueError(f"collision dict must be a col_* primitive or spec dict, got keys {list(collision.keys())!r}")
+    elif isinstance(collision, list):
+        if len(collision) == 0:
+            raise ValueError("collision list must contain at least one col_* primitive (use exclude_collision=... to omit shapes)")
+        if not all(isinstance(p, dict) and "kind" in p for p in collision):
+            raise ValueError("every item in collision list must be a col_* primitive dict")
+    else:
         raise ValueError(f"collision must be 'auto', 'convex', 'coacd', or a list of col_* primitives, got {type(collision).__name__}")
     st = _state()
     inferred_label = label
@@ -223,8 +241,8 @@ def joint(
         if not isinstance(range, (list, tuple)) or len(range) != 2:
             raise ValueError("joint range must be a (min, max) pair")
         lo_r, hi_r = _finite(range[0], "range[0]"), _finite(range[1], "range[1]")
-        if lo_r > hi_r:
-            raise ValueError(f"joint range min ({lo_r}) must be <= max ({hi_r})")
+        if lo_r >= hi_r:
+            raise ValueError(f"joint range min ({lo_r}) must be strictly less than max ({hi_r})")
         rng = [lo_r, hi_r]
     idx = len(st["joints"]) + 1
     entry = {
@@ -311,7 +329,7 @@ def prop(
             raise ValueError(f"{kind} prop size must be (radius, half_length) in mm")
         sz = [_finite(size[0], "size[0]", positive=True), _finite(size[1], "size[1]", positive=True)]
     else:
-        sz = _vec3(size, "size")
+        sz = _vec3_positive(size, "size")
     entry = {
         "id": f"prop_{idx}",
         "label": str(label or f"Prop {idx}"),
@@ -370,6 +388,18 @@ def trial(
             raise ValueError("trial dir must be non-zero")
         d = [x / L for x in v]
     pt = _vec3(point, "point") if point is not None else None
+    clean_expect = None
+    if expect is not None:
+        if not isinstance(expect, dict):
+            raise ValueError(f"trial expect must be a dict, got {type(expect).__name__}")
+        clean_expect = {}
+        for ek, ev in expect.items():
+            if isinstance(ev, bool):
+                clean_expect[str(ek)] = ev
+            elif isinstance(ev, (int, float)):
+                clean_expect[str(ek)] = _finite(ev, f"expect[{ek!r}]")
+            else:
+                clean_expect[str(ek)] = ev
     entry = {
         "id": f"trial_{len(st['trials']) + 1}",
         "name": str(name),
@@ -389,7 +419,7 @@ def trial(
         "settleMs": max(0, int(_finite(settle_ms, "settle_ms"))),
         "runMs": max(100, int(_finite(run_ms, "run_ms"))),
         "spawnPose": str(spawn_pose) if spawn_pose is not None else None,
-        "expect": expect if isinstance(expect, dict) else None,
+        "expect": clean_expect,
     }
     st["trials"].append(entry)
     return entry["id"]
@@ -850,12 +880,13 @@ def collect(
             }
         )
 
+    valid_pair_ids = set(body_by_ref.values()) | {p["id"] for p in st["props"]}
     resolved_pairs = []
     for pr in st["pairs"]:
         a = resolve_ref(pr["a"])
         b = resolve_ref(pr["b"])
-        if not a or a not in body_by_ref or not b or b not in body_by_ref:
-            msg = f"contact_pair({describe_ref(pr['a'])!r}, {describe_ref(pr['b'])!r}) references an unregistered rigid_body()"
+        if not a or a not in valid_pair_ids or not b or b not in valid_pair_ids:
+            msg = f"contact_pair({describe_ref(pr['a'])!r}, {describe_ref(pr['b'])!r}) references an unregistered rigid_body() or prop()"
             validation_errors.append(msg)
             say_warning(msg)
             continue

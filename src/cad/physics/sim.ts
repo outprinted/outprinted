@@ -103,6 +103,8 @@ interface ActiveGrab {
   smoothTargetMm: Vec3;
   /** True supported mass (kg): subtree mass for free roots, body mass otherwise. */
   actualMassKg: number;
+  /** Low-pass filtered carried payload mass (kg) resting on this body/subtree. */
+  smoothCarriedMassKg: number;
   /** Whether the root of this kinematic chain is free-floating (gets gravity compensation). */
   freeRoot: boolean;
   /** Desired world orientation quaternion [w,x,y,z] when `orientLocked` is true. */
@@ -140,6 +142,7 @@ interface ActiveMotorDrive {
   intEffort: number;
   ticksLeft: number;
   saturatedTicks: number;
+  stallAnchorQ: number;
   stalled: boolean;
 }
 
@@ -565,7 +568,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
   let pulseState: ActivePulse | null = null;
   let jointDriveState: ActiveJointDrive | null = null;
   let motorDriveState: ActiveMotorDrive | null = null;
+  let lastMotorStalled = false;
   let peakContactForceN = 0;
+  let resetCount = 0;
   let substepJointTrack: { jb: JointBinding; min: number; max: number } | null = null;
 
   const defaultPoseId = scene.spawnPoses.find((p) => p.default)?.id ?? "cad";
@@ -589,7 +594,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
    * `d.contact` AND every `contacts.get(i)` call, which V8 GC never frees unless `.delete()` is invoked.
    */
   function forEachContact(
-    fn: (c: { geom1: number; geom2: number; dist: number; frame: Float64Array | number[] }) => void,
+    fn: (c: { geom1: number; geom2: number; dist: number; frame: Float64Array | number[] }, index: number) => void,
   ): void {
     const n = d.ncon;
     if (n <= 0) return;
@@ -608,7 +613,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         const c = contacts.get(i);
         if (!c) continue;
         try {
-          fn(c);
+          fn(c, i);
         } finally {
           c.delete?.();
         }
@@ -750,10 +755,11 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     const baseOf = (b: JointBinding): { inertia: number; damping: number } => {
       const mjB = idToMj.get(b.decl.child);
       if (mjB === undefined) return { inertia: 1e-6, damping: Math.max(0, b.decl.damping) };
+      const arm = Math.max(0, model.dof_armature?.[b.dofAdr] ?? 0);
       const inertia =
-        b.decl.kind === "hinge"
+        (b.decl.kind === "hinge"
           ? hingeAxisInertiaKgM2(mjB, b.mjJnt)
-          : Math.max(1e-5, model.body_mass[mjB] ?? 1e-3);
+          : Math.max(1e-5, model.body_mass[mjB] ?? 1e-3)) + arm;
       return { inertia, damping: Math.max(0, b.decl.damping) };
     };
     const own = baseOf(jb);
@@ -783,26 +789,42 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
   }
 
   /**
-   * Inspect contacts around `mjBody` without leaking Embind wrappers:
-   * - `supportedFromBelow`: true when a surface underneath pushes upward (`normal into mjBody Z > 0.35`).
-   * - `carriedMassKg`: total mass of loose dynamic bodies (including stacked payloads) resting atop `mjBody`.
+   * Inspect contacts around `mjBody`'s kinematic root without leaking Embind wrappers:
+   * - `supportedFromBelow`: true when a surface underneath pushes upward (`normal into ownRoot Z > 0.35`).
+   * - `carriedMassKg`: effective mass of loose dynamic payloads resting atop `ownRoot` (including stacked items
+   *   in a caddy held by a hinged handle). Payloads shared with external supports (e.g. a laptop resting on two
+   *   independent risers) are capped to this support's fair share and actual measured vertical contact force so
+   *   holding one riser never launches a shared load.
    */
   function bodyContactSummary(mjBody: number): { supportedFromBelow: boolean; carriedMassKg: number } {
     if (d.ncon <= 0) return { supportedFromBelow: false, carriedMassKg: 0 };
     const ownRoot = rootBodyOf(mjBody).root;
     let supportedFromBelow = false;
     const aboveBySupport = new Map<number, number[]>();
-    const addSupportEdge = (supportRoot: number, carriedRoot: number) => {
+    const supportersOf = new Map<number, Set<number>>();
+    const contactUpForceN = new Map<string, number>();
+
+    const recordSupport = (supportRoot: number, carriedRoot: number, upForceN: number) => {
       if (supportRoot === carriedRoot) return;
-      let list = aboveBySupport.get(supportRoot);
-      if (!list) {
-        list = [];
-        aboveBySupport.set(supportRoot, list);
+      let sups = supportersOf.get(carriedRoot);
+      if (!sups) {
+        sups = new Set<number>();
+        supportersOf.set(carriedRoot, sups);
       }
-      if (!list.includes(carriedRoot)) list.push(carriedRoot);
+      sups.add(supportRoot);
+      if (supportRoot > 0) {
+        let list = aboveBySupport.get(supportRoot);
+        if (!list) {
+          list = [];
+          aboveBySupport.set(supportRoot, list);
+        }
+        if (!list.includes(carriedRoot)) list.push(carriedRoot);
+        const key = `${supportRoot}|${carriedRoot}`;
+        contactUpForceN.set(key, (contactUpForceN.get(key) ?? 0) + upForceN);
+      }
     };
 
-    forEachContact((c) => {
+    forEachContact((c, idx) => {
       const b1 = model.geom_bodyid[c.geom1]!;
       const b2 = model.geom_bodyid[c.geom2]!;
       if (b1 === b2) return;
@@ -810,26 +832,65 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const nz = c.frame[2] ?? 0;
       const r1 = b1 > 0 ? rootBodyOf(b1) : { root: 0, freeRoot: false };
       const r2 = b2 > 0 ? rootBodyOf(b2) : { root: 0, freeRoot: false };
+      if (r1.root === r2.root) return;
       if (r1.root === ownRoot && -nz > 0.35) supportedFromBelow = true;
       if (r2.root === ownRoot && nz > 0.35) supportedFromBelow = true;
-      if (b1 > 0 && b2 > 0) {
-        if (nz > 0.35 && r2.freeRoot) addSupportEdge(r1.root, r2.root);
-        else if (-nz > 0.35 && r1.freeRoot) addSupportEdge(r2.root, r1.root);
+
+      if (nz > 0.35 && r2.freeRoot) {
+        let upN = 0;
+        if (b1 > 0) {
+          mj.mj_contactForce(model, d, idx, force6Buf);
+          upN = Math.max(0, force6Buf.GetView()[0]! * nz);
+        }
+        recordSupport(r1.root, r2.root, upN);
+      } else if (-nz > 0.35 && r1.freeRoot) {
+        let upN = 0;
+        if (b2 > 0) {
+          mj.mj_contactForce(model, d, idx, force6Buf);
+          upN = Math.max(0, force6Buf.GetView()[0]! * -nz);
+        }
+        recordSupport(r2.root, r1.root, upN);
       }
     });
 
+    const gravMag = Math.max(1e-3, Math.hypot(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
     let carriedMassKg = 0;
-    const seen = new Set<number>([ownRoot]);
+    const ownedStack = new Set<number>([ownRoot]);
+    const visited = new Set<number>([ownRoot]);
     const queue: number[] = [ownRoot];
     while (queue.length > 0) {
       const cur = queue.shift()!;
       const nextList = aboveBySupport.get(cur);
       if (!nextList) continue;
       for (const nxt of nextList) {
-        if (seen.has(nxt)) continue;
-        seen.add(nxt);
-        carriedMassKg += Math.max(0, model.body_subtreemass[nxt] ?? model.body_mass[nxt] ?? 0);
-        queue.push(nxt);
+        if (visited.has(nxt)) continue;
+        visited.add(nxt);
+        const nxtMass = Math.max(0, model.body_subtreemass[nxt] ?? model.body_mass[nxt] ?? 0);
+        const sups = supportersOf.get(nxt);
+        if (!sups || sups.has(0)) continue; // Resting directly on the world floor -> not carried by this body.
+        let hasExternalSupport = false;
+        for (const sr of sups) {
+          if (!ownedStack.has(sr)) {
+            hasExternalSupport = true;
+            break;
+          }
+        }
+        if (!hasExternalSupport) {
+          // Exclusively supported by `ownRoot` (and items already stacked on it) -> carry full weight and continue BFS.
+          carriedMassKg += nxtMass;
+          ownedStack.add(nxt);
+          queue.push(nxt);
+        } else {
+          // Shared across multiple supports (e.g. two risers under one laptop): credit only this support's fair share
+          // bounded by the actual measured upward normal contact force so one riser never launches a shared load.
+          let stackForceN = 0;
+          for (const sr of ownedStack) {
+            stackForceN += contactUpForceN.get(`${sr}|${nxt}`) ?? 0;
+          }
+          const fairShareKg = nxtMass / Math.max(2, sups.size);
+          const measuredKg = stackForceN / gravMag;
+          carriedMassKg += Math.min(fairShareKg, measuredKg);
+        }
       }
     }
     return { supportedFromBelow, carriedMassKg: Math.min(20, carriedMassKg) };
@@ -1013,7 +1074,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const rWorldM: Vec3 = [ptM[0] - comM[0], ptM[1] - comM[1], ptM[2] - comM[2]];
 
       const contactSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
-      const supportedMassKg = g.actualMassKg + contactSummary.carriedMassKg;
+      const loadAlpha = Math.min(1, subDt / 0.04);
+      g.smoothCarriedMassKg += (contactSummary.carriedMassKg - g.smoothCarriedMassKg) * loadAlpha;
+      const supportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
 
       if (!g.orientLocked) {
         // NATURAL HUMAN-HAND PINCH-AND-DANGLE:
@@ -1171,7 +1234,11 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       return;
     }
 
-    // Articulated handle/lever lift: Jacobian `mj_jac * qvel` + true subtree mass, free to pivot on its hinge.
+    // Articulated handle/lever lift: Jacobian `mj_jac * qvel` + true subtree mass + carried payloads inside the container.
+    const artSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
+    const artAlpha = Math.min(1, subDt / 0.04);
+    g.smoothCarriedMassKg += (artSummary.carriedMassKg - g.smoothCarriedMassKg) * artAlpha;
+    const artSupportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
     const errM: Vec3 = [
       g.smoothTargetMm[0] * MM - ptM[0],
       g.smoothTargetMm[1] * MM - ptM[1],
@@ -1183,12 +1250,12 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     let fy = g.actualMassKg * (kp * errM[1] - kd * v[1]);
     let fz = g.actualMassKg * (kp * errM[2] - kd * v[2]);
     if (g.freeRoot) {
-      fx -= g.actualMassKg * scene.gravity[0];
-      fy -= g.actualMassKg * scene.gravity[1];
-      fz -= g.actualMassKg * scene.gravity[2];
+      fx -= artSupportedMassKg * scene.gravity[0];
+      fy -= artSupportedMassKg * scene.gravity[1];
+      fz -= artSupportedMassKg * scene.gravity[2];
     }
     const fMag = Math.hypot(fx, fy, fz);
-    const fCap = Math.max(0.15, g.actualMassKg * 55);
+    const fCap = Math.max(0.15, artSupportedMassKg * 55);
     if (fMag > fCap) {
       const s = fCap / fMag;
       fx *= s;
@@ -1239,24 +1306,32 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
-    // Subdivide high-speed limited hinge/slide joints approaching stops so stop deflection stays strictly bounded.
+    // Subdivide stiff-sprung or high-speed limited hinge/slide joints so spring resonance and stops stay accurate.
     for (const jb of jointBindings) {
-      if (!jb.decl.range || jb.decl.kind === "ball") continue;
+      if (jb.decl.kind === "ball") continue;
+      const childMj = idToMj.get(jb.decl.child);
+      if (childMj === undefined) continue;
       const scale = jb.decl.kind === "hinge" ? DEG_TO_RAD : MM;
-      const lo = jb.decl.range[0] * scale;
-      const hi = jb.decl.range[1] * scale;
+      const arm = Math.max(0, model.dof_armature?.[jb.dofAdr] ?? 0);
+      const effI =
+        (jb.decl.kind === "hinge"
+          ? hingeAxisInertiaKgM2(childMj, jb.mjJnt)
+          : Math.max(1e-5, model.body_mass[childMj] ?? 1e-3)) + arm;
       const q = d.qpos[jb.qposAdr] ?? 0;
       const qd = d.qvel[jb.dofAdr] ?? 0;
-      let accelPred = 0;
-      if (jointDriveState && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) {
-        const childMj = idToMj.get(jb.decl.child);
-        if (childMj !== undefined) {
-          const effI =
-            jb.decl.kind === "hinge"
-              ? hingeAxisInertiaKgM2(childMj, jb.mjJnt)
-              : Math.max(1e-5, model.body_mass[childMj] ?? 1e-3);
-          accelPred = Math.abs(jointDriveState.force) / effI;
+      const springRefSi = jb.decl.springref * scale;
+      if (jb.decl.stiffness > 0) {
+        const omegaN = Math.sqrt(jb.decl.stiffness / Math.max(1e-10, effI));
+        if (omegaN * baseDt > 0.25) {
+          sub = Math.min(32, Math.max(sub, Math.ceil((omegaN * baseDt) / 0.25)));
         }
+      }
+      if (!jb.decl.range) continue;
+      const lo = jb.decl.range[0] * scale;
+      const hi = jb.decl.range[1] * scale;
+      let accelPred = jb.decl.stiffness > 0 ? Math.abs(jb.decl.stiffness * (q - springRefSi)) / effI : 0;
+      if (jointDriveState && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) {
+        accelPred += Math.abs(jointDriveState.force) / effI;
       }
       const qdPred = Math.abs(qd) + accelPred * baseDt;
       const stepQ = qdPred * baseDt;
@@ -1330,27 +1405,43 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
           d.qfrc_applied[jb.dofAdr] = applied;
 
-          // Stall requires effort near saturation, significant lag from target, AND speed well below commanded `speedSi`.
+          // Stall requires effort near saturation, significant lag from target, speed well below commanded `speedSi`,
+          // AND staying pinned within a narrow band (so a heavy platter turning around after overshoot does not false-stall).
           const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
+          const stallMoveTol = isHinge ? 1.0 * DEG_TO_RAD : 0.3 * MM;
           const stallVelTol = Math.min(isHinge ? 0.15 : 0.005, 0.25 * md.speedSi);
-          const isStallingNow =
-            Math.abs(applied) >= 0.9 * md.maxEffort &&
-            Math.abs(md.targetQ - q) > stallErrTol &&
-            Math.abs(qd) < stallVelTol;
-          if (isStallingNow) {
-            md.saturatedTicks += 1 / sub;
-            if (md.saturatedTicks >= 80) md.stalled = true;
+          if (Math.abs(md.targetQ - q) <= stallErrTol) {
+            md.saturatedTicks = 0;
+            md.stallAnchorQ = q;
+            md.stalled = false;
           } else {
-            md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
+            const isStallingNow =
+              Math.abs(applied) >= 0.9 * md.maxEffort &&
+              Math.abs(qd) < stallVelTol;
+            if (isStallingNow) {
+              if (md.saturatedTicks <= 0 || Math.abs(q - md.stallAnchorQ) > stallMoveTol) {
+                md.stallAnchorQ = q;
+                md.saturatedTicks = 0;
+              }
+              md.saturatedTicks += 1 / sub;
+              if (md.saturatedTicks >= 100) md.stalled = true;
+            } else {
+              md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
+              if (Math.abs(q - md.stallAnchorQ) > stallMoveTol * 2) md.stalled = false;
+            }
           }
         }
 
         applyActiveGrabForces(subDt);
 
+        const prevTime = d.time;
         mj.mj_step2(model, d);
         const cf = maxContactNormalN();
         if (cf > peakContactForceN) peakContactForceN = cf;
         mj.mj_step1(model, d);
+        if (d.time < prevTime + subDt * 0.25) {
+          resetCount++;
+        }
         if (substepJointTrack) {
           const jv = readJointValue(substepJointTrack.jb);
           if (jv < substepJointTrack.min) substepJointTrack.min = jv;
@@ -1370,6 +1461,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
       if (motorDriveState && motorDriveState.ticksLeft > 0) {
         motorDriveState.ticksLeft--;
+        lastMotorStalled = motorDriveState.stalled;
         if (motorDriveState.ticksLeft <= 0) motorDriveState = null;
       }
     }
@@ -1388,7 +1480,13 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       d.qpos[qa] = (d.qpos[qa] ?? 0) + spec.offsetMm[0] * MM;
       d.qpos[qa + 1] = (d.qpos[qa + 1] ?? 0) + spec.offsetMm[1] * MM;
       d.qpos[qa + 2] = (d.qpos[qa + 2] ?? 0) + spec.offsetMm[2] * MM;
-      const q = eulerDegToQuat(spec.rotDeg);
+      const baseQuat: Quat4 = quatNormalize([
+        d.qpos[qa + 3] ?? 1,
+        d.qpos[qa + 4] ?? 0,
+        d.qpos[qa + 5] ?? 0,
+        d.qpos[qa + 6] ?? 0,
+      ]);
+      const q = quatNormalize(quatMul(eulerDegToQuat(spec.rotDeg), baseQuat));
       d.qpos[qa + 3] = q[0];
       d.qpos[qa + 4] = q[1];
       d.qpos[qa + 5] = q[2];
@@ -1401,7 +1499,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     pulseState = null;
     jointDriveState = null;
     motorDriveState = null;
+    lastMotorStalled = false;
     peakContactForceN = 0;
+    resetCount = 0;
     model.opt.timestep = baseDt;
     const resolved = poseId === undefined ? resolvePose(activePoseId) : resolvePose(poseId);
     activePoseId = resolved.found ? resolved.id : "cad";
@@ -1509,6 +1609,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       targetMm: [...worldPointMm],
       smoothTargetMm: [...worldPointMm],
       actualMassKg: subMass,
+      smoothCarriedMassKg: 0,
       freeRoot,
       targetQuat: bodyQuat(d, mjBody),
       joint,
@@ -1767,14 +1868,29 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     if (mjBody === undefined) return;
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
     const ticks = Math.max(1, Math.round(durationMs / (baseDt * 1000)));
-    // Trial `point` coordinates are declared in CAD rest coordinates, so map through the body's CAD rest origin
-    // so pulses track `spawn_pose` offsets and rotations identically to the CAD rest pose.
-    const restOrigin = bodyMeta.get(bodyId)?.restPos ?? propMeta.get(bodyId)?.pos ?? null;
-    const localPointMm: Vec3 | null = cadPointMm
-      ? restOrigin
-        ? [cadPointMm[0] - restOrigin[0], cadPointMm[1] - restOrigin[1], cadPointMm[2] - restOrigin[2]]
-        : toLocalMm(bodyWorldMatrixMm(d, mjBody), cadPointMm)
-      : null;
+    // Trial `point` coordinates are declared in CAD rest coordinates, so map through the body/prop's CAD rest
+    // pose (position + prop initial orientation) so pulses track `spawn_pose` offsets and rotations identically.
+    let localPointMm: Vec3 | null = null;
+    if (cadPointMm) {
+      const bMeta = bodyMeta.get(bodyId);
+      const pMeta = propMeta.get(bodyId);
+      if (bMeta) {
+        localPointMm = [
+          cadPointMm[0] - bMeta.restPos[0],
+          cadPointMm[1] - bMeta.restPos[1],
+          cadPointMm[2] - bMeta.restPos[2],
+        ];
+      } else if (pMeta) {
+        const delta: Vec3 = [
+          cadPointMm[0] - pMeta.pos[0],
+          cadPointMm[1] - pMeta.pos[1],
+          cadPointMm[2] - pMeta.pos[2],
+        ];
+        localPointMm = rotateVecByQuatConj(eulerDegToQuat(pMeta.eulerDeg), delta);
+      } else {
+        localPointMm = toLocalMm(bodyWorldMatrixMm(d, mjBody), cadPointMm);
+      }
+    }
     pulseState = {
       mjBody,
       forceN: [(dir[0] / len) * forceN, (dir[1] / len) * forceN, (dir[2] / len) * forceN],
@@ -1801,6 +1917,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     const jb = jointById.get(jointId);
     if (!jb || jb.decl.kind === "ball") return;
     jointDriveState = null;
+    lastMotorStalled = false;
     const scale = jb.decl.kind === "hinge" ? DEG_TO_RAD : MM;
     const q0 = d.qpos[jb.qposAdr] ?? 0;
     const targetQ = clampJointTarget(jb, targetUser * scale);
@@ -1815,6 +1932,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       intEffort: 0,
       ticksLeft: ticks,
       saturatedTicks: 0,
+      stallAnchorQ: q0,
       stalled: false,
     };
   }
@@ -1962,11 +2080,13 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     let diverged = false;
     if (settleTicks > 0) {
       step(settleTicks);
-      if (hasNonFiniteState() || peakContactForceN > 1e6) {
+      if (resetCount > 0 || hasNonFiniteState() || peakContactForceN > 1e6) {
         diverged = true;
         invalidReason = true;
         notes.push(
-          `Simulation diverged during settle (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
+          resetCount > 0
+            ? `Simulation diverged during settle (${resetCount} MuJoCo auto-reset${resetCount === 1 ? "" : "s"})`
+            : `Simulation diverged during settle (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
         );
       }
     }
@@ -1977,7 +2097,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         ? [d.xpos[targetMj * 3]! * 1000, d.xpos[targetMj * 3 + 1]! * 1000, d.xpos[targetMj * 3 + 2]! * 1000]
         : [0, 0, 0];
 
-    const bodyBounds = targetMj !== undefined ? computeBodyLocalBoundsMm(model, targetMj) : null;
+    const holderBodies: Array<{ mjIdx: number; bounds: ReturnType<typeof computeBodyLocalBoundsMm> }> = [];
+    if (targetBody) {
+      const mIdx = idToMj.get(targetBody.id);
+      if (mIdx !== undefined) holderBodies.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
+    } else {
+      for (const b of scene.bodies) {
+        const mIdx = idToMj.get(b.id);
+        if (mIdx !== undefined) holderBodies.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
+      }
+    }
 
     if (!diverged && (tr.action === "push" || tr.action === "pull") && targetId && !targetBody?.fixed && !targetProp?.fixed) {
       const f = tr.forceN ?? 1.0;
@@ -2009,15 +2138,17 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     try {
       for (let t = 0; !diverged && t < obsTicks; t += chunk) {
         step(Math.min(chunk, obsTicks - t));
-        if (hasNonFiniteState() || peakContactForceN > 1e6) {
+        if (resetCount > 0 || hasNonFiniteState() || peakContactForceN > 1e6) {
           diverged = true;
           invalidReason = true;
           notes.push(
-            `Simulation diverged (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
+            resetCount > 0
+              ? `Simulation diverged (${resetCount} MuJoCo auto-reset${resetCount === 1 ? "" : "s"})`
+              : `Simulation diverged (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
           );
           break;
         }
-        if (motorDriveState?.stalled) motorStalled = true;
+        motorStalled = motorDriveState ? motorDriveState.stalled : lastMotorStalled;
         if (targetMj !== undefined) {
           const tilt = tiltDegOf(d, targetMj);
           if (tilt > peakTiltDeg) peakTiltDeg = tilt;
@@ -2060,7 +2191,10 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     let retainedProps: number | null = null;
     if (scene.props.length > 0) {
       let kept = 0;
-      const targetWorldM = targetMj !== undefined ? bodyWorldMatrixMm(d, targetMj) : null;
+      const holderFrames = holderBodies.map((h) => ({
+        worldM: bodyWorldMatrixMm(d, h.mjIdx),
+        bounds: h.bounds,
+      }));
       scene.props.forEach((p) => {
         const mjIdx = idToMj.get(p.id);
         if (mjIdx === undefined) return;
@@ -2069,17 +2203,20 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         const zNow = d.xpos[mjIdx * 3 + 2]! * 1000;
         const zBottom = propBottomZMm(d, mjIdx, p);
         // Must stay elevated off the world floor (0.4 mm handles thin 1-2 mm printed tray floors cleanly)
-        // AND remain inside the holder's actual oriented local 3D bounding footprint.
+        // AND remain inside the holder CAD body's (or any CAD body's, when the trial targeted a prop) oriented local 3D footprint.
         let inHolder = zBottom > scene.floorZ + 0.4;
-        if (inHolder && targetWorldM && bodyBounds) {
-          const loc = toLocalMm(targetWorldM, [xNow, yNow, zNow]);
-          inHolder =
-            loc[0] >= bodyBounds.minX - 6 &&
-            loc[0] <= bodyBounds.maxX + 6 &&
-            loc[1] >= bodyBounds.minY - 6 &&
-            loc[1] <= bodyBounds.maxY + 6 &&
-            loc[2] >= bodyBounds.minZ - 4 &&
-            loc[2] <= bodyBounds.maxZ + 120;
+        if (inHolder && holderFrames.length > 0) {
+          inHolder = holderFrames.some(({ worldM, bounds }) => {
+            const loc = toLocalMm(worldM, [xNow, yNow, zNow]);
+            return (
+              loc[0] >= bounds.minX - 6 &&
+              loc[0] <= bounds.maxX + 6 &&
+              loc[1] >= bounds.minY - 6 &&
+              loc[1] <= bounds.maxY + 6 &&
+              loc[2] >= bounds.minZ - 4 &&
+              loc[2] <= bounds.maxZ + 120
+            );
+          });
         }
         if (inHolder) kept++;
       });

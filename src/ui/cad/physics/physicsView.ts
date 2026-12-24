@@ -280,6 +280,7 @@ export function mountPhysicsScene(
   scene: CompiledPhysicsScene,
   penetrations: readonly InitialPenetration[],
   showCollisions: boolean,
+  preserveCamera = false,
 ) {
   disposePhysicsScene(s);
 
@@ -520,7 +521,7 @@ export function mountPhysicsScene(
     meshToProp,
   };
   showPart(s);
-  framePhysicsScene(s);
+  if (!preserveCamera) framePhysicsScene(s);
   s.redraw();
 }
 

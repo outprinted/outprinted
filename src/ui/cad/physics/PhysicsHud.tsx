@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   AlertTriangleIcon,
   ArrowDownToLineIcon,
@@ -34,6 +35,71 @@ import type {
  *   penetration alerts, live body/joint/contact telemetry, editable measured
  *   masses (g), repeatable trial verification, and honest physical assumptions.
  */
+
+interface MassInputProps {
+  label: string;
+  value: number;
+  onCommit: (massG: number) => void;
+}
+
+function formatMassDraft(v: number): string {
+  if (v < 1) return String(Math.round(v * 100) / 100);
+  return String(Math.round(v * 10) / 10);
+}
+
+/** Local-draft numeric mass field: lets users clear while typing and enter sub-gram masses (>= 0.01 g). */
+function MassInput({ label, value, onCommit }: MassInputProps) {
+  const [draft, setDraft] = useState(() => formatMassDraft(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(formatMassDraft(value));
+  }, [value, focused]);
+
+  const tryCommit = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const n = Number(trimmed);
+    if (Number.isFinite(n) && n >= 0.01 && n <= 100_000) {
+      onCommit(n);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={0.01}
+      max={100000}
+      step="any"
+      aria-label={`${label} mass in grams`}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        tryCommit(raw);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const trimmed = draft.trim();
+        const n = Number(trimmed);
+        if (!trimmed || !Number.isFinite(n) || n < 0.01 || n > 100_000) {
+          setDraft(formatMassDraft(value));
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          tryCommit(draft);
+          (e.currentTarget as HTMLInputElement).blur();
+        } else if (e.key === "Escape") {
+          setDraft(formatMassDraft(value));
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      className="w-16 rounded border border-border bg-surface px-1 py-0.5 text-right font-mono text-[10.5px] text-foreground outline-none focus:border-primary"
+    />
+  );
+}
 
 interface OverlayProps {
   scene: CompiledPhysicsScene | null;
@@ -540,19 +606,7 @@ export function PhysicsInspectorPanel({
                           {liveB ? `tilt ${liveB.tiltDeg.toFixed(1)}° · ${liveB.displacementMm.toFixed(1)} mm` : ""}
                         </span>
                         <label className="inline-flex items-center gap-1 text-[10.5px] text-dim">
-                          <input
-                            type="number"
-                            min={0.5}
-                            max={50000}
-                            step={5}
-                            aria-label={`${b.label} mass in grams`}
-                            value={Math.round(curMass * 10) / 10}
-                            onChange={(e) => {
-                              const v = Number(e.target.value);
-                              if (Number.isFinite(v) && v >= 0.5) onMassOverride(b.id, v);
-                            }}
-                            className="w-14 rounded border border-border bg-surface px-1 py-0.5 text-right font-mono text-[10.5px] text-foreground outline-none focus:border-primary"
-                          />
+                          <MassInput label={b.label} value={curMass} onCommit={(v) => onMassOverride(b.id, v)} />
                           <span>g</span>
                         </label>
                       </div>

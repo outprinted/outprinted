@@ -312,8 +312,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     s.redraw();
   };
 
-  const mountPhysics: ViewportHandle["mountPhysics"] = (sc, pens, showCols) => {
-    if (state.current) mountPhysicsScene(state.current, sc, pens, showCols);
+  const mountPhysics: ViewportHandle["mountPhysics"] = (sc, pens, showCols, preserveCamera) => {
+    if (state.current) mountPhysicsScene(state.current, sc, pens, showCols, preserveCamera);
   };
 
   const applyPhysics: ViewportHandle["applyPhysics"] = (snap) => {
@@ -346,6 +346,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       else target.style.removeProperty("cursor");
     };
     const down = (e: PointerEvent) => {
+      // Blur any focused HUD input (e.g. mass field) when clicking the 3D viewport so keyboard hold shortcuts work immediately.
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== el) {
+        document.activeElement.blur();
+      }
       pressed.current = { x: e.clientX, y: e.clientY, button: e.button };
       if (e.pointerType === "touch") fingers.add(e.pointerId);
       // Right-button hold during an active left-button direct body drag rotates the held body in 3D without orbiting.
@@ -605,6 +609,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       if (drag.kind === "gizmo") {
         if (state.current) highlightPhysicsGizmo(state.current, null, null);
         physicsGrabRef.current?.onSyncTarget();
+        return;
+      }
+      // Cancelled touch/pointer events must never enter Click-to-Hold mode.
+      if (e.type === "pointercancel") {
+        if (drag.wasAlreadyHeld) {
+          physicsGrabRef.current?.onSyncTarget();
+        } else {
+          physicsGrabRef.current?.onEnd();
+        }
         return;
       }
       // Short click (< 5 px) on a free rigid body -> enter Click-to-Hold 3D Gizmo mode (camera orbits freely)!

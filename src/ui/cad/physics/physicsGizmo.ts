@@ -372,14 +372,15 @@ export function pickGizmoHandle(rig: PhysicsGizmoRig, ray: THREE.Raycaster): Giz
   return bestId;
 }
 
-/** Closest parameter `t` along world line `(origin, unitDir)` to `ray`. */
-function closestAxisT(ray: THREE.Ray, origin: THREE.Vector3, unitDir: THREE.Vector3): number {
+/** Closest parameter `t` along world line `(origin, unitDir)` to `ray`, or `null` when viewed nearly end-on. */
+function closestAxisT(ray: THREE.Ray, origin: THREE.Vector3, unitDir: THREE.Vector3): number | null {
   const w0 = ray.origin.clone().sub(origin);
   const b = unitDir.dot(ray.direction);
   const d = unitDir.dot(w0);
   const e = ray.direction.dot(w0);
   const denom = 1 - b * b;
-  if (Math.abs(denom) < 1e-6) return 0;
+  // Require >= ~11.5 deg off-parallel (`denom >= 0.04`) so perspective Top-view Z-arrow clicks never leap thousands of mm.
+  if (denom < 0.04) return null;
   return (d - b * e) / denom;
 }
 
@@ -396,7 +397,12 @@ export function startGizmoDrag(
   const startTargetMm = new THREE.Vector3(currentTargetMm[0], currentTargetMm[1], currentTargetMm[2]);
 
   if (handle.kind === "axis") {
+    const camDir = new THREE.Vector3();
+    activeCamera(s).getWorldDirection(camDir);
+    // Reject dragging an axis viewed nearly end-on (within ~20 deg of camera ray, e.g. Z arrow in Top view).
+    if (Math.abs(camDir.dot(handle.axis)) > 0.94) return null;
     const axisT0 = closestAxisT(ray.ray, origin, handle.axis);
+    if (axisT0 === null) return null;
     return {
       handle,
       startTargetMm,
@@ -458,7 +464,8 @@ export function updateGizmoDrag(
   const { handle } = session;
   if (handle.kind === "axis") {
     const t = closestAxisT(ray.ray, session.axisOrigin, handle.axis);
-    const delta = t - session.axisT0;
+    if (t === null) return null;
+    const delta = Math.max(-2000, Math.min(2000, t - session.axisT0));
     const next = session.startTargetMm.clone().addScaledVector(handle.axis, delta);
     next.z = Math.max(floorZ + 1, next.z);
     return { targetMm: [next.x, next.y, next.z] };

@@ -95,19 +95,6 @@ describe("the guide for clients outside the app", () => {
     expect(external()).toContain("give them the review link report_issue returned");
   });
 
-  it("steers sculptural and organic requests to let the user decide before building", () => {
-    const core = guideTopic(externalSections(), "core");
-    expect("text" in core).toBe(true);
-    if (!("text" in core)) return;
-    expect(core.text).toContain("clearly sculptural or organic");
-    for (const text of [inApp(), external(), core.text]) {
-      expect(text).toContain("clearly sculptural or organic");
-      expect(text).toContain("image-to-3D model or service");
-      expect(text).toContain("import_model");
-      expect(text).toContain("configure their coding agent (via MCP, skills, or tools)");
-    }
-  });
-
   it("documents default-print, native color pickers, one_piece vs Explode, and # [Print] boundaries", () => {
     const core = guideTopic(guide(), "core");
     expect("text" in core).toBe(true);

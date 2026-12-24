@@ -361,4 +361,44 @@ describe("the Bambu project for a printer", () => {
     const lone = await projectOf([{ name: "cap", mesh: cap }], mini, { overrides: { cap: { plate: 3 } } });
     expect(((await entryText(lone, "Metadata/model_settings.config"))!).match(/<plate>/g)).toHaveLength(1);
   });
+
+  it("groups same-material colors onto one prime-tower-free plate in by-object mode, ordered by height and color with head clearance", async () => {
+    const a1 = PRINTERS.find((p) => p.model === "A1")!;
+    const p1s = PRINTERS.find((p) => p.model === "P1S")!;
+    const blue = box([0, 0, 0], [25, 30, 2], "#1f6feb");
+    const orange = box([0, 0, 0], [25, 30, 2], "#f26b1d");
+    const spare = box([0, 0, 0], [25, 30, 2], "#1f6feb");
+    const file = await projectOf(
+      [{ name: "blue pick", mesh: blue }, { name: "orange pick", mesh: orange }, { name: "blue spare", mesh: spare }],
+      a1,
+      { printSequence: "by object" },
+    );
+    const project = JSON.parse((await entryText(file, "Metadata/project_settings.config"))!);
+    expect(project.print_sequence).toBe("by object");
+    expect(project.different_settings_to_system[0]).toContain("print_sequence");
+    expect(project.wipe_tower_x).toBeUndefined();
+    const config = (await entryText(file, "Metadata/model_settings.config"))!;
+    const names = new Map([...config.matchAll(/<object id="(\d+)"><metadata key="name" value="([^"]+)"/g)].map((m) => [m[1], m[2]]));
+    const plates = [...config.matchAll(/<plate>([\s\S]*?)<\/plate>/g)].map((p) => [...p[1].matchAll(/key="object_id" value="(\d+)"/g)].map((m) => names.get(m[1])!));
+    expect(plates).toEqual([["blue pick", "blue spare", "orange pick"]]);
+    // Adjacent pieces on the row stay at least A1's 73 mm head clearance apart (25 mm width + 73 mm gap = 98 mm pitch).
+    const model = (await entryText(file, "3D/3dmodel.model"))!;
+    const xs = [...model.matchAll(/<item [^>]*transform="1 0 0 0 1 0 0 0 1 ([-\d.]+) ([-\d.]+) ([-\d.]+)"/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    expect(xs[1]![0] - xs[0]![0]).toBeGreaterThanOrEqual(98);
+
+    // Two objects taller than A1's 25 mm gantry rod separate into distinct Y rows (gap >= 73 mm) on one plate.
+    const tall1 = box([0, 0, 0], [25, 30, 30], "#1f6feb");
+    const tall2 = box([0, 0, 0], [25, 30, 30], "#f26b1d");
+    const tallFile = await projectOf([{ name: "tall 1", mesh: tall1 }, { name: "tall 2", mesh: tall2 }], a1, { printSequence: "by object" });
+    const tallModel = (await entryText(tallFile, "3D/3dmodel.model"))!;
+    const tallXY = [...tallModel.matchAll(/<item [^>]*transform="1 0 0 0 1 0 0 0 1 ([-\d.]+) ([-\d.]+) ([-\d.]+)"/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    expect(((await entryText(tallFile, "Metadata/model_settings.config"))!).match(/<plate>/g)).toHaveLength(1);
+    expect(Math.abs(tallXY[1]![1] - tallXY[0]![1])).toBeGreaterThanOrEqual(103);
+
+    // Two objects taller than P1S's 90 mm top lid clearance split onto separate plates automatically.
+    const lid1 = box([0, 0, 0], [25, 30, 100], "#1f6feb");
+    const lid2 = box([0, 0, 0], [25, 30, 100], "#f26b1d");
+    const lidFile = await projectOf([{ name: "tower 1", mesh: lid1 }, { name: "tower 2", mesh: lid2 }], p1s, { printSequence: "by object" });
+    expect(((await entryText(lidFile, "Metadata/model_settings.config"))!).match(/<plate>/g)).toHaveLength(2);
+  });
 });

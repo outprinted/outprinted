@@ -4,7 +4,7 @@ import { addPython, inactivePython, measuredOf, motionsOf, readPython, setPython
 import { hasHardwarePanel } from "../../cad/build123d/tree";
 import { type ResolvedSize, sizeRow } from "../../cad/measure/sizes";
 import { isPrintParam, isWholePrintParam } from "../../cad/print/group";
-import { COUNT, COUNTS, MATERIALS } from "../../cad/print/settings";
+import { COUNT, COUNTS, MATERIALS, PRINT_SEQUENCES } from "../../cad/print/settings";
 import type { CadPanel } from "../../cad/shared";
 import { capital, formatNumber } from "@platform/shared/fmt.ts";
 import { numberAt } from "../../shared/numberAt";
@@ -69,7 +69,9 @@ function paramOf(p: Param, base: Param | undefined, check: PanelParam["check"] |
     p.options ??
     (isPrintParam(p) && (p.name === "material" || p.name === "support_material") && v.kind === "string"
       ? MATERIALS.map((m) => ({ value: m, label: m }))
-      : undefined);
+      : isPrintParam(p) && p.name === "print_sequence" && v.kind === "string"
+        ? PRINT_SEQUENCES.map((s) => ({ value: s, label: s }))
+        : undefined);
   return {
     name: p.name,
     line: p.line,

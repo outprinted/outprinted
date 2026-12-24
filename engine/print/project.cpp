@@ -188,10 +188,11 @@ struct Laid {
     int plates = 0;
 };
 
-/// An object's corner as it is drawn, and its footprint's size.
+/// An object's corner as it is drawn, its footprint's size, and its height.
 struct Sized {
     Vec3 min;
     std::array<double, 2> size;
+    double height = 0;
 };
 
 /// What an object or a tower takes of a plate.
@@ -220,15 +221,17 @@ std::optional<std::array<double, 2>> room_between(std::vector<Spot> on, const st
 }
 
 /// The objects laid out in this order on as many plates as they take, in rows and then in what room the rows leave, each
-/// plate's centered, with the prime tower's room first on each where `tower`, the tower `inset` into it.
-Laid laid_in(const std::vector<std::size_t>& order, const std::vector<std::vector<MeshP>>& objects, const std::vector<Sized>& boxes, const std::array<double, 3>& bed, std::optional<double> tower, double inset, double gap) {
+/// plate's centered, with the prime tower's room first on each where `tower`, the tower `inset` into it. In sequential
+/// `by_object` mode, objects keep their given print order, an object taller than the gantry rod (`rod`) closes its Y row so
+/// no later object collides with the rod, and an object taller than the top clearance (`lid`) prints last on its plate.
+Laid laid_in(const std::vector<std::size_t>& order, const std::vector<std::vector<MeshP>>& objects, const std::vector<Sized>& boxes, const std::array<double, 3>& bed, std::optional<double> tower, double inset, double gap, bool by_object = false, double rod = 0, double lid = 0) {
     const double width = bed[0], depth = bed[1];
     std::vector<Spot> spots(boxes.size()), tower_spots;
     std::map<int, std::array<double, 2>> cornered;
     std::vector<int> crowded;
     int plate = -1, pieces = 0;
     double x = 0, y = 0, row = 0;
-    bool in_rows = true;
+    bool in_rows = true, row_tall = false, plate_lid = false;
     const bool towered = tower && *tower != 0 && !std::isnan(*tower);
     const auto put = [&](const std::array<double, 2>& size) {
         if (x > 0 && x + size[0] > width) x = 0, y += row + gap, row = 0;
@@ -238,7 +241,7 @@ Laid laid_in(const std::vector<std::size_t>& order, const std::vector<std::vecto
         return spot;
     };
     const auto new_plate = [&] {
-        ++plate, x = 0, y = 0, row = 0, pieces = 0, in_rows = true;
+        ++plate, x = 0, y = 0, row = 0, pieces = 0, in_rows = true, row_tall = false, plate_lid = false;
         if (towered) tower_spots.push_back(put({*tower, *tower}));
     };
     const auto on_plate = [&](int p) {
@@ -259,7 +262,20 @@ Laid laid_in(const std::vector<std::size_t>& order, const std::vector<std::vecto
     };
     new_plate();
     for (const std::size_t i : order) {
-        const double w = boxes[i].size[0], d = boxes[i].size[1];
+        const double w = boxes[i].size[0], d = boxes[i].size[1], h = boxes[i].height;
+        if (by_object) {
+            if (plate_lid) {
+                new_plate();
+            } else if (row_tall) {
+                x = 0, y += row + gap, row = 0, row_tall = false;
+            }
+            if (pieces > 0 && (x > 0 && x + w > width ? y + row + gap : y) + d > depth) new_plate();
+            spots[i] = put(boxes[i].size);
+            ++pieces;
+            if (rod > 0 && h > rod) row_tall = true;
+            if (lid > 0 && h > lid) plate_lid = true;
+            continue;
+        }
         if (cornered.count(plate) || !in_rows || (pieces > 0 && (x > 0 && x + w > width ? y + row + gap : y) + d > depth)) {
             if (const auto spot = between(boxes[i].size)) {
                 spots[i] = *spot;
@@ -309,17 +325,23 @@ Laid laid_in(const std::vector<std::size_t>& order, const std::vector<std::vecto
 }
 
 /// The objects laid out in the program's order, or the biggest first where that takes fewer plates: small pieces laid
-/// before a big one leave it no room.
-Laid on_plates(const std::vector<std::vector<MeshP>>& objects, const std::array<double, 3>& bed, std::optional<double> tower, double inset, double gap) {
+/// before a big one leave it no room. In `by_object` mode, `given_order` (height tier then filament slot) is preserved so
+/// sequential printing avoids gantry collisions and minimizes filament swaps.
+Laid on_plates(const std::vector<std::vector<MeshP>>& objects, const std::array<double, 3>& bed, std::optional<double> tower, double inset, double gap, bool by_object = false, const std::vector<std::size_t>* given_order = nullptr, double rod = 0, double lid = 0) {
     std::vector<Sized> boxes;
     for (const auto& meshes : objects) {
         const Box b = box_of(meshes);
-        boxes.push_back({b.min, {b.max[0] - b.min[0], b.max[1] - b.min[1]}});
+        boxes.push_back({b.min, {b.max[0] - b.min[0], b.max[1] - b.min[1]}, b.max[2] - b.min[2]});
     }
-    std::vector<std::size_t> order(objects.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    Laid laid = laid_in(order, objects, boxes, bed, tower, inset, gap);
-    if (laid.plates == 1) return laid;
+    std::vector<std::size_t> order;
+    if (given_order && given_order->size() == objects.size()) {
+        order = *given_order;
+    } else {
+        order.resize(objects.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+    }
+    Laid laid = laid_in(order, objects, boxes, bed, tower, inset, gap, by_object, rod, lid);
+    if (by_object || laid.plates == 1) return laid;
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return cadeng::less_double(boxes[b].size[0] * boxes[b].size[1], boxes[a].size[0] * boxes[a].size[1]); });
     Laid biggest = laid_in(order, objects, boxes, bed, tower, inset, gap);
     return biggest.plates < laid.plates ? biggest : laid;
@@ -372,6 +394,62 @@ std::set<double> slots_of(const Object& object) {
     return out;
 }
 
+/// Effective sequential mode: Print tab choice over `# [Print]` over a settings file's process.
+bool is_by_object(const Settings& print, const Presets* process) {
+    if (const std::string* s = print.set_to("print_sequence")) return *s == "by object";
+    if (print.print_sequence) return *print.print_sequence == "by object";
+    if (process && process->changed["print_sequence"].is_string()) return process->changed["print_sequence"].string() == "by object";
+    return false;
+}
+
+/// Primary filament slot of an object (1-based), for grouping sequential by-object prints to minimize swaps.
+double primary_slot(const Object& object) { return object.parts.empty() ? 1.0 : object.parts[0].extruder; }
+
+/// Height tier for sequential by-object ordering: 0 clears the gantry rod, 1 clears the top lid (needs its own Y row), 2 must print last on its plate.
+int height_tier(double h, const HeadClearance& head) {
+    if (head.lid > 0 && h > head.lid) return 2;
+    if (head.rod > 0 && h > head.rod) return 1;
+    return 0;
+}
+
+/// Sequential print order for a group's objects: shortest clearance tier first, grouped by filament slot to minimize swaps.
+std::vector<std::size_t> sequential_order(const std::vector<std::vector<MeshP>>& of, const std::vector<double>& slots, const HeadClearance& head) {
+    std::vector<double> heights(of.size());
+    std::vector<int> tiers(of.size());
+    for (std::size_t i = 0; i < of.size(); ++i) {
+        const Box b = box_of(of[i]);
+        heights[i] = b.max[2] - b.min[2];
+        tiers[i] = height_tier(heights[i], head);
+    }
+    std::vector<std::size_t> order(of.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    // Pick the first tall piece's slot so matching short pieces print right before it, saving a filament swap.
+    std::optional<double> bridge_slot;
+    for (const int target : {1, 2}) {
+        std::vector<std::size_t> tall;
+        for (std::size_t i = 0; i < of.size(); ++i)
+            if (tiers[i] == target) tall.push_back(i);
+        if (tall.empty()) continue;
+        std::stable_sort(tall.begin(), tall.end(), [&](std::size_t a, std::size_t b) {
+            if (slots[a] != slots[b]) return slots[a] < slots[b];
+            return cadeng::less_double(heights[a], heights[b]);
+        });
+        bridge_slot = slots[tall[0]];
+        break;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (tiers[a] != tiers[b]) return tiers[a] < tiers[b];
+        if (tiers[a] == 0 && bridge_slot) {
+            const bool a_bridge = slots[a] == *bridge_slot, b_bridge = slots[b] == *bridge_slot;
+            if (a_bridge != b_bridge) return !a_bridge;
+        }
+        if (tiers[a] < 2 && slots[a] != slots[b]) return slots[a] < slots[b];
+        if (std::abs(heights[a] - heights[b]) > 1e-6) return cadeng::less_double(heights[a], heights[b]);
+        return a < b;
+    });
+    return order;
+}
+
 }  // namespace
 
 std::string profile_number(double v) { return std::format("{:.6f}", v); }
@@ -408,7 +486,7 @@ Json Settings::left_of(const Json& own) const {
     Json out = Json::object();
     if (own.is_object())
         for (const auto& [k, v] : own.members())
-            if (!sets(k) && !(k == "bed_type" && !bed.empty())) out.set(k, v);
+            if (!sets(k) && !(k == "bed_type" && !bed.empty()) && !(k == "print_sequence" && print_sequence)) out.set(k, v);
     return out;
 }
 
@@ -638,6 +716,7 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
         std::vector<std::vector<MeshP>> of;
         double filaments = 0;
     };
+    const bool by_object = is_by_object(print, process);
     const double extra_support = !slots.empty() && slots.back().support ? 1.0 : 0.0;
     std::vector<PlateKind> kinds;
     std::vector<Group> groups;
@@ -648,7 +727,9 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
         const std::optional<int> pinned = ov ? ov->plate : std::nullopt;
         const auto obj_slots = slots_of(obj);
         // Pieces pinned to the same explicit `plate_<piece>` share a plate even across colors; `own_slots` still reserves a prime tower when multiple filaments land together.
-        const PlateKind k = pinned ? PlateKind{obj.before, pinned, {}, std::nullopt} : PlateKind{obj.before, std::nullopt, materials_of(obj, slots), obj_slots.size() == 1 ? std::optional<double>(*obj_slots.begin()) : std::nullopt};
+        // In by-object mode, monochrome pieces of different colors in the same material print sequentially on one plate with a single swap per color instead of swapping every layer.
+        const std::optional<double> color_slot = !by_object && obj_slots.size() == 1 ? std::optional<double>(*obj_slots.begin()) : std::nullopt;
+        const PlateKind k = pinned ? PlateKind{obj.before, pinned, {}, std::nullopt} : PlateKind{obj.before, std::nullopt, materials_of(obj, slots), color_slot};
         auto at = std::find(kinds.begin(), kinds.end(), k);
         if (at == kinds.end()) {
             at = kinds.insert(kinds.end(), k);
@@ -690,17 +771,21 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
     };
     const double max_flush = std::fmax(FLUSH, purges.most());
     // Another make's tower is as wide on every plate, the widest any plate's asks, so each keeps that one's room.
+    // OrcaSlicer always disables the prime tower in by-object mode, so reserve no tower room and emit no tower coordinates.
     const bool orca_tower = !printer->bambu();
-    std::optional<double> own_width = orca_tower && max_filaments > 1 ? std::optional<double>(own_tower(thinnest, max_filaments, max_flush)) : std::nullopt;
+    const bool want_tower = !by_object && max_filaments > 1;
+    std::optional<double> own_width = orca_tower && want_tower ? std::optional<double>(own_tower(thinnest, max_filaments, max_flush)) : std::nullopt;
     for (const auto& [k, v] : print.changed)
         if (own_width && k == "prime_tower_width" && number_of(v) > *own_width) own_width = number_of(v);
     const double inset = orca_tower ? OWN_REACH : TOWER_INSET;
-    const std::optional<double> tower = own_width ? std::optional<double>(*own_width + 2 * OWN_REACH) : max_filaments > 1 ? std::optional<double>(tower_for(thinnest, nozzle, max_filaments, tower_depth(tallest(meshes_of)), max_flush)) : std::nullopt;
+    const std::optional<double> tower = !want_tower ? std::nullopt : own_width ? std::optional<double>(*own_width + 2 * OWN_REACH) : std::optional<double>(tower_for(thinnest, nozzle, max_filaments, tower_depth(tallest(meshes_of)), max_flush));
     // Printed one after another, each stands clear of the head printing the next.
-    const std::string* sequence = print.set_to("print_sequence");
-    const double gap = std::fmax(supports ? SUPPORT_GAP : GAP, sequence && *sequence == "by object" ? head_clearance(*printer) : 0);
+    const HeadClearance head = by_object ? head_clearance(*printer) : HeadClearance{};
+    const double gap = std::fmax(supports ? SUPPORT_GAP : GAP, head.radius);
     Laid laid;
     laid.placed.resize(rest.size());
+    std::vector<std::size_t> seq_rank(kept.size(), 0);
+    std::size_t next_rank = 0;
     int first = 0;
     // The room each crowded piece's plate kept for its tower, as laid.crowded lists them.
     std::vector<double> crowded_room;
@@ -712,7 +797,15 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
     bool any_pinned = false;
     for (const Group& g : groups) {
         const std::optional<double> room = !tower || g.filaments <= 1 ? std::nullopt : orca_tower ? tower : std::optional<double>(tower_for(thinnest, nozzle, g.filaments, tower_depth(tallest(g.of)), max_flush));
-        const Laid one = on_plates(g.of, printer->bed, room, inset, gap);
+        std::optional<std::vector<std::size_t>> seq;
+        if (by_object) {
+            std::vector<double> group_slots;
+            group_slots.reserve(g.of_kind.size());
+            for (const std::size_t r : g.of_kind) group_slots.push_back(primary_slot(objects[static_cast<std::size_t>(kept[static_cast<std::size_t>(rest[r])])]));
+            seq = sequential_order(g.of, group_slots, head);
+            for (const std::size_t idx : *seq) seq_rank[static_cast<std::size_t>(rest[g.of_kind[idx]])] = next_rank++;
+        }
+        const Laid one = on_plates(g.of, printer->bed, room, inset, gap, by_object, seq ? &*seq : nullptr, head.rod, head.lid);
         for (std::size_t i = 0; i < g.of_kind.size(); ++i) laid.placed[g.of_kind[i]] = {first + one.placed[i].plate, one.placed[i].at};
         if (tower)
             for (int p = 0; p < one.plates; ++p) laid.towers.push_back(room ? one.towers[static_cast<std::size_t>(p)] : std::array<double, 2>{width - *tower, depth - *tower});
@@ -903,6 +996,21 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
         if (!through) plan.unpaused.push_back(h);
     }
     for (auto& heights : plan.pauses) std::stable_sort(heights.begin(), heights.end(), [](const auto& a, const auto& b) { return cadeng::less_double(a.z, b.z); });
+    // OrcaSlicer prints by-object plates in model-instance order, so emit placed entries in sequential print order.
+    if (by_object && plan.placed.size() > 1) {
+        std::vector<std::size_t> order(plan.placed.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            const auto &pa = plan.placed[a], &pb = plan.placed[b];
+            if (pa.plate != pb.plate) return pa.plate < pb.plate;
+            if (pa.file || pb.file) return a < b;
+            return seq_rank[a] < seq_rank[b];
+        });
+        std::vector<PlatePlan::Placed> sorted;
+        sorted.reserve(plan.placed.size());
+        for (const std::size_t idx : order) sorted.push_back(std::move(plan.placed[idx]));
+        plan.placed = std::move(sorted);
+    }
     return plan;
 }
 

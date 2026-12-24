@@ -70,7 +70,7 @@ Overrides overrides_of(const Value& v) {
 }
 
 Settings settings_of(const Value& v) {
-    Settings s{string_of(v["material"]), string_of(v["supportMaterial"]), number_of(v["walls"]), number_of(v["infill"]), number_of(v["layerHeight"]), bool_of(v["singleColor"]), bool_of(v["brim"]), bool_of(v["supports"]), bool_of(v["ironing"]), bool_of(v["variableLayers"]), {}, counts_of(v["counts"]), overrides_of(v["overrides"]), string_of(v["process"]).value_or(""), string_of(v["bed"]).value_or(""), pairs_of(v["changed"]), {}};
+    Settings s{string_of(v["material"]), string_of(v["supportMaterial"]), string_of(v["printSequence"]), number_of(v["walls"]), number_of(v["infill"]), number_of(v["layerHeight"]), bool_of(v["singleColor"]), bool_of(v["brim"]), bool_of(v["supports"]), bool_of(v["ironing"]), bool_of(v["variableLayers"]), {}, counts_of(v["counts"]), overrides_of(v["overrides"]), string_of(v["process"]).value_or(""), string_of(v["bed"]).value_or(""), pairs_of(v["changed"]), {}};
     if (v["filaments"].is_object())
         for (const std::string_view k : v["filaments"].keys()) s.filaments.emplace(std::string(k), FilamentPick{string_of(v["filaments"][k]["preset"]).value_or(""), pairs_of(v["filaments"][k]["changed"])});
     for (std::size_t i = 0; v["pauses"].is_array() && i < v["pauses"].size(); ++i) s.pauses.push_back(v["pauses"][i].number());
@@ -92,6 +92,7 @@ Pairs asked_under(const Settings& settings, std::optional<bool> supports, std::o
     }
     if (supports) out.emplace_back("enable_support", *supports ? "1" : "0");
     if (brim) out.emplace_back("brim_type", *brim ? "outer_only" : "no_brim");
+    if (settings.print_sequence) out.emplace_back("print_sequence", *settings.print_sequence);
     return out;
 }
 
@@ -160,8 +161,9 @@ Resolved presets_of(const Value& input, const std::vector<FilamentIds>& catalog)
         return {{}, {}, {}, "slicer_settings: " + path + " is for the " + (*file)["printer"]["base"].string() + ", which the Bambu export does not print for: pick your printer on the Print tab"};
     }
     const auto release = box_release();
-    // What the person set on the Print tab, over the process, and the layers it makes of the process's.
+    // What the program and person set over the process, and the layers it makes of the process's.
     const auto set_over = [&](Presets p) {
+        if (settings.print_sequence && !settings.sets("print_sequence")) p.changed.set("print_sequence", *settings.print_sequence);
         if (settings.changed.empty()) return p;
         p.changed.merge(release ? as_preset(*release, printer->name, p.process, settings.changed) : Json(Json::Object(settings.changed.begin(), settings.changed.end())));
         for (const auto& [k, v] : settings.changed) {

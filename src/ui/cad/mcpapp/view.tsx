@@ -177,7 +177,7 @@ function McpAppView({ host }: { host: McpHost }) {
         </div>
       )}
       {!view.version ? (
-        <p className="px-3 py-3 text-meta text-muted-foreground">Its first version shows under the call that builds it.</p>
+        <p className="px-3 py-3 text-meta text-muted-foreground">Nothing is built yet: call build_project, then show_document.</p>
       ) : (
         <div className={cn("flex min-h-0", full ? "flex-1 flex-col md:flex-row" : "flex-col")}>
           <Seen state={state} className={cn("relative bg-[var(--viewport)]", full ? "min-h-0 min-w-0 flex-1" : "h-90")}>

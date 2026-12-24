@@ -19,9 +19,9 @@ import type { McpContext } from "./context";
 import { EDIT, json, READ_ONLY, viewAddress } from "./instructions";
 
 /**
- * MCP Apps view resource and UI-only `view_*` tools (`visibility: ["app"]`):
- * document view reads, document listing, slider edits, chunked file uploads,
- * 3D face/section pointing, and 3D ink annotations.
+ * MCP Apps view resource, model-facing `show_document`, and UI-only `view_*`
+ * tools (`visibility: ["app"]`): document view reads, document listing, slider
+ * edits, chunked file uploads, 3D face/section pointing, and 3D ink annotations.
  */
 
 const LISTED_IN_VIEW = 60;
@@ -97,13 +97,28 @@ function arrived(document: string, p: Chunk): { bytes: Uint8Array } | { from: nu
 }
 
 export function registerAppTools(server: McpServer, ctx: McpContext): void {
-  const { linkTo, bound, current, onDocument } = ctx;
+  const { linkTo, shownIn, bound, current, onDoc, onDocument } = ctx;
 
   server.registerResource(
     "view",
     viewAddress(),
-    { title: `${brand().name} in the chat`, description: `A document as ${brand().name} draws it in a chat, with its controls: the page a host draws under a call that opened it or made a version.`, mimeType: RESOURCE_MIME_TYPE },
+    { title: `${brand().name} in the chat`, description: `A document as ${brand().name} draws it in a chat, with its controls: the page a host draws under show_document or list_documents.`, mimeType: RESOURCE_MIME_TYPE },
     async (uri) => ({ contents: [{ uri: uri.href, mimeType: RESOURCE_MIME_TYPE, text: await mcpAppPage() }] }),
+  );
+
+  onDocument(
+    "show_document",
+    {
+      description: "Show the 3D part and sliders inline in chat. Call when ready to inspect, not on every build.",
+      inputSchema: z.object({}).strict(),
+      annotations: READ_ONLY,
+      ...shownIn,
+    },
+    onDoc(async () => {
+      const s = await current();
+      if (!s.history.length) return json({ ok: false, document: s.id, error: "nothing is built in this document yet: call build_project first, then show_document" }, true);
+      return json({ ok: true, document: s.id, ...(s.title ? { title: s.title } : {}), version: s.history.length, url: linkTo(s) });
+    }),
   );
 
   const drawn = async (s: Session, said?: string): Promise<AppView<CadStage>> => {

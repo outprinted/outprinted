@@ -135,7 +135,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
       expect([name, "document" in (inputSchema.properties ?? {}), (inputSchema.required ?? []).includes("document")]).toEqual([name, takes, takes && !either.includes(name)]);
     }
     expect(byName.inspect_file.inputSchema).toMatchObject({ type: "object", required: expect.arrayContaining(["path"]) });
-    for (const name of ["open_document", "list_documents", "history", "set_param", "revert", "set_title", "inspect_file", "add_file", "check_print"]) expect(byName[name]).toBeDefined();
+    for (const name of ["open_document", "show_document", "list_documents", "history", "set_param", "revert", "set_title", "inspect_file", "add_file", "check_print"]) expect(byName[name]).toBeDefined();
     // Generic file tools belong to the agent's own native tools in the workspace; only CAD-specific inspect_file + add_file stay on MCP.
     for (const gone of ["render_views", "fetch_url", "write_code", "edit_code", "read_code", "read_file", "write_file", "edit_file", "delete", "list_files", "grep"]) expect(byName[gone]).toBeUndefined();
     // library_docs({ kits: true }) searches the published kits.
@@ -144,7 +144,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     // tool that may change something (T3 Code before each call a chat's view makes, claude.ai before a
     // connector's) asks before no read, and lets no change by unasked. Sweeping renders a great many
     // times and changes nothing; a tool that says nothing is not read only, as MCP's default has it.
-    expect(Object.keys(byName).filter((name) => byName[name].annotations?.readOnlyHint)).toEqual(expect.arrayContaining(["look", "check_params", "check_motion", "check_print", "printer_status", "printer_camera", "compare_model", "inspect_file", "read_guide", "pointed", "view_document", "view_documents"]));
+    expect(Object.keys(byName).filter((name) => byName[name].annotations?.readOnlyHint)).toEqual(expect.arrayContaining(["look", "check_params", "check_motion", "check_print", "printer_status", "printer_camera", "compare_model", "inspect_file", "read_guide", "pointed", "show_document", "view_document", "view_documents"]));
     expect(JSON.stringify(tools).length).toBeLessThan(35_500);
     // Claude Code keeps the first 2,048 characters of a server's instructions
     // and drops the rest, so everything must fit; what shapes a part is read_guide's.
@@ -664,12 +664,12 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     await other.close();
   });
 
-  it("a chat that draws MCP Apps draws the document under the calls that open it or make a version, from a page that reads it and edits it by hand", async () => {
+  it("a chat that draws MCP Apps draws the document under show_document (and list_documents), not on every build or open, from a page that reads it and edits it by hand", async () => {
     const { other, call: on } = await connect();
     const byName = Object.fromEntries((await other.listTools()).tools.map((t) => [t.name, t]));
     const VIEW = `ui://${brand().id}/cad.html`;
-    for (const name of ["open_document", "build_project", "set_param", "revert"]) expect([name, byName[name]._meta]).toEqual([name, { ui: { resourceUri: VIEW }, "ui/resourceUri": VIEW }]);
-    for (const name of ["look", "inspect_file", "check_params", "history"]) expect([name, byName[name]._meta]).toEqual([name, undefined]);
+    expect(byName.show_document._meta).toEqual({ ui: { resourceUri: VIEW }, "ui/resourceUri": VIEW });
+    for (const name of ["open_document", "build_project", "set_param", "revert", "look", "inspect_file", "check_params", "history"]) expect([name, byName[name]._meta]).toEqual([name, undefined]);
     // The view's own, which every host that draws it keeps from the model (the ones that read say they are read only, above).
     for (const name of ["view_document", "view_documents", "view_edit", "view_add_file", "view_point", "view_annotate"]) expect([name, byName[name]._meta]).toEqual([name, { ui: { visibility: ["app"] } }]);
     // list_documents draws the view too, naming no document, and is the app Claude may open by itself (its "global entry point").
@@ -686,10 +686,14 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     expect(style).toMatch(/@font-face\{[^}]*src:url\(data:font\/woff2;base64,/);
 
     const id = text(await on("open_document", {})).document;
+    const beforeBuild = await on("show_document", {});
+    expect([beforeBuild.isError, text(beforeBuild)]).toEqual([true, { ok: false, document: id, error: "nothing is built in this document yet: call build_project first, then show_document" }]);
     const view = async (args: Record<string, unknown> = {}) => (await other.callTool({ name: "view_document", arguments: { document: id, ...args } })).structuredContent as unknown as import("../shared/types").AppView;
     expect(await view()).toMatchObject({ document: id, version: 0, url: `http://app.test/?session=${id}`, stage: {} });
     writeWs(on.workspace(), "main.py", CUBE);
     await on("build_project", { views: [] });
+    const shown = await on("show_document", {});
+    expect([shown.isError, text(shown)]).toEqual([false, { ok: true, document: id, version: 1, url: `http://app.test/?session=${id}` }]);
     // What it lists where no document is named: the person's documents, newest first, this one now it holds a program.
     expect(((await other.callTool({ name: "view_documents", arguments: {} })).structuredContent as { documents: Array<{ id: string }> }).documents[0].id).toBe(id);
     const drawn = await view();
@@ -821,7 +825,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     await agent.connect(b);
     const tools = (await agent.listTools()).tools;
     expect(tools.filter((t) => t._meta).map((t) => t.name)).toEqual([]);
-    for (const name of ["view_document", "open_document", "add_file"]) expect(tools.map((t) => t.name)).not.toContain(name);
+    for (const name of ["view_document", "show_document", "open_document", "add_file"]) expect(tools.map((t) => t.name)).not.toContain(name);
     expect(tools.map((t) => t.name)).toContain("read_guide");
     expect((await agent.listResources()).resources.filter((r) => r.uri.startsWith("ui://"))).toEqual([]);
     // Its opening hands it the core of the app's guide (agent/cad.ts): no client instructions, read_guide serves the app guide's topics, and the modeling-guide prompt its core.

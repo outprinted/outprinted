@@ -1,6 +1,6 @@
 # fixed texts
 server {brand} 1.1.0
-instructions sha256:5d55dc66d572f796d134f8750533b96548bbae170e9a5b41e80816d11140cee2 1569 chars
+instructions sha256:d3d61ed1efbf8d188f1ae1c0b110a29b24b07a035f8e5f5baad5afde889a4f18 1687 chars
 guide building sha256:49a1eb347e637c117585314ab86698c2df2102be3286662256dce15079922c92 425 chars
 guide document sha256:8d737d1e56ebadff59fee11954a39ec53a82cbd1439de8acfc39fb8b0cd5d3cb 3249 chars
 guide work sha256:255a0cebccaae34a104eaa441bbe770a365b29c8854eeeddd02b12149222eac3 2697 chars
@@ -23,17 +23,17 @@ guide print sha256:f7d51a1de9ccd5abfdead3310f52a2bc4ff1ed475046fc8f1f9d02e9bc2f1
 guide inventory sha256:1ad0408bc245a38feff5b4d79c1ba0868552a59c0b44d744a4c2d3e1c7927fa9 883 chars
 guide talking sha256:50e46cbdcd3a12c43b729550fd8e209cbae8a4c9d08e2a8a9ecdd0f1739c50b4 321 chars
 guide reporting sha256:b0f1ce621f4947d6194c56ddc0aed40bdbd7cc545cefb5461ebdd3ecaaa97be8 851 chars
-read_guide sha256:4b0737f1a9a5830c6451c3abcd75ff3b20caa43d7b21f91fe721a1896758b7ea 20520 chars
+read_guide sha256:08e1a732730a43a03646a467b062298d84015877c41f63bebc72aebd5183513d 20640 chars
 prompt modeling-guide sha256:f89b467f8922a239f639faa0e1e58d27093b195dde83eb7bcc53be96629fa56a 186 chars
 prompt fix sha256:b68e6ec4e70ad292d0c7cf7f334dcddd774a14af02ebf000d4af5f4f787e177e 223 chars
 prompt adversarial-review sha256:8b388ac1cd003507653de9fc3c85f322313e6f6ca0e2b095c5577a0f520a1aca 420 chars
 prompt shop sha256:0ddce0dbc5ad7f3eae9f30f921d9c5f3693e3a41ae5889f7e5f15a7310357330 377 chars
 prompt ams sha256:4bce49d165cef3276764404775031369cec1e3b9404abfe55df226e0eb07ea7d 223 chars
-prompt modeling-guide's text sha256:4b0737f1a9a5830c6451c3abcd75ff3b20caa43d7b21f91fe721a1896758b7ea 20520 chars
+prompt modeling-guide's text sha256:08e1a732730a43a03646a467b062298d84015877c41f63bebc72aebd5183513d 20640 chars
 resource templates sha256:a7a26a285f7966d988d7cadde3f6c6a54e76b1236c204d55c491a11ea646dc88 188 chars
 
 # tools over HTTP
-tool build_project description:99bec0d980c2402eaae6d9b0dea7692c6b56a7138288ee1212af73d7f72ab0cf schema:0b69683aa158cb6f042d95f7892f09ebb2e2c9bbdb7d796aaf67f52059a09360 {"destructiveHint":false,"openWorldHint":false}
+tool build_project description:99bec0d980c2402eaae6d9b0dea7692c6b56a7138288ee1212af73d7f72ab0cf schema:6f0bb7d59a9e4b6a3db686aad83322ec77743dbd0bca0bea5765d245af39c940 {"destructiveHint":false,"openWorldHint":false}
 tool check_params description:a7ce79799d98a09a3ec7b1e19c9c734ea6aa95fc92771c1588866ba7ba09325f schema:8f316858c4905b6b56a8883811b313ce05fa9346c595d9adbf863543ffa3d570 {"readOnlyHint":true,"openWorldHint":false}
 tool check_motion description:11559c65d7cb284fe31b465dba775c98feee20cb9b76161c99fa120180f1f9ff schema:f1d065ce10da6ae397b7f26968b4eba0e3ac03a8e5b362c339e4c8b1bae57bd8 {"readOnlyHint":true,"openWorldHint":false}
 tool check_print description:78367581afa018a6bbf7f16e0f783f801592e9324d4ac2d3b06fc0bb11ce4d8d schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
@@ -49,13 +49,13 @@ tool measure description:e856ec517af931ef9091fd39099e48fb07b0b827fd721a00be65911
 tool add_file description:9616e233091389ff0451d0781f1c68c2a5f78121369f3fdd5f99795952401315 schema:7bad77a9d179c4b4f44f49a5c319e91a6182714dbcefe465e8922d0e90b05011 {"destructiveHint":false,"openWorldHint":false}
 tool import_model description:beb5ce8d0b164d3a07ae1735a76844505ce8b523b0e4395488bd560bee94ec12 schema:d17fcce1753da2b5605f0dc14d3c9257c76422418c15c747c2aa36ef905832c5 {"destructiveHint":false,"openWorldHint":false}
 tool compare_model description:a8c67233946ca41261c841eadf81af56a82a63dfab76a09d3a68bfcb5a3b78e9 schema:10e5e9f3cedc10861dfb6776e63db222956b459c12dcc7e536bee97195bec870 {"readOnlyHint":true,"openWorldHint":false}
-tool set_param description:d4b8ab7825b14545c5731d158222321a6c63370ca9c7ca6ff37f6a15838abae4 schema:af54cd141600439962c7d14359dd2717f69cfcff385e0b0c592bb45b482610c8 {"destructiveHint":false,"openWorldHint":false}
+tool set_param description:d4b8ab7825b14545c5731d158222321a6c63370ca9c7ca6ff37f6a15838abae4 schema:382b4fa4af3ee8ae5dce36f16bb016d990bd0100b797daedced8ec0162487d1b {"destructiveHint":false,"openWorldHint":false}
 tool look description:69340129c4e2c7ae1c5189644fecd324f5115376d932dbe51a194f11ea2595bf schema:331e08a32a0cc65eec75dd794a2ee00572c856b59332034a72b241889117c0af {"readOnlyHint":true,"openWorldHint":false}
 tool read_drawings description:27d91decd1abfe8428e1c15e13e973ba4f5b67012087f5e916d8d40f1a99e1f9 schema:7ec68de7553436b23be96ad3c709cf230db4cd76815bea662faa203d464b2ff1 {"readOnlyHint":true,"openWorldHint":false}
 tool draw_on_part description:2d77354ccbc912e49f19ab41bb5f0da4eb147ab0d1b4f5d497da35116334f1e7 schema:29bde291af39cbfcc005c0fc3be67ff643682aa7b4ae3d61dc6d5f129a3c314b {"destructiveHint":false,"openWorldHint":false}
 tool history description:54b87e881000ce0054919534fc1a1c7245e34c8183cc248dcd8fab6b8a66c691 schema:335899473fd5e6e7a32b721816397686a4d6f718e775fdcefcd15daf9c2a4c97 {"readOnlyHint":true,"openWorldHint":false}
 tool compare_versions description:36bac4a2c65cf405c4a5551586e6840d2def7206795e5431d5971e186254d059 schema:097552970134acfa5d2b9d87cd70dcf91b4e01fdacafc566fc3a051122cb553a {"readOnlyHint":true,"openWorldHint":false}
-tool revert description:510de998690e71032e5a28010af5df3e6d32e04a3a9d8a52544939e5234fb728 schema:60fbbfcad5bc7c052e461dbeee0abdd20061d48451942b5da1dbb27ffc72b23e {"destructiveHint":false,"openWorldHint":false}
+tool revert description:510de998690e71032e5a28010af5df3e6d32e04a3a9d8a52544939e5234fb728 schema:cb3c0d729641759cee18ca88007b193a4101e518202be720f1d715e73e878313 {"destructiveHint":false,"openWorldHint":false}
 tool list_documents description:c6cb506b4c64c0ac85ac39720e837dfd32e8d69cb7f0105b818998847fdf59ac schema:cd2aa243398dcecb7b0b3c137c1d6b27f8d1bede24eefd57bf5c66394b6e867b {"readOnlyHint":true,"openWorldHint":false}
 tool read_document description:af08af267755ab1c6b09c56254be98ef63e72492d62f0cfb396d51ced5c7a8e6 schema:beebc9735b34ea93e9c3c28210e88359fa8ad1db039a2cd8aadc19756b93a836 {"readOnlyHint":true,"openWorldHint":false}
 tool project_status description:3875b8f2b380e2af107792d16a9b93b70743599f158c56c5f461a835a5c0fb41 schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
@@ -67,8 +67,9 @@ tool inventory description:07ad33df373a9e507d75f82f6a622d2f1f9481a33f94ebd5d2b58
 tool inspect_file description:2c8e6436b337c49989504b8d5567f7e81e9c499123c6ad2d93f92dd24d9ae5c7 schema:37357b2b999d025d60d6caf2710a8d75baf614453b991df01eb428353c67f35a {"readOnlyHint":true,"openWorldHint":false}
 tool read_guide description:591426d7482fbd0c28bddfae551104740a0baacc475410d3f7c49342060d6e29 schema:76281ee25ab705e4e717406b4be5bcac66be899f03c905da1c884658516d0442 {"readOnlyHint":true,"openWorldHint":false}
 tool set_title description:8af841f094ac3c14890240c1dfd7a05be7a3a04fb3b3f4d42c25de100b9d8c8d schema:740776b1dc6cea7ddc627d83bccd5ac098332d950044964aa33e146fc474b27c {"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
-tool open_document description:a674ceb06b15e12aaa6aaebb251bdbd1b521b953335e729846c565141c3ed8ff schema:7a13e5950f148120fda4b487a2668e0ca567b2f7a7a4bd85e83545d45ec83d27 {"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+tool open_document description:a674ceb06b15e12aaa6aaebb251bdbd1b521b953335e729846c565141c3ed8ff schema:6091cc10cde0d3d529f87be1eff2fc20722424e751d1db7ba72f2b5317aae6c4 {"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
 tool pointed description:eaeeb39e953a764da2fecb60ff08a3646631f2a8c15f50fbd535e5ba50bfd845 schema:a259924592a4304472fa27dc4337bb1535b9e83b1f883ffde655d5875cdf13c3 {"readOnlyHint":true,"openWorldHint":false}
+tool show_document description:d561f89e81ecd8cd34900ed00e285d2da91d1c50063bfbc5e9a26de8ffdd363d schema:069126b879f13f4c2a48e1545263da5846bd564d5347d18b8869c285c1ccd1ec {"readOnlyHint":true,"openWorldHint":false}
 tool view_document description:842a2ad1416d57220ae8a4039f2dd826dcadc2af57de8409e3c337596b38edb1 schema:bbbc5d41a2ea1ffb1e0fddefa1f10f91c94b957f68dc09952febc0ed05a81e9e {"readOnlyHint":true,"openWorldHint":false}
 tool view_documents description:27f33a86c8538b312b8152b98fd7d2e366b89d74f4c55141805759c631820d79 schema:54f095b9bccbc0c35ded2de230b30c4c242c4ac4f07122fe1804d22144f89785 {"readOnlyHint":true,"openWorldHint":false}
 tool view_edit description:5fc1876114c96ba59cd4c70c0c9e5b21834bda6a4d58cc6d0f316a42713cf725 schema:89738a895087e67bfc2a12851b509184d656a17e4bd6498ffb7eaad5b280e7fb {"destructiveHint":false,"openWorldHint":false}
@@ -79,6 +80,8 @@ tool view_annotate description:7f9cdda1ae1ed122f1fecd367e2b0f4bbb43ebe271745531e
 # part
 > open_document {}
 {"ok":true,"document":"<doc>","workspace":"<docs>/workspaces/<doc>","url":"http://app.test/?session=<doc>","lines":0,"rendered":false,"versions":0}
+> show_document {} (error)
+{"ok":false,"document":"<doc>","error":"nothing is built in this document yet: call build_project first, then show_document"}
 > build_project {}
 built version 1 — ok
 volume 8000 mm³ (8 cm³) · bounding box 20 × 20 × 20 mm, from (0, 0, 0) to (20, 20, 20) · center of mass (10, 10, 10)
@@ -87,6 +90,8 @@ parameters (1): size
 (pictures: isometric, top, front, left, section, bottom, back, right (section: Y = 0 mm, the half y ≥ 0 kept, seen face-on), tiled 4 across, each named under it.)
 next: when the part is what was asked for, export_model (3mf-bambu) — check_params, check_motion or check_print first where they matter.
 [image image/png 1452x588 pixels:cf1beeb6fad56584c3d8bfd180224ba01e680d4a512f5b60ada84c9d2daec0cd]
+> show_document {}
+{"ok":true,"document":"<doc>","version":1,"url":"http://app.test/?session=<doc>"}
 > build_project {"views":[]}
 built version 2 — ok
 volume 1000 mm³, -7000 since the last build · bounding box 10 × 10 × 10 mm (Δ -10, -10, -10), from (0, 0, 0) to (10, 10, 10) · center of mass (5, 5, 5)

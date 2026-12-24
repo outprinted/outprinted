@@ -24,7 +24,7 @@ async function answer(request: Request): Promise<DoorAnswer> {
   const runs = desktop?.runs;
   return {
     outside: outsideToolsReach(),
-    setup: { asked: s.asked, agent: s.agent, tools: s.tools },
+    setup: { asked: s.asked, agent: s.agent, tools: s.tools, ...(s.starAsked ? { starAsked: s.starAsked } : {}) },
     door: {
       address: mcpAt(request),
       tools: toolStates(connections),
@@ -41,7 +41,7 @@ function mcpAt(request: Request): string {
 }
 
 /** A POST's body, as far as it is one. */
-type Asked = { do?: unknown; tool?: unknown; command?: unknown; asked?: unknown; agent?: unknown; tools?: unknown; on?: unknown; told?: unknown };
+type Asked = { do?: unknown; tool?: unknown; command?: unknown; asked?: unknown; agent?: unknown; tools?: unknown; starAsked?: unknown; on?: unknown; told?: unknown };
 
 /** A version of the app's command, as npm has one. */
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -51,9 +51,9 @@ async function act(body: Asked, request: Request): Promise<Response> {
   const address = mcpAt(request);
   switch (body.do) {
     case "setup": {
-      if ([body.agent, body.tools].some((v) => v !== undefined && typeof v !== "boolean") || (body.asked !== undefined && body.asked !== true)) break;
-      const { agent, tools, asked } = body as { agent?: boolean; tools?: boolean; asked?: true };
-      changeSetup((s) => ({ ...s, ...(asked ? { asked } : {}), ...(agent !== undefined ? { agent } : {}), ...(tools !== undefined ? { tools } : {}) }));
+      if ([body.agent, body.tools].some((v) => v !== undefined && typeof v !== "boolean") || [body.asked, body.starAsked].some((v) => v !== undefined && v !== true)) break;
+      const { agent, tools, asked, starAsked } = body as { agent?: boolean; tools?: boolean; asked?: true; starAsked?: true };
+      changeSetup((s) => ({ ...s, ...(asked ? { asked } : {}), ...(agent !== undefined ? { agent } : {}), ...(tools !== undefined ? { tools } : {}), ...(starAsked ? { starAsked } : {}) }));
       return json(await answer(request));
     }
     case "connect": {
@@ -89,7 +89,7 @@ async function act(body: Asked, request: Request): Promise<Response> {
       return json(await answer(request));
     }
   }
-  return json({ error: "do is setup with asked, agent or tools; connect or disconnect with a tool, to connect it by the app's command its version too; runs on a place; reports on true or false; or telemetry on true or false, or told" }, 400);
+  return json({ error: "do is setup with asked, agent, tools or starAsked; connect or disconnect with a tool, to connect it by the app's command its version too; runs on a place; reports on true or false; or telemetry on true or false, or told" }, 400);
 }
 
 export const HANDLERS = handled({

@@ -13,6 +13,7 @@ import { countsSaid } from "@platform/shared/telemetry.ts";
 import { bridge } from "./bridge.ts";
 import type { Listing } from "./listing.ts";
 import { appAt, doing, NotAnswering, releaseAt, startApart } from "./running.ts";
+import { askForStar } from "./star.ts";
 import type { Client } from "./wire.ts";
 
 /**
@@ -39,6 +40,8 @@ export interface CommandApp {
   readonly agents: Agents;
   /** Whether the app at `origin` counts how it is used, once it kept what the person `asked` of that; none of one that never does. */
   readonly telemetry: (origin: string, asked?: TelemetryAsked) => Promise<Telemetry | undefined>;
+  /** Whether the person was never asked for a star on GitHub, which the app at `origin` then keeps that they are now: a no from one that cannot keep it. */
+  readonly starDue: (origin: string) => Promise<boolean>;
 }
 
 /** What came of it for each agent, in lines, and whether it `failed` for one. */
@@ -91,7 +94,7 @@ function progress() {
 }
 
 export async function runCommand(app: CommandApp, args: readonly string[] = process.argv.slice(2)): Promise<void> {
-  const { id, name } = brand();
+  const { id, name, repo } = brand();
   const [asked = "help", ...named] = args;
   const home = homeFolder();
   const control = controlAddress(home);
@@ -154,7 +157,9 @@ export async function runCommand(app: CommandApp, args: readonly string[] = proc
       const connected = came(await app.agents.connect(origin, named));
       const counts = await telemetry();
       if (counts?.on && !counts.told) await sayCounts();
-      if (connected) say(`${name} is ready at ${origin}. ${app.next}`);
+      if (!connected) return;
+      say(`${name} is ready at ${origin}. ${app.next}`);
+      await askForStar({ name, repo }, () => app.starDue(origin), say);
     },
     uninstall: async () => {
       // One that never came here is not downloaded to take out what it never wrote.

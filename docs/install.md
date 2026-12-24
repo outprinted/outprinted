@@ -29,6 +29,7 @@ Then start your agent again and ask it for a part.
 1. It downloads the app into `~/.outprinted` and starts it. With the desktop app installed, it uses that one.
 2. It adds outprinted to the MCP servers of each agent it finds, and changes nothing else in the file. An entry named `outprinted` that you wrote yourself is left as it is, and it says so.
 3. It tells you that it [counts how its tools are used](#what-it-sends), and how to turn that off.
+4. It asks once for a star on GitHub, by your `gh` login or in your browser. Enter means no.
 
 | Agent | Name | File |
 | --- | --- | --- |

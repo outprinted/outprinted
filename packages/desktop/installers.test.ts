@@ -1,49 +1,131 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type { AddressInfo } from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { writeInstallers } from "./installers.ts";
 import { packTarGz } from "./layers.ts";
-import { currentSystem, signManifestBytes } from "./manifest.ts";
+import { uninstallValues } from "./login.ts";
+import { currentSystem, signManifestBytes, type System } from "./manifest.ts";
+
+/** PowerShell, which runs install.ps1 on Linux and macOS too, where it is installed. */
+const PWSH = spawnSync("sh", ["-c", "command -v pwsh"], { encoding: "utf8" }).stdout?.trim();
+/** GitHub's machines have it, so there its tests run, or fail for want of it. */
+const NO_PWSH = process.platform === "win32" || (!PWSH && !process.env.CI);
 
 describe("desktop installers", () => {
   const sample = { id: "demoapp", name: "DemoApp", baseUrl: "https://downloads.demoapp.example" };
 
-  /** The installers as a release writes them for the sample app (publish.ts). */
-  const written = (extra: Partial<Parameters<typeof writeInstallers>[1]> = {}) => {
+  const scratch = () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "installers-"));
     onTestFinished(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+
+  /** The installers as a release writes them for the sample app (publish.ts), in `dir`. */
+  const written = (extra: Partial<Parameters<typeof writeInstallers>[1]> = {}, dir = scratch()) => {
     const { sh, ps1 } = writeInstallers(dir, { ...sample, ...extra });
     return { sh: NodeFS.readFileSync(sh, "utf8"), ps1: NodeFS.readFileSync(ps1, "utf8") };
   };
 
-  it("renders a valid POSIX sh installer for macOS arm64 and Linux x86_64 verifying Ed25519 manifest signatures and SHA-256", () => {
-    const { sh } = written();
-    expect(sh).toContain("DEMOAPP_DOWNLOADS_URL");
-    expect(sh).toContain("https://downloads.demoapp.example");
-    expect(sh).toContain("manifest.json");
-    expect(sh).toContain("manifest.json.sig");
-    expect(sh).toContain("BEGIN PUBLIC KEY");
-    expect(sh).toContain("active-node");
-    expect(sh).not.toContain("xattr -dr com.apple.quarantine");
-    expect(sh).toContain('mv "${DATA_DIR}.new" "$DATA_DIR"');
-    expect(sh).toContain("ELECTRON_RUN_AS_NODE=1");
-    expect(sh).toContain('rm -f "$APP_HOME/store/current.json"');
-    expect(sh).toContain("glibc 2.38");
-    if (process.platform !== "win32") {
-      const check = spawnSync("sh", ["-n"], { input: sh, encoding: "utf8" });
-      expect(check.status, check.stderr).toBe(0);
-    }
+  /** A program that runs the tests' own Node, so what the installers verify by it is verified. */
+  const NODE = `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`;
+  /** The app's program, which writes a line of how it was started in the file `STARTED` names. */
+  const APP = '#!/bin/sh\necho "${ELECTRON_RUN_AS_NODE:+as Node: }${*:-started}" >> "$STARTED"\n';
+
+  /**
+   * A release of the sample app in `dir`, laid out as the site serves it and signed by a key of its own: its Node and
+   * its desktop shell are of these files, by path, and what is not given is named in the manifest and not there.
+   */
+  const release = (dir: string, { system = currentSystem(), node, shell }: { system?: System; node: Record<string, string>; shell?: Record<string, string> }) => {
+    const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519");
+    const feed = NodePath.join(dir, "app");
+    const pack = (layer: string, hash: string, files: Record<string, string>) => {
+      const from = NodePath.join(dir, "files", layer);
+      for (const [path, text] of Object.entries(files)) {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(from, path)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(from, path), text, { mode: 0o755 });
+      }
+      return packTarGz(from, feed, `${layer}-${system}`, hash);
+    };
+    const absent = (layer: string, hash: string) => ({ file: `blobs/${layer}-${hash}-1.tar.gz`, hash, sha256: "0".repeat(64), size: 1 });
+    const packed = pack("node", "4fbc70540ed2", node);
+    const manifest = Buffer.from(
+      JSON.stringify(
+        {
+          schema: 1,
+          version: "2026.12.1",
+          publishedAt: "2026-12-22T00:00:00Z",
+          app: absent("app", "aaaaaaaaaaaa"),
+          systems: {
+            [system]: {
+              shell: shell ? pack("shell", "8f9faa63e938", shell) : absent(`shell-${system}`, "8f9faa63e938"),
+              node: packed,
+              engine: absent(`engine-${system}`, "bbbbbbbbbbbb"),
+              deps: absent(`deps-${system}`, "cccccccccccc"),
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json"), manifest);
+    const signed = (signature: string) => NodeFS.writeFileSync(NodePath.join(feed, "manifest.json.sig"), `${signature}\n`);
+    const sign = () => signed(signManifestBytes(manifest, privateKey.export({ type: "pkcs8", format: "pem" }) as string));
+    sign();
+    return {
+      publicKeyPem: publicKey.export({ type: "spki", format: "pem" }) as string,
+      pinnedNodes: { [system]: packed },
+      node: packed,
+      nodeArchive: NodePath.join(feed, packed.file),
+      sign,
+      forge: () => signed(Buffer.alloc(64, 7).toString("base64")),
+    };
+  };
+
+  const linesOf = (file: string) => (NodeFS.existsSync(file) ? NodeFS.readFileSync(file, "utf8").trimEnd().split("\n") : []);
+
+  it.skipIf(process.platform === "win32")("writes an install.sh that POSIX sh parses whole, the other systems' part of it too", () => {
+    const check = spawnSync("sh", ["-n"], { input: written().sh, encoding: "utf8" });
+    expect(check.status, check.stderr).toBe(0);
+  });
+
+  it.skipIf(process.platform !== "linux")("installs the app on Linux and starts it, and over one that is there, which it asks to quit, leaving nothing of it but its cached layers", async () => {
+    const dir = scratch();
+    const { publicKeyPem } = release(dir, { node: { "node/bin/node": NODE }, shell: { demoapp: APP, "resources/launcher.cjs": "" } });
+    const { sh } = written({ publicKeyPem, baseUrl: `file://${dir}` });
+    const home = NodePath.join(dir, "a home");
+    const started = NodePath.join(dir, "started");
+    NodeFS.mkdirSync(home);
+    const install = () => spawnSync("sh", [], { input: sh, encoding: "utf8", env: { ...process.env, HOME: home, XDG_DATA_HOME: undefined, STARTED: started } });
+    const share = NodePath.join(home, ".local", "share");
+    const installed = NodePath.join(share, "demoapp");
+
+    const first = install();
+    expect(first.status, first.stderr).toBe(0);
+    await expect.poll(() => linesOf(started)).toEqual(["started"]);
+    expect(NodeFS.realpathSync(NodePath.join(home, ".local", "bin", "demoapp"))).toBe(NodeFS.realpathSync(NodePath.join(installed, "demoapp")));
+
+    const store = NodePath.join(home, ".demoapp", "store");
+    NodeFS.writeFileSync(NodePath.join(installed, "of the last release"), "");
+    NodeFS.writeFileSync(NodePath.join(store, "current.json"), "{}");
+    const second = install();
+    expect(second.status, second.stderr).toBe(0);
+    await expect.poll(() => linesOf(started)).toEqual(["started", `as Node: ${installed}/resources/launcher.cjs --quit`, "started"]);
+    expect(NodeFS.readdirSync(share)).toEqual(["demoapp"]);
+    expect(NodeFS.readdirSync(installed).sort()).toEqual(["demoapp", "resources"]);
+    expect(NodeFS.readdirSync(store).sort()).toEqual(["active-node", "node"]);
   });
 
   it.skipIf(process.platform === "win32")("rejects Linux distros older than glibc 2.38 or musl early before invoking curl", () => {
     const { sh } = written();
     const runWithLdd = (lddOutput: string, exitCode = 0) => {
-      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "installer-glibc-"));
-      onTestFinished(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+      const dir = scratch();
       const bin = NodePath.join(dir, "bin");
       NodeFS.mkdirSync(bin);
       const curlCalled = NodePath.join(dir, "curl-called");
@@ -78,41 +160,11 @@ describe("desktop installers", () => {
   });
 
   it.skipIf(process.platform === "win32")("verifies Ed25519 manifest.json.sig before unpacking Node, rejects tampered manifests, and installs Node by its layer hash", () => {
-    const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519");
-    const pubPem = publicKey.export({ type: "spki", format: "pem" }) as string;
-    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
-    const { sh } = written({ publicKeyPem: pubPem });
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "installer-node-"));
-    onTestFinished(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
-    const feed = NodePath.join(dir, "app");
-    const files = NodePath.join(dir, "files");
-    NodeFS.mkdirSync(NodePath.join(files, "node", "bin"), { recursive: true });
-    NodeFS.writeFileSync(NodePath.join(files, "node", "bin", "node"), "");
-    const system = currentSystem();
-    const node = packTarGz(files, feed, `node-${system}`, "4fbc70540ed2");
-    const manifestBytes = Buffer.from(
-      JSON.stringify(
-        {
-          schema: 1,
-          version: "2026.12.1",
-          publishedAt: "2026-12-22T00:00:00Z",
-          app: { file: "blobs/app-aaaaaaaaaaaa-1.tar.gz", hash: "aaaaaaaaaaaa", sha256: "a".repeat(64), size: 1 },
-          systems: {
-            [system]: {
-              shell: { file: `blobs/shell-${system}-8f9faa63e938-1.tar.gz`, hash: "8f9faa63e938", sha256: "0".repeat(64), size: 1 },
-              node,
-              engine: { file: `blobs/engine-${system}-bbbbbbbbbbbb-1.tar.gz`, hash: "bbbbbbbbbbbb", sha256: "b".repeat(64), size: 1 },
-              deps: { file: `blobs/deps-${system}-cccccccccccc-1.tar.gz`, hash: "cccccccccccc", sha256: "c".repeat(64), size: 1 },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json"), manifestBytes);
+    const dir = scratch();
+    const { publicKeyPem, node, sign, forge } = release(dir, { node: { "node/bin/node": "" } });
+    const { sh } = written({ publicKeyPem });
     // Reject a forged signature before unpacking anything.
-    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json.sig"), `${Buffer.alloc(64, 7).toString("base64")}\n`);
+    forge();
     const badHome = NodePath.join(dir, "bad-home");
     const bad = spawnSync("sh", [], { input: sh, encoding: "utf8", env: { ...process.env, HOME: dir, DEMOAPP_HOME: badHome, DEMOAPP_DOWNLOADS_URL: `file://${dir}` } });
     expect(bad.status).not.toBe(0);
@@ -120,52 +172,19 @@ describe("desktop installers", () => {
     expect(NodeFS.existsSync(NodePath.join(badHome, "store", "active-node"))).toBe(false);
 
     // Valid Ed25519 signature unpacks Node into its hashed layer folder (then stops when the missing shell blob is fetched).
-    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json.sig"), `${signManifestBytes(manifestBytes, privPem)}\n`);
+    sign();
     const home = NodePath.join(dir, "home");
     const res = spawnSync("sh", [], { input: sh, encoding: "utf8", env: { ...process.env, HOME: dir, DEMOAPP_HOME: home, DEMOAPP_DOWNLOADS_URL: `file://${dir}` } });
     expect(res.status).not.toBe(0);
-    const program = NodePath.join(home, "store", "node", "4fbc70540ed2", "node", "bin", "node");
+    const program = NodePath.join(home, "store", "node", node.hash, "node", "bin", "node");
     expect(NodeFS.existsSync(program), res.stderr).toBe(true);
     expect(NodeFS.readFileSync(NodePath.join(home, "store", "active-node"), "utf8")).toBe(`${program}\n`);
   });
 
   it.skipIf(process.platform === "win32")("verifies manifest via SHA-256-pinned bootstrap Node when neither OpenSSL nor Node is on PATH", () => {
-    const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519");
-    const pubPem = publicKey.export({ type: "spki", format: "pem" }) as string;
-    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "installer-bootstrap-"));
-    onTestFinished(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
-    const feed = NodePath.join(dir, "app");
-    const files = NodePath.join(dir, "files");
-    NodeFS.mkdirSync(NodePath.join(files, "node", "bin"), { recursive: true });
-    // Real executable shim delegating to the test runner's Node so verify.cjs runs genuinely inside bootstrap Node.
-    NodeFS.writeFileSync(NodePath.join(files, "node", "bin", "node"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
-    const system = currentSystem();
-    const node = packTarGz(files, feed, `node-${system}`, "a1b2c3d4e5f6");
-    const { sh } = written({ publicKeyPem: pubPem, pinnedNodes: { [system]: { file: node.file, hash: node.hash, sha256: node.sha256 } } });
-
-    const manifestBytes = Buffer.from(
-      JSON.stringify(
-        {
-          schema: 1,
-          version: "2026.12.2",
-          publishedAt: "2026-12-22T00:00:00Z",
-          app: { file: "blobs/app-aaaaaaaaaaaa-1.tar.gz", hash: "aaaaaaaaaaaa", sha256: "a".repeat(64), size: 1 },
-          systems: {
-            [system]: {
-              shell: { file: `blobs/shell-${system}-8f9faa63e938-1.tar.gz`, hash: "8f9faa63e938", sha256: "0".repeat(64), size: 1 },
-              node,
-              engine: { file: `blobs/engine-${system}-bbbbbbbbbbbb-1.tar.gz`, hash: "bbbbbbbbbbbb", sha256: "b".repeat(64), size: 1 },
-              deps: { file: `blobs/deps-${system}-cccccccccccc-1.tar.gz`, hash: "cccccccccccc", sha256: "c".repeat(64), size: 1 },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json"), manifestBytes);
-    NodeFS.writeFileSync(NodePath.join(feed, "manifest.json.sig"), `${signManifestBytes(manifestBytes, privPem)}\n`);
+    const dir = scratch();
+    const { publicKeyPem, pinnedNodes, node, nodeArchive } = release(dir, { node: { "node/bin/node": NODE } });
+    const { sh } = written({ publicKeyPem, pinnedNodes });
 
     // Build a clean PATH containing POSIX tools and a LibreSSL stub, with neither OpenSSL 3 nor Node.js.
     const fakeBin = NodePath.join(dir, "shadow-bin");
@@ -183,13 +202,11 @@ describe("desktop installers", () => {
     const ok = spawnSync("sh", [], { input: sh, encoding: "utf8", env: { ...env, DEMOAPP_HOME: okHome } });
     expect(ok.status).not.toBe(0);
     expect(ok.stderr).not.toMatch(/signature verification failed|SHA-256 mismatch/i);
-    const program = NodePath.join(okHome, "store", "node", "a1b2c3d4e5f6", "node", "bin", "node");
+    const program = NodePath.join(okHome, "store", "node", node.hash, "node", "bin", "node");
     expect(NodeFS.existsSync(program), ok.stderr).toBe(true);
 
     // Tampered bootstrap Node archive is rejected by pinned SHA-256 BEFORE unpacking or running.
-    const archivePath = NodePath.join(feed, node.file);
-    const originalArchive = NodeFS.readFileSync(archivePath);
-    NodeFS.writeFileSync(archivePath, Buffer.concat([originalArchive, Buffer.from("tamper")]));
+    NodeFS.appendFileSync(nodeArchive, "tamper");
     const badHome = NodePath.join(dir, "bad-bootstrap-home");
     const bad = spawnSync("sh", [], { input: sh, encoding: "utf8", env: { ...env, DEMOAPP_HOME: badHome } });
     expect(bad.status).not.toBe(0);
@@ -197,36 +214,100 @@ describe("desktop installers", () => {
     expect(NodeFS.existsSync(NodePath.join(badHome, "store", "active-node"))).toBe(false);
   });
 
-  it("renders a Windows PowerShell installer verifying Ed25519 manifest signatures, swapping the full Electron shell directory, registering HKCU Uninstall as the app does, and containing no Velopack shims", () => {
-    const { ps1 } = written();
-    expect(ps1).toContain("$env:DEMOAPP_DOWNLOADS_URL");
-    expect(ps1).toContain("$ProgressPreference");
-    expect(ps1).toContain("https://downloads.demoapp.example");
-    expect(ps1).toContain("manifest.json");
-    expect(ps1).toContain("manifest.json.sig");
-    expect(ps1).toContain("Assert-ManifestSignature");
-    expect(ps1).toContain("BEGIN PUBLIC KEY");
-    expect(ps1).toContain("tar.exe");
-    expect(ps1).toContain("active-node");
-    expect(ps1).toContain("UTF8Encoding $false");
-    expect(ps1).not.toMatch(/Set-Content[^\n]*active-node[^\n]*-Encoding UTF8/);
-    expect(ps1).toContain("Get-FileHash -Algorithm SHA256");
-    expect(ps1).toContain("verify.cjs");
-    expect(ps1).not.toContain("-e $script");
-    expect(ps1).not.toContain("Unblock-File");
-    expect(ps1).toContain("$Win.node.hash -match '^[0-9a-fA-F]{8,64}$'");
-    expect(ps1).toContain("Move-Item -LiteralPath $InstallNew -Destination $InstallDir -Force");
-    expect(ps1).toContain('$UninstallKey = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\demoapp"');
-    expect(ps1).toContain('-Name "DisplayName" -Value "DemoApp"');
-    expect(ps1).toContain('-Name "DisplayVersion" -Value "$($Manifest.version)"');
-    expect(ps1).toContain('-Name "InstallLocation" -Value "$InstallDir"');
-    expect(ps1).toContain('-Name "DisplayIcon" -Value "$TargetExe,0"');
-    expect(ps1).toContain('-Name "UninstallString" -Value "`"$TargetExe`" --uninstall"');
-    expect(ps1).toContain('-Name "NoModify" -Value 1 -Type DWord');
-    expect(ps1).not.toContain("WScript.Shell");
-    expect(ps1).toContain('Remove-Item -LiteralPath (Join-Path $StoreDir "current.json")');
-    expect(ps1).not.toContain("Update.exe");
-    expect(ps1).not.toContain("sq.version");
-    expect(ps1).not.toContain("Velopack");
+  describe.skipIf(NO_PWSH)("install.ps1", () => {
+    /**
+     * A Windows of a kind for the script to run in: its folders in `dir`, the tar it has, no Node, and a registry whose
+     * keys are files, a line to each value, as Linux has none. `dir` is served over HTTP, and `install` is the one
+     * command a person runs.
+     */
+    const windows = async (dir: string) => {
+      const asked: string[] = [];
+      const server = NodeHttp.createServer((req, res) => {
+        asked.push(req.url!);
+        const file = NodePath.join(dir, req.url!);
+        if (!NodeFS.existsSync(file)) return void res.writeHead(404).end();
+        res.writeHead(200, { "content-type": file.endsWith(".gz") ? "application/gzip" : "text/plain; charset=utf-8" }).end(NodeFS.readFileSync(file));
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      onTestFinished(() => void server.close());
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      const at = (...path: string[]) => NodePath.join(dir, "pc", ...path);
+      for (const folder of ["Temp", "Local Data", "registry", "Windows/System32"]) NodeFS.mkdirSync(at(folder), { recursive: true });
+      NodeFS.symlinkSync(spawnSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).stdout.trim(), at("Windows", "System32", "tar.exe"));
+      const started = at("started");
+      const env = { PATH: "/usr/bin:/bin", HOME: at(), USERPROFILE: at(), LOCALAPPDATA: at("Local Data"), TMPDIR: at("Temp"), SystemRoot: at("Windows"), STARTED: started };
+      const command = `
+        New-PSDrive -Name HKCU -PSProvider FileSystem -Root '${at("registry")}' | Out-Null
+        function Set-ItemProperty($Path, $Name, $Value, $Type) { Add-Content -Path $Path -Value (ConvertTo-Json -Compress @($Name, $Value, "$Type")) }
+        try { irm ${url}/install.ps1 | iex } catch { [Console]::Error.WriteLine("$_"); exit 1 }`;
+      const install = (extra: Record<string, string> = {}) =>
+        new Promise<{ status: number; stderr: string }>((done) =>
+          execFile(PWSH || "pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], { env: { ...env, ...extra } }, (error, _, stderr) => done({ status: error ? Number(error.code ?? 1) : 0, stderr })),
+        );
+      return { url, at, asked, started, install };
+    };
+
+    it("installs the app and starts it, with the Uninstall entry the app writes, and over one that is there, which it asks to quit, leaving nothing of it but its cached layers", async () => {
+      const dir = scratch();
+      const { url, at, asked, started, install } = await windows(dir);
+      const { publicKeyPem, pinnedNodes, node } = release(dir, { system: "win32-x64", node: { "node/node.exe": NODE }, shell: { "DemoApp.exe": APP, "resources/app.asar": "" } });
+      written({ publicKeyPem, pinnedNodes, baseUrl: url }, dir);
+      const [installed, store] = [at("Local Data", "demoapp"), at(".demoapp", "store")];
+
+      const first = await install();
+      expect(first.status, first.stderr).toBe(0);
+      await expect.poll(() => linesOf(started)).toEqual(["started"]);
+      // The Node it verified the release by is the release's own, and is fetched once.
+      expect(asked.filter((path) => path.includes("/node-"))).toEqual([`/app/${node.file}`]);
+      expect(NodeFS.readFileSync(NodePath.join(store, "active-node"), "utf8")).toBe(`${NodePath.join(store, "node", node.hash, "node", "node.exe")}\n`);
+      const entry = () => linesOf(at("registry", "Software", "Microsoft", "Windows", "CurrentVersion", "Uninstall", "demoapp")).map((line) => JSON.parse(line) as unknown);
+      const values = uninstallValues({ program: NodePath.join(installed, "DemoApp.exe"), installDir: installed, version: "2026.12.1", name: "DemoApp" });
+      expect(entry()).toEqual(values.map(([name, data]) => [name, data, typeof data === "number" ? "DWord" : ""]));
+
+      NodeFS.writeFileSync(NodePath.join(installed, "of the last release"), "");
+      NodeFS.writeFileSync(NodePath.join(store, "current.json"), "{}");
+      asked.length = 0;
+      const second = await install();
+      expect(second.status, second.stderr).toBe(0);
+      await expect.poll(() => linesOf(started)).toEqual(["started", "--quit", "started"]);
+      expect(asked.filter((path) => path.includes("/node-"))).toEqual([]);
+      expect(NodeFS.readdirSync(at("Local Data"))).toEqual(["demoapp"]);
+      expect(NodeFS.readdirSync(installed).sort()).toEqual(["DemoApp.exe", "resources"]);
+      expect(NodeFS.readdirSync(store).sort()).toEqual(["active-node", "node"]);
+      expect(NodeFS.readdirSync(at("Temp")).filter((name) => name.startsWith("demoapp-install-"))).toEqual([]);
+    });
+
+    it("refuses a manifest whose signature is forged, and a Node to verify it by that is not the one pinned, before it installs anything", async () => {
+      const dir = scratch();
+      const { url, at, started, install } = await windows(dir);
+      const { publicKeyPem, pinnedNodes, nodeArchive, forge } = release(dir, { system: "win32-x64", node: { "node/node.exe": NODE }, shell: { "DemoApp.exe": APP } });
+      written({ publicKeyPem, pinnedNodes }, dir);
+      const refused = async (why: RegExp) => {
+        const { status, stderr } = await install({ DEMOAPP_DOWNLOADS_URL: url });
+        expect([status, stderr]).toEqual([1, expect.stringMatching(why)]);
+        expect([NodeFS.existsSync(at(".demoapp")), NodeFS.readdirSync(at("Local Data")), linesOf(started)]).toEqual([false, [], []]);
+      };
+      forge();
+      await refused(/signature verification failed/);
+      NodeFS.appendFileSync(nodeArchive, "tamper");
+      await refused(/SHA-256 mismatch/);
+    });
+
+    // What a run in PowerShell 7 cannot show, as 7 does it well.
+    it("is written for the PowerShell 5.1 a Windows comes with: none of 7's operators, no -Encoding UTF8, by which 5.1 starts a file with a BOM, nor its progress bar, which slows a download many times over", () => {
+      const { ps1 } = written();
+      // Every token, those of a `$( )` in a string too.
+      const command = `
+        function Write-Kinds($Tokens) { foreach ($t in $Tokens) { "$($t.Kind)"; if ($t.NestedTokens) { Write-Kinds $t.NestedTokens } } }
+        $tokens = $errors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errors)
+        Write-Kinds $tokens`;
+      const kinds = spawnSync(PWSH || "pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], { input: ps1, encoding: "utf8" }).stdout.split("\n");
+      expect(kinds).toContain("EndOfInput");
+      expect(kinds.filter((kind) => /^(Question|AndAnd|OrOr)/.test(kind))).toEqual([]);
+      expect(ps1).not.toMatch(/(Set-Content|Add-Content|Out-File)[^\n]*-Encoding UTF8/i);
+      expect(ps1).toContain('$ProgressPreference = "SilentlyContinue"');
+    });
   });
 });

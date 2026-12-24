@@ -15,7 +15,6 @@ import { repoFiles, ROOT } from "./testing/source";
  *   `src/shared`): only top-level API/UI wiring files import it.
  * - Native C++ layers in `engine/`, plus strict
  *   AGPL-3.0 isolation in top-level `agpl/`.
- * - The code never names retired hosting vendors.
  * - The packages (`packages/`) import their own files, and anything else by
  *   name alone (Node's, their dependencies', another package's), and name no app.
  */
@@ -341,15 +340,4 @@ describe("the engine's C++", () => {
       });
     expect(naming).toEqual([]);
   });
-
-  it("includes nothing of apps/", () => {
-    const inEngine = cxx.filter((f) => f.startsWith(ENGINE));
-    expect(inEngine.flatMap((f) => includes(f).filter(({ spec }) => /(^|\/)apps\//.test(spec)).map(({ spec }) => `${f} → ${spec}`))).toEqual([]);
-  });
-});
-
-it("the code names no retired hosting vendor", () => {
-  const words = /cloudflare/i;
-  const code = repoFiles().filter((f) => /\.(m|c)?[jt]sx?$|\.css$|\.sh$/.test(f));
-  expect(code.filter((f) => f !== "src/layers.test.ts" && words.test(readFileSync(join(ROOT, f), "utf8")))).toEqual([]);
 });

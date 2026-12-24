@@ -5,6 +5,7 @@ import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { beforeEach, describe, expect, it } from "vitest";
 import { brand } from "@platform/shared/built.ts";
+import { MARKS } from "./acp/marks";
 import { byCommand, configured, type Connected, type Connections, connectTool, disconnectTool, type Here, plainEntry, readdressTools, toolStates } from "./connect";
 
 /**
@@ -420,8 +421,9 @@ describe("the tools the door lists", () => {
   });
 
   it("says each tool's mark, the agent's, as the model picker draws them: Antigravity's by its program's name, and Cursor's", () => {
-    const marks = Object.fromEntries(toolStates(kept, home()).map((t) => [t.id, t.mark?.viewBox]));
-    expect(marks).toEqual({ claude: "0 0 24 24", codex: "0 0 24 24", cursor: "0 0 24 24", agy: "0 0 24 24", opencode: "0 0 24 24" });
+    const marks = Object.fromEntries(toolStates(kept, home()).map((t) => [t.id, t.mark]));
+    expect(marks).toEqual({ claude: MARKS.claude, codex: MARKS.codex, cursor: MARKS.cursor, agy: MARKS.agy, opencode: MARKS.opencode });
+    expect(new Set(Object.values(marks).map((mark) => mark?.body)).size).toBe(5);
   });
 
   it("finds a coding agent's command where its installer puts it, off the PATH, as Settings' Coding agents does", () => {

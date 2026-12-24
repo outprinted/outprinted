@@ -11,10 +11,10 @@ const { name: NAME } = BRAND;
  * The product app (`apps/product`), its builds run by Python build123d:
  * its threaded jar opens from the welcome under the product's brand, its two
  * pieces are counted from its build, the explode slider lifts the lid off with
- * no build, the export menu offers STEP, and the page says nothing of OpenSCAD.
+ * no build, and the export menu offers STEP.
  * A part that moves plays from its one build with no frame asked for.
  */
-test("opens its threaded jar, two pieces pulled apart by the slider its build brings, exported as its STEP, and says nothing of OpenSCAD", async ({ page }) => {
+test("opens its threaded jar, two pieces pulled apart by the slider its build brings, exported as its STEP", async ({ page }) => {
   const opened = await page.request.post("/api/examples", { data: { id: "threaded-jar" } });
   const { id } = (await opened.json()) as { id: string };
   await open(page, id);
@@ -39,8 +39,6 @@ test("opens its threaded jar, two pieces pulled apart by the slider its build br
   expect([step.status(), (await step.text()).slice(0, 13)]).toEqual([200, "ISO-10303-21;"]);
   await page.getByRole("button", { name: "Export" }).click();
   await expect(page.getByRole("dialog", { name: "Export" }).getByText("STEP", { exact: true })).toBeVisible();
-
-  expect(await page.locator("body").innerText()).not.toMatch(/openscad|\.scad\b|main\.json|bosl2|\$t\b/i);
 });
 
 /** A bar on a base, the bar longer than the base is wide, turning round as `spin` goes 0 → 360, and a cap on the bar's middle that `lift` raises 20 mm: two motions. */

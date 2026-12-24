@@ -286,18 +286,6 @@ describe("clean uninstall flow", () => {
 });
 
 describe("Linux AppArmor --no-sandbox POSIX sh wrapper", () => {
-  it("renders valid POSIX sh referencing the AppArmor userns sysctl and sibling binary", () => {
-    const script = renderLinuxWrapper("demoapp");
-    expect(script).toContain("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
-    expect(script).toContain("chrome-sandbox");
-    expect(script).toContain("--no-sandbox");
-    expect(script).toContain("demoapp-bin");
-    if (process.platform !== "win32") {
-      const check = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
-      expect(check.status, check.stderr).toBe(0);
-    }
-  });
-
   it.skipIf(process.platform === "win32")("passes --no-sandbox when AppArmor restricts userns without root-SUID chrome-sandbox, resolves symlinks, and omits it otherwise", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "desktop-linux-wrapper-"));
     onTestFinished(() => NodeFS.rmSync(root, { recursive: true, force: true }));

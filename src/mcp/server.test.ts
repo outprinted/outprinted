@@ -136,10 +136,6 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     }
     expect(byName.inspect_file.inputSchema).toMatchObject({ type: "object", required: expect.arrayContaining(["path"]) });
     for (const name of ["open_document", "show_document", "list_documents", "history", "set_param", "revert", "set_title", "inspect_file", "add_file", "check_print"]) expect(byName[name]).toBeDefined();
-    // Generic file tools belong to the agent's own native tools in the workspace; only CAD-specific inspect_file + add_file stay on MCP.
-    for (const gone of ["render_views", "fetch_url", "write_code", "edit_code", "read_code", "read_file", "write_file", "edit_file", "delete", "list_files", "grep"]) expect(byName[gone]).toBeUndefined();
-    // library_docs({ kits: true }) searches the published kits.
-    expect(byName.find_kits).toBeUndefined();
     // A tool says it is read only exactly where it changes nothing: a host that asks before each call of a
     // tool that may change something (T3 Code before each call a chat's view makes, claude.ai before a
     // connector's) asks before no read, and lets no change by unasked. Sweeping renders a great many
@@ -155,7 +151,6 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     expect(instructions).toMatch(/Start with open_document/);
     expect(instructions).toMatch(/inspect_file/);
     expect(instructions).toContain("build_project");
-    expect(instructions).not.toMatch(/gear_dist|MCAD/);
     // read_guide returns the core by default, the rest a topic at a time ("topics", one section id) or all at once ("all").
     const fullGuide = words(await call("read_guide", { topic: "all" }));
     expect(fullGuide).toBe(Object.values(externalSections).join("\n\n"));

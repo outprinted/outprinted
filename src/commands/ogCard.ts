@@ -1172,95 +1172,18 @@ function drawBrandLogo(canvas: Canvas, logo: Brand["logo"], x: number, y: number
 
 /* ------------------------------------------------------------ 3D showcase */
 
-/**
- * Classify pixels from `engine/cad/pictures.cpp` background (`#15171b`) and
- * perspective floor grid (`#1d2026` minor, `#2a2e36` major). Even pure-black
- * filament renders lighter on lit faces (lifted by DARK_FLOOR) and darker on
- * crease edges (`#0a0c10`), so it sits strictly outside this ramp.
- */
-function isEngineBgOrGrid(r: number, g: number, b: number, corner: Rgb): boolean {
-  if (Math.abs(r - corner[0]) <= 5 && Math.abs(g - corner[1]) <= 5 && Math.abs(b - corner[2]) <= 5) {
-    return true;
-  }
-  return (
-    r >= 19 &&
-    r <= 45 &&
-    g >= 21 &&
-    g <= 49 &&
-    b >= 25 &&
-    b <= 57 &&
-    g >= r - 1 &&
-    b >= g - 1 &&
-    g - r <= 6 &&
-    b - g <= 10
-  );
-}
+/** What the engine draws behind a part (engine/cad/pictures.cpp BACKGROUND, GRID_MINOR, GRID_MAJOR), as one number each. */
+const BACKDROP: readonly number[] = [0x15171b, 0x1d2026, 0x2a2e36];
 
-/**
- * Build a soft 0..1 backdrop mask for `img` by flood-filling background/grid
- * pixels from the image border, plus interior pockets that match the pure
- * `#15171b`..`#1d2026` backdrop (openings like wheel spokes or handle arches).
- * Keeping dark shadowed part faces out of this mask prevents studio backlight
- * tint from bleeding onto black-filament models.
- */
-function buildBackdropMask(img: DecodedImage, corner: Rgb): Float32Array {
+/** Whether the pixel at `p` is the engine's backdrop: its very colors, as a see-through part drawn over them is only a little lighter. */
+const isBackdrop = (rgba: Uint8Array, p: number): boolean => rgba[p + 3]! < 16 || BACKDROP.includes((rgba[p]! << 16) | (rgba[p + 1]! << 8) | rgba[p + 2]!);
+
+/** A soft 0..1 mask of the backdrop, seen through a part's openings too: no part's face is in it, so the studio's light tints none. */
+function buildBackdropMask(img: DecodedImage): Float32Array {
   const { width, height, rgba } = img;
   const total = width * height;
   const mask = new Uint8Array(total);
-  const queue = new Int32Array(total);
-  let head = 0;
-  let tail = 0;
-
-  const trySeed = (idx: number) => {
-    if (mask[idx]) return;
-    const p = idx * 4;
-    if (rgba[p + 3]! < 16 || isEngineBgOrGrid(rgba[p]!, rgba[p + 1]!, rgba[p + 2]!, corner)) {
-      mask[idx] = 1;
-      queue[tail++] = idx;
-    }
-  };
-
-  for (let x = 0; x < width; x++) {
-    trySeed(x);
-    trySeed((height - 1) * width + x);
-  }
-  for (let y = 1; y < height - 1; y++) {
-    trySeed(y * width);
-    trySeed(y * width + width - 1);
-  }
-
-  while (head < tail) {
-    const idx = queue[head++]!;
-    const x = idx % width;
-    const y = (idx - x) / width;
-    if (x > 0) trySeed(idx - 1);
-    if (x + 1 < width) trySeed(idx + 1);
-    if (y > 0) trySeed(idx - width);
-    if (y + 1 < height) trySeed(idx + width);
-  }
-
-  // Also include interior cutouts strictly matching the base background or minor grid (below dark-filament shadow range).
-  for (let i = 0; i < total; i++) {
-    if (mask[i]) continue;
-    const p = i * 4;
-    const r = rgba[p]!;
-    const g = rgba[p + 1]!;
-    const b = rgba[p + 2]!;
-    if (
-      r >= 20 &&
-      r <= 31 &&
-      g >= 22 &&
-      g <= 34 &&
-      b >= 26 &&
-      b <= 40 &&
-      g >= r &&
-      b >= g &&
-      g - r <= 4 &&
-      b - g <= 7
-    ) {
-      mask[i] = 1;
-    }
-  }
+  for (let i = 0; i < total; i++) mask[i] = isBackdrop(rgba, i * 4) ? 1 : 0;
 
   // Smooth one pixel around silhouettes so anti-aliased part edges transition cleanly without a harsh halo.
   const soft = new Float32Array(total);
@@ -1309,7 +1232,6 @@ function sampleBackdrop(mask: Float32Array, width: number, height: number, sx: n
 
 function detectPartBounds(img: DecodedImage): { minX: number; minY: number; maxX: number; maxY: number; meanLuma: number } {
   const { width, height, rgba } = img;
-  const corner: Rgb = [rgba[0] ?? 21, rgba[1] ?? 23, rgba[2] ?? 27];
   const rowCounts = new Int32Array(height);
   const colCounts = new Int32Array(width);
   let fgCount = 0;
@@ -1319,17 +1241,11 @@ function detectPartBounds(img: DecodedImage): { minX: number; minY: number; maxX
     const rowOff = y * width * 4;
     for (let x = 0; x < width; x++) {
       const i = rowOff + x * 4;
-      const a = rgba[i + 3]!;
-      if (a < 16) continue;
-      const r = rgba[i]!;
-      const g = rgba[i + 1]!;
-      const b = rgba[i + 2]!;
-      if (!isEngineBgOrGrid(r, g, b, corner)) {
-        rowCounts[y]!++;
-        colCounts[x]!++;
-        fgCount++;
-        lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      }
+      if (isBackdrop(rgba, i)) continue;
+      rowCounts[y]!++;
+      colCounts[x]!++;
+      fgCount++;
+      lumaSum += 0.2126 * rgba[i]! + 0.7152 * rgba[i + 1]! + 0.0722 * rgba[i + 2]!;
     }
   }
 
@@ -1417,7 +1333,7 @@ function sampleImage(img: DecodedImage, sx: number, sy: number, scale: number, o
 function compositePartShowcase(canvas: Canvas, img: DecodedImage): void {
   const bounds = detectPartBounds(img);
   const corner: Rgb = [img.rgba[0] ?? 21, img.rgba[1] ?? 23, img.rgba[2] ?? 27];
-  const backdrop = buildBackdropMask(img, corner);
+  const backdrop = buildBackdropMask(img);
   const partW = Math.max(1, bounds.maxX - bounds.minX + 1);
   const partH = Math.max(1, bounds.maxY - bounds.minY + 1);
   const partCx = (bounds.minX + bounds.maxX) * 0.5;

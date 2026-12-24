@@ -44,6 +44,7 @@ import {
 import type { PanelParam } from "../shared/types";
 import { filesOf } from "../store/project";
 import { renderOgCard } from "./ogCard";
+import { pictureCorner } from "./pictureCorner";
 import { hostOf, siteOrigin, toSite, type Unasked, withSiteDb } from "./site";
 
 /**
@@ -269,7 +270,7 @@ async function pageFiles(s: Session, chose: Chosen): Promise<{ files: Partial<Re
     made[file] = new Uint8Array(await new Response(exported.body as BodyInit).arrayBuffer());
   }
   const mesh = partOf(hardwareView(s) ?? s)!;
-  const [picture] = await inBox("pictures", mesh, { views: ["isometric"], width: 1200, height: 900 });
+  const [picture] = await inBox("pictures", mesh, { views: ["isometric"], corner: pictureCorner(made["part.glb"]!), width: 1200, height: 900 });
   if (!picture) return { refused: "the part's picture could not be made" };
   made["part.png"] = Buffer.from(picture.dataUrl.slice(picture.dataUrl.indexOf(",") + 1), "base64");
   const report = s.shown.report as CadReport;

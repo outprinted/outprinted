@@ -216,6 +216,16 @@ describe("branded social preview card (og.png)", () => {
     expect(Math.abs(rgb[centerIdx + 2]! - rgb[centerIdx]!)).toBeLessThan(12);
   });
 
+  it("lights no see-through part as if it were the backdrop it is drawn over", () => {
+    const at = (color: [number, number, number]) => {
+      const { width, rgb } = inspectRgbPng(renderOgCard(makeEnginePng(320, 240, { x0: 90, y0: 80, x1: 240, y1: 170, color }), { name: "Ear cup", size: [96, 96, 48], pieces: 1, sliders: [] }));
+      return rgb[(315 * width + 870) * 3 + 2]!;
+    };
+    // A clear dark cup over the backdrop, next to one as light as its grid's main lines.
+    expect(at([43, 44, 48])).toBeLessThan(60);
+    expect(at([42, 46, 54])).toBeGreaterThan(80);
+  });
+
   it("handles long titles, Unicode punctuation, emoji fallback, zero dimensions, single piece, and empty renders cleanly", () => {
     const emptyInput = makeEnginePng(240, 180);
     const out = renderOgCard(

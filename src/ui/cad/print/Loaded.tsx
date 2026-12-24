@@ -24,6 +24,23 @@ interface LoadedApiResponse {
   bridgeConfigured?: boolean;
 }
 
+function activePrint(data?: LoadedApiResponse): boolean {
+  const l = data?.loaded;
+  const code = l && "spools" in l ? l.state?.code : undefined;
+  return Boolean(code && ACTIVE_PRINT_CODES.has(code));
+}
+
+/**
+ * How long the server's answer holds (`until`), measured from `dataUpdatedAt`
+ * because React Query compares `dataUpdatedAt + staleTime` against `Date.now()`.
+ * Active prints stay at 2 s so tab switches pick up live progress immediately.
+ */
+function loadedStaleTime(data: LoadedApiResponse | undefined, dataUpdatedAt: number): number {
+  if (activePrint(data)) return 2_000;
+  const until = data?.until;
+  return typeof until === "number" ? Math.max(0, until - dataUpdatedAt) : 0;
+}
+
 /**
  * What is loaded in the printer (spools.ts), shared across the Print
  * tab, its live monitor, and the Inventory page via one React Query cache.
@@ -51,12 +68,8 @@ export function useLoaded(
     queryFn: () => getJson<LoadedApiResponse>(`/api/printer${qs}`),
     enabled,
     placeholderData: keepPreviousData,
-    staleTime: 2_000,
-    refetchInterval: (q) => {
-      const l = q.state.data?.loaded;
-      const code = l && "spools" in l ? l.state?.code : undefined;
-      return code && ACTIVE_PRINT_CODES.has(code) ? 2_500 : false;
-    },
+    staleTime: (q) => loadedStaleTime(q.state.data, q.state.dataUpdatedAt),
+    refetchInterval: (q) => (activePrint(q.state.data) ? 2_500 : false),
   });
   const refresh = async () => {
     const freshQs = new URLSearchParams({ fresh: "1" });

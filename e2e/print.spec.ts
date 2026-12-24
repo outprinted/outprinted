@@ -460,9 +460,11 @@ test("the printer's line is asked again once the server's answer no longer holds
     await expect(tab).toHaveCount(0);
   };
   await show();
+  // Advance past any short fallback staleTime (and past half of `until`) while still within `until`.
+  await page.clock.fastForward(35_000);
   await show();
   expect(reads).toBe(1);
-  await page.clock.fastForward(65_000);
+  await page.clock.fastForward(30_000);
   await show();
   await expect.poll(() => reads).toBe(2);
 });

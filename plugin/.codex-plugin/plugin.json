@@ -12,11 +12,20 @@
   "keywords": [
     "3d-printing",
     "cad",
+    "parametric-cad",
+    "text-to-cad",
+    "ai-cad",
     "build123d",
+    "orcaslicer",
+    "bambu-lab",
     "mcp",
     "mcp-server",
-    "parametric",
-    "slicer"
+    "stl",
+    "3mf",
+    "step",
+    "slicer",
+    "local-first",
+    "claude-3d-builds"
   ],
   "skills": "./skills/",
   "mcpServers": "./codex.mcp.json",

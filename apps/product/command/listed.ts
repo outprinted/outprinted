@@ -11,7 +11,24 @@ export const { brand, icon } = brandOf(resolve(import.meta.dirname, ".."));
 
 export const { license, engines } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { license: string; engines: { node: string } };
 
-export const KEYWORDS: readonly string[] = ["3d-printing", "cad", "build123d", "mcp", "mcp-server", "parametric", "slicer"];
+export const KEYWORDS: readonly string[] = [
+  "3d-printing",
+  "cad",
+  "parametric-cad",
+  "text-to-cad",
+  "ai-cad",
+  "build123d",
+  "orcaslicer",
+  "bambu-lab",
+  "mcp",
+  "mcp-server",
+  "stl",
+  "3mf",
+  "step",
+  "slicer",
+  "local-first",
+  "claude-3d-builds",
+];
 
 export const homepage = brand.domain && `https://${brand.domain}`;
 export const { repo } = brand;

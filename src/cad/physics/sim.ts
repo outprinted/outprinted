@@ -750,7 +750,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     return Math.max(1e-10, iCom + iPar);
   }
 
-  /** Generalized inertia (kg·m² for hinge, kg for slide) including coupled joints' reflected inertia. */
+  /** Generalized inertia (kg·m² for hinge, kg for slide) and damping reflected through all chained coupled joints. */
   function effectiveJointInertia(jb: JointBinding): { inertia: number; damping: number } {
     const baseOf = (b: JointBinding): { inertia: number; damping: number } => {
       const mjB = idToMj.get(b.decl.child);
@@ -765,24 +765,36 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     const own = baseOf(jb);
     let totalI = own.inertia;
     let totalD = own.damping;
-    for (const c of scene.couplings ?? []) {
-      if (c.error) continue;
-      const jDrv = jointById.get(c.driver);
-      const jFlw = jointById.get(c.follower);
-      if (!jDrv || !jFlw) continue;
-      const drvScale = jDrv.decl.kind === "hinge" ? DEG_TO_RAD : MM;
-      const flwScale = jFlw.decl.kind === "hinge" ? DEG_TO_RAD : MM;
-      const c1 = (c.ratio * flwScale) / drvScale;
-      if (!Number.isFinite(c1) || Math.abs(c1) < 1e-9) continue;
-      if (jDrv.decl.id === jb.decl.id) {
-        const other = baseOf(jFlw);
-        totalI += c1 * c1 * other.inertia;
-        totalD += c1 * c1 * other.damping;
-      } else if (jFlw.decl.id === jb.decl.id) {
-        const other = baseOf(jDrv);
-        const inv = 1 / c1;
-        totalI += inv * inv * other.inertia;
-        totalD += inv * inv * other.damping;
+    const seen = new Set<string>([jb.decl.id]);
+    const queue: Array<{ id: string; gain: number }> = [{ id: jb.decl.id, gain: 1 }];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const c of scene.couplings ?? []) {
+        if (c.error) continue;
+        const jDrv = jointById.get(c.driver);
+        const jFlw = jointById.get(c.follower);
+        if (!jDrv || !jFlw) continue;
+        const drvScale = jDrv.decl.kind === "hinge" ? DEG_TO_RAD : MM;
+        const flwScale = jFlw.decl.kind === "hinge" ? DEG_TO_RAD : MM;
+        const c1 = (c.ratio * flwScale) / drvScale;
+        if (!Number.isFinite(c1) || Math.abs(c1) < 1e-9) continue;
+        let nextJb: JointBinding | null = null;
+        let nextGain = 0;
+        if (jDrv.decl.id === cur.id && !seen.has(jFlw.decl.id)) {
+          nextJb = jFlw;
+          nextGain = cur.gain * c1;
+        } else if (jFlw.decl.id === cur.id && !seen.has(jDrv.decl.id)) {
+          nextJb = jDrv;
+          nextGain = cur.gain / c1;
+        }
+        if (nextJb && Number.isFinite(nextGain)) {
+          seen.add(nextJb.decl.id);
+          const other = baseOf(nextJb);
+          const g2 = nextGain * nextGain;
+          totalI += g2 * other.inertia;
+          totalD += g2 * other.damping;
+          queue.push({ id: nextJb.decl.id, gain: nextGain });
+        }
       }
     }
     return { inertia: Math.max(1e-10, totalI), damping: totalD };
@@ -1007,18 +1019,19 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       g.jointSmoothQ += Math.abs(dq) > maxDq ? Math.sign(dq) * maxDq : dq;
       const q = d.qpos[g.joint.qposAdr] ?? 0;
       const qd = d.qvel[g.joint.dofAdr] ?? 0;
-      const m = Math.max(1e-5, model.body_mass[g.mjBody] ?? 1e-3);
-      const jDamp = Math.max(0, g.joint.decl.damping);
+      // Include coupled reflected inertia and damping (e.g. dragging a rack coupled to a damped pinion).
+      const { inertia: mEff, damping: jDamp } = effectiveJointInertia(g.joint);
       const jStiff = Math.max(0, g.joint.decl.stiffness);
       const jFric = Math.max(0, g.joint.decl.frictionloss);
       const springRefM = g.joint.decl.springref * MM;
-      const kpStable = (0.15 * (m + jDamp * subDt)) / (subDt * subDt);
-      const kp = Math.min(kpStable, Math.max(m * 1400, jStiff * 4, jDamp * 25, jFric * 200));
-      const kdNeed = Math.max(0, 1.9 * Math.sqrt((kp + jStiff) * m) - jDamp);
-      const kd = Math.min((0.25 * m) / subDt, kdNeed);
+      const kpStable = (0.15 * (mEff + jDamp * subDt)) / (subDt * subDt);
+      const kp = Math.min(kpStable, Math.max(mEff * 1400, jStiff * 4, jDamp * 25, jFric * 200));
+      const kdNeed = Math.max(0, 1.9 * Math.sqrt((kp + jStiff) * mEff) - jDamp);
+      const kd = Math.min((0.25 * mEff) / subDt, kdNeed);
       const ff = jStiff * (g.jointSmoothQ - springRefM);
       const rawF = kp * (g.jointSmoothQ - q) - kd * qd + ff;
-      d.qfrc_applied[g.joint.dofAdr] = Math.max(-25, Math.min(25, rawF));
+      const fCap = Math.min(120, Math.max(25, jDamp * 0.25 + jStiff * 0.05 + jFric * 4));
+      d.qfrc_applied[g.joint.dofAdr] = Math.max(-fCap, Math.min(fCap, rawF));
       return;
     }
 
@@ -1074,8 +1087,14 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const rWorldM: Vec3 = [ptM[0] - comM[0], ptM[1] - comM[1], ptM[2] - comM[2]];
 
       const contactSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
-      const loadAlpha = Math.min(1, subDt / 0.04);
-      g.smoothCarriedMassKg += (contactSummary.carriedMassKg - g.smoothCarriedMassKg) * loadAlpha;
+      // Asymmetric load filter: ramp smoothly upward over 40 ms when picking up load, but drop instantaneously when
+      // a payload slides off or unloads so residual carried-load compensation never launches a light part into the air.
+      if (contactSummary.carriedMassKg <= g.smoothCarriedMassKg) {
+        g.smoothCarriedMassKg = contactSummary.carriedMassKg;
+      } else {
+        const loadAlpha = Math.min(1, subDt / 0.04);
+        g.smoothCarriedMassKg += (contactSummary.carriedMassKg - g.smoothCarriedMassKg) * loadAlpha;
+      }
       const supportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
 
       if (!g.orientLocked) {
@@ -1236,8 +1255,12 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
     // Articulated handle/lever lift: Jacobian `mj_jac * qvel` + true subtree mass + carried payloads inside the container.
     const artSummary = g.freeRoot ? bodyContactSummary(g.mjBody) : { supportedFromBelow: false, carriedMassKg: 0 };
-    const artAlpha = Math.min(1, subDt / 0.04);
-    g.smoothCarriedMassKg += (artSummary.carriedMassKg - g.smoothCarriedMassKg) * artAlpha;
+    if (artSummary.carriedMassKg <= g.smoothCarriedMassKg) {
+      g.smoothCarriedMassKg = artSummary.carriedMassKg;
+    } else {
+      const artAlpha = Math.min(1, subDt / 0.04);
+      g.smoothCarriedMassKg += (artSummary.carriedMassKg - g.smoothCarriedMassKg) * artAlpha;
+    }
     const artSupportedMassKg = g.actualMassKg + g.smoothCarriedMassKg;
     const errM: Vec3 = [
       g.smoothTargetMm[0] * MM - ptM[0],
@@ -1306,36 +1329,48 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
-    // Subdivide stiff-sprung or high-speed limited hinge/slide joints so spring resonance and stops stay accurate.
+    // Subdivide stiff-sprung or high-speed limited hinge/slide joints ONLY when active/moving so
+    // preloaded buttons resting motionless against their stop stay fast (sub=1) instead of 20x slower.
     for (const jb of jointBindings) {
       if (jb.decl.kind === "ball") continue;
       const childMj = idToMj.get(jb.decl.child);
       if (childMj === undefined) continue;
-      const scale = jb.decl.kind === "hinge" ? DEG_TO_RAD : MM;
+      const isHinge = jb.decl.kind === "hinge";
+      const scale = isHinge ? DEG_TO_RAD : MM;
       const arm = Math.max(0, model.dof_armature?.[jb.dofAdr] ?? 0);
       const effI =
-        (jb.decl.kind === "hinge"
-          ? hingeAxisInertiaKgM2(childMj, jb.mjJnt)
-          : Math.max(1e-5, model.body_mass[childMj] ?? 1e-3)) + arm;
+        (isHinge ? hingeAxisInertiaKgM2(childMj, jb.mjJnt) : Math.max(1e-5, model.body_mass[childMj] ?? 1e-3)) + arm;
       const q = d.qpos[jb.qposAdr] ?? 0;
       const qd = d.qvel[jb.dofAdr] ?? 0;
       const springRefSi = jb.decl.springref * scale;
-      if (jb.decl.stiffness > 0) {
+      const driven =
+        (jointDriveState !== null && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) ||
+        (motorDriveState !== null && motorDriveState.ticksLeft > 0 && motorDriveState.jb.dofAdr === jb.dofAdr) ||
+        grabState?.joint?.dofAdr === jb.dofAdr;
+      const velTol = isHinge ? 0.05 : 0.005;
+      const posTol = isHinge ? 0.01 : 0.0005;
+      const lo = jb.decl.range ? jb.decl.range[0] * scale : -Infinity;
+      const hi = jb.decl.range ? jb.decl.range[1] * scale : Infinity;
+      const restingAtStop =
+        jb.decl.range !== null &&
+        ((q <= lo + posTol && springRefSi <= lo + posTol) || (q >= hi - posTol && springRefSi >= hi - posTol));
+      const restingAtEq = Math.abs(q - springRefSi) <= posTol;
+      const activeJoint = driven || Math.abs(qd) > velTol || (!restingAtStop && !restingAtEq);
+
+      if (jb.decl.stiffness > 0 && activeJoint) {
         const omegaN = Math.sqrt(jb.decl.stiffness / Math.max(1e-10, effI));
         if (omegaN * baseDt > 0.25) {
           sub = Math.min(32, Math.max(sub, Math.ceil((omegaN * baseDt) / 0.25)));
         }
       }
-      if (!jb.decl.range) continue;
-      const lo = jb.decl.range[0] * scale;
-      const hi = jb.decl.range[1] * scale;
+      if (!jb.decl.range || !activeJoint) continue;
       let accelPred = jb.decl.stiffness > 0 ? Math.abs(jb.decl.stiffness * (q - springRefSi)) / effI : 0;
       if (jointDriveState && jointDriveState.ticksLeft > 0 && jointDriveState.dofAdr === jb.dofAdr) {
         accelPred += Math.abs(jointDriveState.force) / effI;
       }
       const qdPred = Math.abs(qd) + accelPred * baseDt;
       const stepQ = qdPred * baseDt;
-      const tolQ = jb.decl.kind === "hinge" ? 0.01 : 0.00015;
+      const tolQ = isHinge ? 0.01 : 0.00015;
       const distNearest = Math.max(0, Math.min(q - lo, hi - q));
       if (stepQ > Math.max(tolQ, distNearest * 0.4)) {
         sub = Math.min(32, Math.max(sub, Math.ceil(stepQ / tolQ)));
@@ -1406,10 +1441,14 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           d.qfrc_applied[jb.dofAdr] = applied;
 
           // Stall requires effort near saturation, significant lag from target, speed well below commanded `speedSi`,
-          // AND staying pinned within a narrow band (so a heavy platter turning around after overshoot does not false-stall).
+          // negligible forward acceleration vs `applied / effI` (so heavy flywheels freely accelerating at low torque
+          // never false-stall), AND staying pinned within a narrow band.
           const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
           const stallMoveTol = isHinge ? 1.0 * DEG_TO_RAD : 0.3 * MM;
           const stallVelTol = Math.min(isHinge ? 0.15 : 0.005, 0.25 * md.speedSi);
+          const qacc = d.qacc[jb.dofAdr] ?? 0;
+          const freeAccel = Math.abs(applied) / Math.max(1e-10, effI);
+          const acceleratingFreely = applied * qacc > 0 && Math.abs(qacc) > 0.2 * freeAccel;
           if (Math.abs(md.targetQ - q) <= stallErrTol) {
             md.saturatedTicks = 0;
             md.stallAnchorQ = q;
@@ -1417,7 +1456,8 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           } else {
             const isStallingNow =
               Math.abs(applied) >= 0.9 * md.maxEffort &&
-              Math.abs(qd) < stallVelTol;
+              Math.abs(qd) < stallVelTol &&
+              !acceleratingFreely;
             if (isStallingNow) {
               if (md.saturatedTicks <= 0 || Math.abs(q - md.stallAnchorQ) > stallMoveTol) {
                 md.stallAnchorQ = q;
@@ -1427,7 +1467,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
               if (md.saturatedTicks >= 100) md.stalled = true;
             } else {
               md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
-              if (Math.abs(q - md.stallAnchorQ) > stallMoveTol * 2) md.stalled = false;
+              if (Math.abs(q - md.stallAnchorQ) > stallMoveTol * 2 || acceleratingFreely) md.stalled = false;
             }
           }
         }
@@ -2097,14 +2137,44 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         ? [d.xpos[targetMj * 3]! * 1000, d.xpos[targetMj * 3 + 1]! * 1000, d.xpos[targetMj * 3 + 2]! * 1000]
         : [0, 0, 0];
 
-    const holderBodies: Array<{ mjIdx: number; bounds: ReturnType<typeof computeBodyLocalBoundsMm> }> = [];
+    const isPointInHolder = (
+      pt: Vec3,
+      worldM: readonly number[],
+      bounds: ReturnType<typeof computeBodyLocalBoundsMm>,
+    ) => {
+      const loc = toLocalMm(worldM, pt);
+      return (
+        loc[0] >= bounds.minX - 6 &&
+        loc[0] <= bounds.maxX + 6 &&
+        loc[1] >= bounds.minY - 6 &&
+        loc[1] <= bounds.maxY + 6 &&
+        loc[2] >= bounds.minZ - 4 &&
+        loc[2] <= bounds.maxZ + 120
+      );
+    };
+
+    const allCadHolders: Array<{ mjIdx: number; bounds: ReturnType<typeof computeBodyLocalBoundsMm> }> = [];
     if (targetBody) {
       const mIdx = idToMj.get(targetBody.id);
-      if (mIdx !== undefined) holderBodies.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
+      if (mIdx !== undefined) allCadHolders.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
     } else {
       for (const b of scene.bodies) {
         const mIdx = idToMj.get(b.id);
-        if (mIdx !== undefined) holderBodies.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
+        if (mIdx !== undefined) allCadHolders.push({ mjIdx: mIdx, bounds: computeBodyLocalBoundsMm(model, mIdx) });
+      }
+    }
+
+    // For prop-targeted trials, lock each prop to the CAD body holding it at trial start (e.g. a shelf,
+    // NOT a separate desk 55 mm below it) so falling off a shelf onto another body is not counted as retained.
+    const propStartHolders = new Map<string, Array<{ mjIdx: number; bounds: ReturnType<typeof computeBodyLocalBoundsMm> }>>();
+    if (!targetBody && scene.props.length > 0 && allCadHolders.length > 0) {
+      const initFrames = allCadHolders.map((h) => ({ h, worldM: bodyWorldMatrixMm(d, h.mjIdx) }));
+      for (const p of scene.props) {
+        const mjIdx = idToMj.get(p.id);
+        if (mjIdx === undefined) continue;
+        const pt: Vec3 = [d.xpos[mjIdx * 3]! * 1000, d.xpos[mjIdx * 3 + 1]! * 1000, d.xpos[mjIdx * 3 + 2]! * 1000];
+        const containing = initFrames.filter(({ h, worldM }) => isPointInHolder(pt, worldM, h.bounds)).map(({ h }) => h);
+        if (containing.length > 0) propStartHolders.set(p.id, containing);
       }
     }
 
@@ -2191,32 +2261,19 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     let retainedProps: number | null = null;
     if (scene.props.length > 0) {
       let kept = 0;
-      const holderFrames = holderBodies.map((h) => ({
-        worldM: bodyWorldMatrixMm(d, h.mjIdx),
-        bounds: h.bounds,
-      }));
+      const frameByMj = new Map<number, number[]>();
+      for (const h of allCadHolders) frameByMj.set(h.mjIdx, bodyWorldMatrixMm(d, h.mjIdx));
       scene.props.forEach((p) => {
         const mjIdx = idToMj.get(p.id);
         if (mjIdx === undefined) return;
-        const xNow = d.xpos[mjIdx * 3]! * 1000;
-        const yNow = d.xpos[mjIdx * 3 + 1]! * 1000;
-        const zNow = d.xpos[mjIdx * 3 + 2]! * 1000;
+        const pt: Vec3 = [d.xpos[mjIdx * 3]! * 1000, d.xpos[mjIdx * 3 + 1]! * 1000, d.xpos[mjIdx * 3 + 2]! * 1000];
         const zBottom = propBottomZMm(d, mjIdx, p);
         // Must stay elevated off the world floor (0.4 mm handles thin 1-2 mm printed tray floors cleanly)
-        // AND remain inside the holder CAD body's (or any CAD body's, when the trial targeted a prop) oriented local 3D footprint.
+        // AND remain inside its holder CAD body's oriented local 3D footprint.
         let inHolder = zBottom > scene.floorZ + 0.4;
-        if (inHolder && holderFrames.length > 0) {
-          inHolder = holderFrames.some(({ worldM, bounds }) => {
-            const loc = toLocalMm(worldM, [xNow, yNow, zNow]);
-            return (
-              loc[0] >= bounds.minX - 6 &&
-              loc[0] <= bounds.maxX + 6 &&
-              loc[1] >= bounds.minY - 6 &&
-              loc[1] <= bounds.maxY + 6 &&
-              loc[2] >= bounds.minZ - 4 &&
-              loc[2] <= bounds.maxZ + 120
-            );
-          });
+        const holders = targetBody ? allCadHolders : (propStartHolders.get(p.id) ?? allCadHolders);
+        if (inHolder && holders.length > 0) {
+          inHolder = holders.some((h) => isPointInHolder(pt, frameByMj.get(h.mjIdx)!, h.bounds));
         }
         if (inHolder) kept++;
       });

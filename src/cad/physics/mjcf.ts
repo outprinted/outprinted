@@ -91,7 +91,13 @@ function serializePrimitiveGeom(
   return `<geom name="${escapeAttr(name)}" type="sphere" pos="${fmtVec(relPos, MM)}" size="${fmt(prim.radius * MM)}"${frAttr}/>`;
 }
 
-function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolean, timestep: number): string {
+function serializeJointTag(
+  j: DeclaredJoint,
+  childRestPos: Vec3,
+  coupled: boolean,
+  timestep: number,
+  childBody: CompiledBody,
+): string {
   const relAnchor = sub3(j.anchor, childRestPos);
   const attrs: string[] = [
     `name="${escapeAttr(j.id)}"`,
@@ -116,12 +122,23 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolea
     attrs.push(`stiffness="${fmt(j.stiffness)}"`, `springref="${fmt(j.springref * refScale)}"`);
   }
   if (j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`);
-  // On coupled 1-DOF joints, MuJoCo computes constraint pre-accelerations with bare `M` while implicitfast integrates
-  // with `M + dt*D + dt^2*K`. Adding matching stabilizing armature keeps `dt*D/M_eff < 1` so coupled light pinions
-  // never pump positive energy at default damping.
-  if (coupled && j.kind !== "ball") {
-    const arm = Math.max(0, j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5);
-    if (arm > 1e-12) attrs.push(`armature="${fmt(arm)}"`);
+  // MuJoCo computes constraint pre-accelerations using bare `M` while implicitfast integrates with `M + dt*D + dt^2*K`.
+  // Stabilize coupled joints AND limited stiff-sprung micro-joints whenever implicit `dt*D + dt^2*K` exceeds bare inertia
+  // so coupled gears stay tight and preloaded micro-buttons rest calmly at sub=1 instead of chattering or pumping energy.
+  if (j.kind !== "ball") {
+    const implicitDiag = j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5;
+    if (coupled) {
+      const minArm = j.kind === "hinge" ? 1e-6 : 1e-4;
+      attrs.push(`armature="${fmt(Math.max(minArm, implicitDiag))}"`);
+    } else if (j.range && implicitDiag > 0) {
+      const baseI =
+        j.kind === "slide"
+          ? Math.max(1e-5, childBody.massG * 1e-3)
+          : Math.max(1e-10, Math.min(...childBody.diagInertiaGmm2) * 1e-9);
+      if (implicitDiag > 0.5 * baseI) {
+        attrs.push(`armature="${fmt(implicitDiag - 0.5 * baseI)}"`);
+      }
+    }
   }
   return `<joint ${attrs.join(" ")}/>`;
 }
@@ -206,7 +223,7 @@ export function compileMjcf(
 
     const j = jointByChild.get(b.id);
     if (j) {
-      lines.push(`${pad}  ${serializeJointTag(j, b.restPos, coupledJointIds.has(j.id), scene.timestep)}`);
+      lines.push(`${pad}  ${serializeJointTag(j, b.restPos, coupledJointIds.has(j.id), scene.timestep, b)}`);
     } else if (!b.fixed) {
       lines.push(`${pad}  <freejoint/>`);
     }
@@ -334,7 +351,7 @@ export function compileMjcf(
       `    </fixed>`,
     );
     equalityLines.push(
-      `    <tendon name="${escapeAttr(c.id)}" tendon1="${escapeAttr(tName)}" polycoef="${fmt(c0)} 0 0 0 0" solref="0.004 1" solimp="0.95 0.995 0.001 0.5 2"/>`,
+      `    <tendon name="${escapeAttr(c.id)}" tendon1="${escapeAttr(tName)}" polycoef="${fmt(c0)} 0 0 0 0" solref="0.004 1" solimp="0.99 0.9998 0.0002 0.5 2"/>`,
     );
   }
 

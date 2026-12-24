@@ -266,7 +266,7 @@ def joint(
 
 def couple(driver, follower, *, ratio, offset=0.0, label=None):
     """
-    Kinematically couple two 1-DOF joints (`hinge` or `slide`) via MuJoCo `<equality><joint>`:
+    Kinematically couple two 1-DOF joints (`hinge` or `slide`) via a MuJoCo fixed tendon equality (`<tendon><fixed>` + `<equality><tendon>`):
     `q_follower = offset + ratio * q_driver`.
     `driver` and `follower` may be joint IDs returned by `joint()`, rigid body IDs, or CAD parts.
     For external spur gears (z_driver driving z_follower), `ratio = -z_driver / z_follower`
@@ -296,7 +296,7 @@ def couple(driver, follower, *, ratio, offset=0.0, label=None):
 
 
 def contact_pair(a, b, *, friction=None, margin=0.0):
-    """Explicitly enable a MuJoCo contact pair between rigid bodies `a` and `b` (including parent-child bodies)."""
+    """Explicitly enable a MuJoCo contact pair between rigid bodies or props `a` and `b` (including parent-child bodies)."""
     st = _state()
     st["pairs"].append({"a": a, "b": b, "friction": _friction(friction), "margin": _finite(margin, "margin")})
 

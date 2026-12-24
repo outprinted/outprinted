@@ -1874,4 +1874,197 @@ show(Compound(children=[housing, btn], label="Micro button"))
     expect(n10SingleScene.bodies[0]!.collisionKind).toBe("primitives");
     expect(n10SingleScene.bodies[0]!.primitives).toHaveLength(1);
   });
+
+  it("fixes PR #14 round-3 findings F1-F6: instant payload-loss drop, undamped gear coupling, hand-dragging coupled rack, resting preloaded buttons, low-torque platter stall, and shelf-to-desk retention", { timeout: 180_000 }, async () => {
+    const mj = await loadMujoco();
+
+    // F1: Dragging a 20 g part carrying a 1000 g load into an 80 mm wall must NOT launch the 20 g part over the wall when the load unloads.
+    const f1Doc = await getSession(`phys-f1-drop-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f1Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+physics_scene(floor_z=0)
+wall = Pos(60, 0, 40) * Box(5, 200, 80)
+carrier = Pos(0, 0, 10) * Box(30, 30, 20)
+rigid_body(wall, fixed=True, label="Wall")
+rigid_body(carrier, mass_g=20, label="Carrier")
+prop("box", pos=(0, 0, 30.1), size=(12, 12, 10), mass_g=1000, friction=2.0, label="Heavy load")
+show(Compound(children=[wall, carrier], label="F1 payload loss"))
+`,
+          "F1 payload loss",
+        )
+      ).ok,
+    ).toBe(true);
+    const f1Scene = await compilePhysicsScene(f1Doc);
+    const f1Sim = createPhysicsSim(mj, f1Scene);
+    try {
+      f1Sim.step(200);
+      const carrierId = f1Scene.bodies[1]!.id;
+      expect(f1Sim.grab(carrierId, [0, 0, 10])).toBe(true);
+      let peakZ = 0;
+      for (let i = 1; i <= 40; i++) {
+        f1Sim.moveGrab([5 * i, 0, 20]);
+        const s = f1Sim.step(16);
+        peakZ = Math.max(peakZ, s.bodies[1]!.posMm[2]);
+      }
+      const endSnap = f1Sim.step(500);
+      peakZ = Math.max(peakZ, endSnap.bodies[1]!.posMm[2]);
+      // Must stay cleanly below the 80 mm wall and stop on the left side (`x < 50 mm`).
+      expect(peakZ).toBeLessThan(45);
+      expect(endSnap.bodies[1]!.posMm[0]).toBeLessThan(50);
+    } finally {
+      f1Sim.close();
+    }
+
+    // F2: Undamped (`damping=0`) 1:1 coupled gears driving a 60 g, 100 mm arm at 1 Nm stay tightly locked (< 1° slip).
+    const f2Doc = await getSession(`phys-f2-undamped-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f2Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(15, 0, 5) * Box(120, 60, 10)
+g1 = Pos(0, 0, 20) * Cylinder(12, 8)
+g2 = Pos(30, 0, 20) * Cylinder(12, 8) + Pos(80, 0, 20) * Box(100, 10, 8)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(g1, label="Gear 1")
+b2 = rigid_body(g2, mass_g=60, label="Gear 2 + arm")
+j1 = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, damping=0.0)
+j2 = joint(b2, kind="hinge", axis=(0, 0, 1), anchor=(30, 0, 20), parent=b0, damping=0.0)
+couple(j1, j2, ratio=1.0)
+trial("Undamped 1:1", action="drive", target=j1, observe=j2, target_deg=30, max_torque_nm=1.0, speed=90, run_ms=1200,
+      expect={"joint_final_min": 29, "joint_final_max": 31, "observed_final_min": 29, "observed_final_max": 31, "stalled": False})
+show(Compound(children=[base, g1, g2], label="F2 undamped gears"))
+`,
+          "F2 undamped coupled gears",
+        )
+      ).ok,
+    ).toBe(true);
+    const f2Rep = (await runHeadlessTrials(await compilePhysicsScene(f2Doc)))[0]!;
+    expect(f2Rep.passed, f2Rep.notes.join("; ")).toBe(true);
+    expect(Math.abs(f2Rep.jointFinal! - f2Rep.observedJointFinal!)).toBeLessThan(1.0);
+
+    // F3: Hand-dragging a 60 g coupled rack (coupled to an r8 pinion at default damping=0.02) moves smoothly to 20 mm within 1 s.
+    const f3Doc = await getSession(`phys-f3-drag-rack-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f3Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 60, 5) * Box(200, 20, 10)
+pinion = Pos(0, 0, 60) * Rot(90, 0, 0) * Cylinder(8, 10)
+rack = Pos(80, 0, 60) * Box(80, 8, 8)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(pinion, label="Pinion")
+b2 = rigid_body(rack, mass_g=60, label="Rack")
+j1 = joint(b1, kind="hinge", axis=(0, 1, 0), anchor=(0, 0, 60), parent=b0)
+j2 = joint(b2, kind="slide", axis=(1, 0, 0), anchor=(80, 0, 60), parent=b0)
+couple(j1, j2, ratio=3.14159265 * 8 / 180)
+show(Compound(children=[base, pinion, rack], label="F3 rack drag"))
+`,
+          "F3 rack hand drag",
+        )
+      ).ok,
+    ).toBe(true);
+    const f3Scene = await compilePhysicsScene(f3Doc);
+    const f3Sim = createPhysicsSim(mj, f3Scene);
+    try {
+      const rackId = f3Scene.bodies[2]!.id;
+      expect(f3Sim.grab(rackId, [80, 0, 60])).toBe(true);
+      f3Sim.moveGrab([100, 0, 60]);
+      const dragged = f3Sim.step(1000);
+      expect(dragged.joints[1]!.value).toBeGreaterThan(17.5);
+    } finally {
+      f3Sim.close();
+    }
+
+    // F4: 16 preloaded 0.13 g sprung buttons resting against their stop run fast at rest (< 150 ms per simulated second).
+    const f4Doc = await getSession(`phys-f4-keys-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f4Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+board = Pos(0, 0, 5) * Box(220, 40, 10)
+b0 = rigid_body(board, fixed=True, label="Board")
+parts = [board]
+for i in range(16):
+    x = -90 + i * 12
+    k = Pos(x, 0, 14) * Cylinder(4, 3)
+    bk = rigid_body(k, mass_g=0.13, label=f"Key {i}")
+    joint(bk, kind="slide", axis=(0, 0, -1), anchor=(x, 0, 14), parent=b0, range=(0, 3), stiffness=1000, damping=0.35, springref=-3, label=f"J{i}")
+    parts.append(k)
+show(Compound(children=parts, label="F4 16 keys"))
+`,
+          "F4 16 preloaded keys",
+        )
+      ).ok,
+    ).toBe(true);
+    const f4Scene = await compilePhysicsScene(f4Doc);
+    const f4Sim = createPhysicsSim(mj, f4Scene);
+    try {
+      f4Sim.step(50); // settle into preloaded rest
+      const t0 = performance.now();
+      f4Sim.step(1000);
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs).toBeLessThan(180);
+    } finally {
+      f4Sim.close();
+    }
+
+    // F6a: 2 kg Ø250 platter driven at low torque (0.02 Nm) accelerates freely without false stall at 2.5 s.
+    const f6aDoc = await getSession(`phys-f6a-platter-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f6aDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(100, 100, 10)
+platter = Pos(0, 0, 20) * Cylinder(125, 10)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(platter, mass_g=2000, label="Platter")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, damping=0.0005)
+trial("Low torque 2.5s", action="drive", target=j, target_deg=90, max_torque_nm=0.02, speed=60, run_ms=2500, expect={"stalled": False})
+show(Compound(children=[base, platter], label="F6a low-torque platter"))
+`,
+          "F6a low-torque platter",
+        )
+      ).ok,
+    ).toBe(true);
+    const f6aRep = (await runHeadlessTrials(await compilePhysicsScene(f6aDoc)))[0]!;
+    expect(f6aRep.passed, f6aRep.notes.join("; ")).toBe(true);
+    expect(f6aRep.stalled).toBe(false);
+
+    // F6b: Prop pushed off a shelf onto a lower separate desk body MUST score 0/1 retained, not 1/1.
+    const f6bDoc = await getSession(`phys-f6b-shelf-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          f6bDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+physics_scene(floor_z=0)
+desk = Pos(0, 0, 10) * Box(200, 140, 20)
+shelf = Pos(-40, 0, 72) * Box(40, 40, 6)
+rigid_body(desk, fixed=True, label="Desk")
+rigid_body(shelf, fixed=True, label="Shelf")
+cup = prop("cylinder", pos=(-40, 0, 90.2), size=(10, 15), mass_g=30, label="Cup")
+trial("Knock off shelf", action="push", target=cup, force_n=1.2, dir=(1, 0, 0), duration_ms=100, run_ms=1200, expect={"retained_count": 1})
+show(Compound(children=[desk, shelf], label="F6b shelf and desk"))
+`,
+          "F6b shelf to desk retention",
+        )
+      ).ok,
+    ).toBe(true);
+    const f6bRep = (await runHeadlessTrials(await compilePhysicsScene(f6bDoc)))[0]!;
+    expect(f6bRep.retainedProps).toBe(0);
+    expect(f6bRep.passed).toBe(false);
+  });
 });

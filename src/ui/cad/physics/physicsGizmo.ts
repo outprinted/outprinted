@@ -59,6 +59,7 @@ export interface PhysicsGizmoRig {
   gizmoGroup: THREE.Group;
   guideLine: THREE.Line;
   hitMeshes: THREE.Mesh[];
+  axisHolders: Map<GizmoHandleId, THREE.Object3D>;
   visualMats: Map<GizmoHandleId, Array<THREE.MeshBasicMaterial | THREE.LineBasicMaterial>>;
   hovered: GizmoHandleId | null;
   active: GizmoHandleId | null;
@@ -118,6 +119,7 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
   const gizmoGroup = new THREE.Group();
   gizmoGroup.visible = false;
   const hitMeshes: THREE.Mesh[] = [];
+  const axisHolders = new Map<GizmoHandleId, THREE.Object3D>();
   const visualMats = new Map<GizmoHandleId, Array<THREE.MeshBasicMaterial | THREE.LineBasicMaterial>>();
   const hitMat = makeHitMat();
 
@@ -159,6 +161,7 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
     hit.renderOrder = 15;
     holder.add(shaft, cone, hit);
     gizmoGroup.add(holder);
+    axisHolders.set(id, holder);
     hitMeshes.push(hit);
   }
 
@@ -292,6 +295,7 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
     gizmoGroup,
     guideLine,
     hitMeshes,
+    axisHolders,
     visualMats,
     hovered: null,
     active: null,
@@ -305,12 +309,17 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
   };
 }
 
-/** Keep the 3D gizmo at a crisp, comfortable screen size (~88 px radius) across all camera zoom distances. */
+/** Keep the 3D gizmo at a crisp, comfortable screen size (~88 px radius) across all camera zoom distances, hiding axis arrows viewed end-on. */
 export function scalePhysicsGizmo(rig: PhysicsGizmoRig, s: State, viewportHeightPx: number) {
   if (!rig.gizmoGroup.visible || viewportHeightPx <= 0) return;
   const wpp = worldPerPixel(s, rig.gizmoGroup.position, viewportHeightPx);
   const radiusMm = Math.max(22, Math.min(240, 88 * wpp));
   rig.gizmoGroup.scale.setScalar(radiusMm);
+  const camDir = new THREE.Vector3();
+  activeCamera(s).getWorldDirection(camDir);
+  for (const [id, holder] of rig.axisHolders.entries()) {
+    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) <= 0.94;
+  }
 }
 
 /** Update highlight colors and extended axis guide line for hovered/active gizmo handles. */
@@ -349,8 +358,12 @@ export function setGizmoHighlight(rig: PhysicsGizmoRig, hovered: GizmoHandleId |
   }
 }
 
-/** Raycast the 3D gizmo handles under screen pointer coordinates (arrows & plane pads compare by true 3D depth and both take priority over rotation rings so a front ring arc never steals an arrow/plane click). */
-export function pickGizmoHandle(rig: PhysicsGizmoRig, ray: THREE.Raycaster): GizmoHandleId | null {
+/** Raycast the 3D gizmo handles under screen pointer coordinates (skips end-on axis arrows and edge-on plane pads so they never highlight or misfire). */
+export function pickGizmoHandle(
+  rig: PhysicsGizmoRig,
+  ray: THREE.Raycaster,
+  camDir?: THREE.Vector3,
+): GizmoHandleId | null {
   if (!rig.gizmoGroup.visible) return null;
   rig.gizmoGroup.updateMatrixWorld(true);
   const hits = ray.intersectObjects(rig.hitMeshes, false);
@@ -362,6 +375,12 @@ export function pickGizmoHandle(rig: PhysicsGizmoRig, ray: THREE.Raycaster): Giz
   for (const h of hits) {
     const id = h.object.userData.gizmoHandle as GizmoHandleId | undefined;
     if (!id) continue;
+    const spec = HANDLE_SPECS[id];
+    if (camDir) {
+      const align = Math.abs(camDir.dot(spec.axis));
+      if (spec.kind === "axis" && align > 0.94) continue;
+      if (spec.kind === "plane" && align < 0.12) continue;
+    }
     const p = priority(id);
     if (p < bestPrio || (p === bestPrio && h.distance < bestDist)) {
       bestPrio = p;

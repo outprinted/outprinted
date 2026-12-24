@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   ArrowDownToLineIcon,
@@ -51,6 +51,7 @@ function formatMassDraft(v: number): string {
 function MassInput({ label, value, onCommit }: MassInputProps) {
   const [draft, setDraft] = useState(() => formatMassDraft(value));
   const [focused, setFocused] = useState(false);
+  const beforeFocusRef = useRef(value);
 
   useEffect(() => {
     if (!focused) setDraft(formatMassDraft(value));
@@ -73,7 +74,10 @@ function MassInput({ label, value, onCommit }: MassInputProps) {
       step="any"
       aria-label={`${label} mass in grams`}
       value={draft}
-      onFocus={() => setFocused(true)}
+      onFocus={() => {
+        beforeFocusRef.current = value;
+        setFocused(true);
+      }}
       onChange={(e) => {
         const raw = e.target.value;
         setDraft(raw);
@@ -92,7 +96,9 @@ function MassInput({ label, value, onCommit }: MassInputProps) {
           tryCommit(draft);
           (e.currentTarget as HTMLInputElement).blur();
         } else if (e.key === "Escape") {
-          setDraft(formatMassDraft(value));
+          const prev = beforeFocusRef.current;
+          setDraft(formatMassDraft(prev));
+          if (Math.abs(prev - value) > 1e-6) onCommit(prev);
           (e.currentTarget as HTMLInputElement).blur();
         }
       }}

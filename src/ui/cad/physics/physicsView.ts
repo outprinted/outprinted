@@ -1110,7 +1110,9 @@ export function pickPhysicsGizmo(s: State, clientX: number, clientY: number): Gi
   const p = s.physics;
   if (!p?.active || !p.gizmoRig.gizmoGroup.visible) return null;
   const { ray } = rayAt(s, { clientX, clientY });
-  return pickGizmoHandle(p.gizmoRig, ray);
+  const camDir = new THREE.Vector3();
+  activeCamera(s).getWorldDirection(camDir);
+  return pickGizmoHandle(p.gizmoRig, ray, camDir);
 }
 
 /** Highlight hovered or active gizmo handle and trigger viewport redraw when changed. */

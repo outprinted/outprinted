@@ -262,7 +262,7 @@ const AGPL_ASKS = (where: string) => `AGPL-3.0: whoever is given this program is
 /** Non-npm third-party assets bundled directly into the `app` layer (fonts, agent icons, and model catalog). */
 export function appAssetNotices(root: string): Notice[] {
   return [
-    { name: "Space Grotesk", version: "", license: "OFL-1.1", part: "the page (the wordmark's typeface)", source: "https://github.com/floriankarsten/space-grotesk", texts: texts(join(root, "src", "fonts", "space-grotesk-OFL.txt")) },
+    { name: "Space Grotesk", version: "", license: "OFL-1.1", part: "the page and published social cards (wordmark and card typeface)", source: "https://github.com/floriankarsten/space-grotesk", texts: texts(join(root, "src", "fonts", "space-grotesk-OFL.txt")) },
     { name: "Lobe Icons", version: "1.106.0", license: "MIT", part: "the page (the coding agents' marks, packages/agent/acp/marks.ts)", source: "https://github.com/lobehub/lobe-icons", texts: texts([join(root, "packages", "agent", "acp", "marks-LICENSE"), "LICENSE"]) },
     { name: "models.dev catalog", version: "", license: "MIT", part: "the server (model pricing and context metadata, packages/agent/models/catalog.json)", source: "https://github.com/anomalyco/models.dev", texts: [] },
   ];

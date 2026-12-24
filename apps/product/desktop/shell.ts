@@ -18,9 +18,9 @@ export const SHELL: ShellApp = {
   // The Set up switches (src/routes/api/mcp-door.ts) go with the person between this computer and WSL.
   carry: async (from, to) => {
     const headers = { "content-type": "application/json" };
-    const { setup } = (await (await fetch(`${from}/api/mcp-door`, { headers, signal: AbortSignal.timeout(5_000) })).json()) as { setup?: { asked?: boolean; agent?: boolean; tools?: boolean } };
+    const { setup } = (await (await fetch(`${from}/api/mcp-door`, { headers, signal: AbortSignal.timeout(5_000) })).json()) as { setup?: { asked?: boolean; agent?: boolean; tools?: boolean; starAsked?: boolean } };
     if (!setup) return;
-    await fetch(`${to}/api/mcp-door`, { method: "POST", headers, body: JSON.stringify({ do: "setup", agent: setup.agent, tools: setup.tools, ...(setup.asked ? { asked: true } : {}) }), signal: AbortSignal.timeout(5_000) });
+    await fetch(`${to}/api/mcp-door`, { method: "POST", headers, body: JSON.stringify({ do: "setup", agent: setup.agent, tools: setup.tools, ...(setup.asked ? { asked: true } : {}), ...(setup.starAsked ? { starAsked: true } : {}) }), signal: AbortSignal.timeout(5_000) });
   },
   // A project on the person's own computer may be eight times one on the web (src/store/files.ts).
   serverEnv: { APP_MAX_PROJECT_MB: "1024" },

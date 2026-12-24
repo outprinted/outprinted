@@ -30,6 +30,8 @@ export interface SetupState {
   agent: boolean;
   /** The person's own coding agents over MCP. */
   tools: boolean;
+  /** They were asked for a star on GitHub, by the command's install or on the Print tab: once, whichever came first and whatever they said. */
+  starAsked?: true;
 }
 
 export interface DoorAnswer {

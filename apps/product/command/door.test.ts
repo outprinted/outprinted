@@ -8,7 +8,7 @@ import { appVersion } from "@platform/desktop/built.ts";
 import { brand } from "@platform/shared/built.ts";
 import { HANDLERS } from "../../../src/routes/api/mcp-door.ts";
 import { changeSetup, setup } from "../../../src/store/setup.ts";
-import { AGENTS, elsewhere } from "./door.ts";
+import { AGENTS, elsewhere, starDue } from "./door.ts";
 
 /** The command at the app's own door (src/routes/api/mcp-door.ts), as the desktop app's server has it, for a person with two of the agents. */
 
@@ -65,6 +65,16 @@ describe("the command", () => {
     expect(setup().tools).toBe(false);
     expect(await AGENTS.letIn(at, true)).toBe(true);
     expect(setup().tools).toBe(true);
+  });
+
+  it("has a star asked for once, whichever of the terminal and the page asks first, and never where the app cannot keep that it was", async () => {
+    const at = await door();
+    expect(await starDue(at)).toBe(true);
+    expect(setup().starAsked).toBe(true);
+    expect(await starDue(at)).toBe(false);
+    changeSetup(({ starAsked: _, ...was }) => was);
+    vi.stubEnv("APP_DESKTOP", undefined);
+    expect(await starDue(at)).toBe(false);
   });
 
   it("connects every agent there is, or those named, by itself at its version, which the app keeps as its own to take out", async () => {

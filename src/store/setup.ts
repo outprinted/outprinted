@@ -84,6 +84,7 @@ function parseSetup(raw: string): Setup {
     asked: s.asked === true,
     agent: s.agent !== false,
     tools: s.tools === true,
+    ...(s.starAsked === true ? { starAsked: true } : {}),
     connected: Array.isArray(s.connected) ? s.connected.filter((c): c is Connected => !!c && typeof c.tool === "string" && typeof c.file === "string") : [],
     ...(pickOf(s.printer) ?? {}),
     ...(profileOf(s.filamentProfile) ?? {}),

@@ -6,7 +6,7 @@ import type { Listing } from "@platform/command/listing.ts";
 
 import { SHELL } from "../desktop/shell.ts";
 import { ABOUT } from "./about.ts";
-import { AGENTS, elsewhere, telemetry } from "./door.ts";
+import { AGENTS, elsewhere, starDue, telemetry } from "./door.ts";
 
 /** The app's command, which build.ts makes one program of, with what the app's server says of itself beside it. */
 void runCommand({
@@ -18,4 +18,5 @@ void runCommand({
   elsewhere,
   agents: AGENTS,
   telemetry,
+  starDue,
 });

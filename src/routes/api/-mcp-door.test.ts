@@ -50,6 +50,14 @@ describe("on the desktop app", () => {
     expect((await call("POST", { do: "setup", agent: "yes" }))[0]).toBe(400);
   });
 
+  it("keeps that a star was asked for, which is never unsaid", async () => {
+    const asked = { asked: false, agent: true, tools: false, starAsked: true };
+    expect((await call("POST", { do: "setup", starAsked: true }))[1].setup).toEqual(asked);
+    expect((await call("GET"))[1].setup).toEqual(asked);
+    expect((await call("POST", { do: "setup", starAsked: false }))[0]).toBe(400);
+    expect((await call("POST", { do: "setup", tools: true }))[1].setup).toEqual({ ...asked, tools: true });
+  });
+
   it("refuses external MCP requests while tools are off, and allows them without keys once switched on", async () => {
     const mcp = () =>
       answerMcp(

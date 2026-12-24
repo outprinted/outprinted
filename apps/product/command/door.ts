@@ -48,6 +48,13 @@ export const elsewhere: CommandApp["elsewhere"] = (home, client, plugin) => inAp
 
 export const telemetry: CommandApp["telemetry"] = async (origin, asked) => (await ask(origin, asked && { do: "telemetry", ...asked })).telemetry;
 
+export const starDue: CommandApp["starDue"] = async (origin) => {
+  const { door, setup } = await ask(origin);
+  if (!door || setup?.starAsked) return false;
+  // An app from before it kept this answers without it.
+  return (await ask(origin, { do: "setup", starAsked: true })).setup?.starAsked === true;
+};
+
 export const AGENTS: Agents = {
   letIn: async (origin, asked) => {
     const { setup } = await ask(origin);

@@ -580,7 +580,14 @@ test("a part too big for the plate is no longer \"Checks passed\" in the status 
   await expect(page.getByRole("listitem").filter({ hasText: "The slicer refuses to print it" })).toContainText("larger than");
 });
 
-test("a star is asked for once in a browser, at the first plate ready to print and not at one the slicer refuses", async ({ page }) => {
+test("a star is asked for once, at the first plate ready to print and not at one the slicer refuses", async ({ page }) => {
+  // The desktop app's door, which keeps that it was asked for (src/routes/api/mcp-door.ts).
+  const setup = { asked: true, agent: true, tools: false, starAsked: undefined as true | undefined };
+  await page.route("**/api/mcp-door", (route) => {
+    const asked = route.request().method() === "POST" ? (route.request().postDataJSON() as { starAsked?: true }) : {};
+    if (asked.starAsked) setup.starAsked = true;
+    return route.fulfill({ json: { outside: false, setup, door: { address: "http://127.0.0.1/api/mcp", tools: [] } } });
+  });
   // Each a size no other test slices: a plate sliced before comes back sliced, with no Slice to click.
   const slice = async (size: [number, number, number], kind: string) => {
     await open(page, await seed(page, py(`show(${block(...size)})`), kind));

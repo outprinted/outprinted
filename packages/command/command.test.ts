@@ -43,10 +43,12 @@ function terminal() {
     if (asked && counts[0]) counts[0] = { ...counts[0], told: true, ...("on" in asked ? asked : {}) };
     return counts[0];
   };
-  const app: CommandApp = { shell: {}, about: "makes parts", next: "Ask for one.", program: "/nowhere", listing: () => aListing("1.0.0", []), elsewhere: () => false, agents, telemetry };
+  const starDue = vi.fn(async () => true);
+  const app: CommandApp = { shell: {}, about: "makes parts", next: "Ask for one.", program: "/nowhere", listing: () => aListing("1.0.0", []), elsewhere: () => false, agents, telemetry, starDue };
   return {
     home,
     agents,
+    starDue,
     counts,
     run: async (...args: string[]) => {
       said.length = 0;
@@ -85,7 +87,7 @@ describe("the command", () => {
   });
 
   it("connects the agents named, or all, once the app lets them in, and says where it is and what to do next; an agent it did not connect is a failure", async () => {
-    const { home, run, agents } = terminal();
+    const { home, run, agents, starDue } = terminal();
     const app = await standIn(home);
     const { said, exit } = await run("install", "one", "other");
     expect(agents.letIn).toHaveBeenCalledWith(app.origin, true);
@@ -95,6 +97,8 @@ describe("the command", () => {
     expect(exit).toBe(0);
     expect((await run("install", "one")).said).toBe(`one connected\n${name} is ready at ${app.origin}. Ask for one.`);
     expect(await run("install", "none")).toEqual({ said: "none connected", exit: 1 });
+    // An agent that runs it has no terminal: a star is not asked for, nor kept as asked for (star.test.ts has the asking).
+    expect(starDue).not.toHaveBeenCalled();
   });
 
   it("leaves an app older than itself to bring itself up to date before it connects an agent, and goes on with one that does not", async () => {

@@ -1,7 +1,6 @@
-# Isolated persistent warm Netgen + NGSolve quadratic (P2 10-node curved tet)
-# linear-elastic FEA worker (JSON-lines over stdio), running exclusively under
-# `.cache/fea/python` so `netgen-occt==7.8.1` never shares an address space with
-# build123d's OCCT 8.0.1 (`cadquery-ocp-novtk`).
+# Persistent warm Netgen + NGSolve quadratic (P2 10-node curved tet) linear-elastic
+# FEA worker (JSON-lines over stdio), running on the shared `.cache/build123d/python`
+# runtime (OCCT 8.0.1) with the optional `.cache/fea/site-packages` overlay on sys.path.
 import base64
 import gc
 import hashlib
@@ -15,6 +14,13 @@ import sys
 import time
 import traceback
 from collections import OrderedDict
+
+os.environ.setdefault("PATH", "")
+_THIS_FILE = globals().get("__file__")
+if _THIS_FILE:
+    _DEFAULT_SITE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(_THIS_FILE)), "..", "..", ".cache", "fea", "site-packages"))
+    if os.path.isdir(_DEFAULT_SITE) and _DEFAULT_SITE not in sys.path:
+        sys.path.insert(0, _DEFAULT_SITE)
 
 import netgen.meshing as ngmeshing
 import netgen.occ as occ

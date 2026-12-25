@@ -11,15 +11,9 @@ import { seed, test } from "./page";
  * the optional `.cache/fea` runtime is not installed.
  */
 
-const FEA_INSTALLED = existsSync(
-  join(
-    process.cwd(),
-    ".cache",
-    "fea",
-    "python",
-    process.platform === "win32" ? "python.exe" : "bin/python3",
-  ),
-);
+const FEA_INSTALLED =
+  existsSync(join(process.cwd(), ".cache", "fea", ".installed")) &&
+  existsSync(join(process.cwd(), ".cache", "fea", "site-packages"));
 
 const CANTILEVER_CODE = `from build123d import *
 from ocp_vscode import show

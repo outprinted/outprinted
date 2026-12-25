@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Isolated FEA runtime setup: installs standalone CPython (build123d/python.pin)
-# and locked Netgen/NGSolve packages (build123d/fea/requirements.lock) into
-# .cache/fea/python (or .cache/win-64/fea/python when APP_SYSTEM=win-64 on
-# linux-64). Kept strictly separate from .cache/build123d/python because
-# netgen-occt==7.8.1 aborts if loaded in the same process as build123d's
-# cadquery-ocp-novtk (OCCT 8.0.1).
+# Optional FEA site-packages setup: installs locked Netgen/NGSolve/OCCT 8.0.1
+# packages (build123d/fea/requirements.lock) into .cache/fea/site-packages (or
+# .cache/win-64/fea/site-packages when APP_SYSTEM=win-64 on linux-64). Shares
+# the standalone CPython and NumPy runtime in .cache/build123d/python instead
+# of duplicating them.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/from-main-checkout.sh
@@ -15,7 +14,6 @@ PLATFORM=$(host_platform fea)
 
 if [ -n "${APP_SYSTEM:-}" ] && [ "$APP_SYSTEM" != "$PLATFORM" ]; then
   [ "$PLATFORM-$APP_SYSTEM" = linux-64-win-64 ] || { echo "fea is cross-installed for win-64 on linux-64 alone, not for $APP_SYSTEM on $PLATFORM"; exit 1; }
-  [ -x .cache/fea/python/bin/python3 ] || { echo "fea for win-64 needs linux-64's fea first (for pre-compiling site-packages): run build123d/fea/setup.sh first"; exit 1; }
   PLATFORM=win-64
   DIR=.cache/win-64/fea
 fi
@@ -25,26 +23,16 @@ from_main_checkout "$DIR"
 PYTHON_VER=$(sed -n 's/^version //p' build123d/python.pin)
 PYTHON_HASH=$(sha256sum < build123d/python.pin | cut -c1-12)
 NGSOLVE_VER=$(sed -n 's/^ngsolve==\([^[:space:]\\]*\).*/\1/p' build123d/fea/requirements.lock)
+OCCT_VER=$(sed -n 's/^netgen-occt==\([^[:space:]\\]*\).*/\1/p' build123d/fea/requirements.lock)
 LOCK_HASH=$(sha256sum < build123d/fea/requirements.lock | cut -c1-12)
-PY_STAMP="$PYTHON_HASH $LOCK_HASH $PLATFORM"
-INSTALLED="ngsolve $NGSOLVE_VER, python $PYTHON_VER, packages $LOCK_HASH, system $PLATFORM"
+SITE_STAMP="$PYTHON_HASH $LOCK_HASH $PLATFORM"
+INSTALLED="ngsolve $NGSOLVE_VER, occt $OCCT_VER, python $PYTHON_VER, packages $LOCK_HASH, system $PLATFORM"
+SITE="$DIR/site-packages"
 
 case $PLATFORM in
-  linux-64)
-    UV_PLATFORM="x86_64-unknown-linux-gnu"
-    PY_BIN="$DIR/python/bin/python3"
-    SITE="$DIR/python/lib/python${PYTHON_VER%.*}/site-packages"
-    ;;
-  osx-arm64)
-    UV_PLATFORM="aarch64-apple-darwin"
-    PY_BIN="$DIR/python/bin/python3"
-    SITE="$DIR/python/lib/python${PYTHON_VER%.*}/site-packages"
-    ;;
-  win-64)
-    UV_PLATFORM="x86_64-pc-windows-msvc"
-    PY_BIN="$DIR/python/python.exe"
-    SITE="$DIR/python/Lib/site-packages"
-    ;;
+  linux-64) UV_PLATFORM="x86_64-unknown-linux-gnu" ;;
+  osx-arm64) UV_PLATFORM="aarch64-apple-darwin" ;;
+  win-64) UV_PLATFORM="x86_64-pc-windows-msvc" ;;
 esac
 
 uv_bin() {
@@ -72,26 +60,22 @@ uv_bin() {
   printf '%s\n' "$bin"
 }
 
-if [ "$(cat "$DIR/.python" 2>/dev/null)" != "$PY_STAMP" ] || [ ! -e "$PY_BIN" ]; then
-  echo "installing CPython $PYTHON_VER and ngsolve $NGSOLVE_VER ($PLATFORM) into $DIR/python"
-  read -r PY_URL PY_SHA <<< "$(sed -n "s/^$PLATFORM //p" build123d/python.pin)"
-  [ -n "$PY_URL" ] && [ -n "$PY_SHA" ] || { echo "build123d/python.pin has no entry for $PLATFORM" >&2; exit 1; }
-  PY_TAR=$(downloaded "$PY_URL" "$PY_SHA" "cpython-$PYTHON_VER-$PLATFORM.tar.gz")
+if [ "$(cat "$DIR/.site" 2>/dev/null)" != "$SITE_STAMP" ] || [ ! -d "$SITE/ngsolve" ]; then
+  echo "installing ngsolve $NGSOLVE_VER (OCCT $OCCT_VER, $PLATFORM) into $SITE"
   UV_BIN=$(uv_bin)
-  rm -rf "$DIR/python" "$DIR/.python" "$DIR/.installed"
-  mkdir -p "$DIR/python"
-  tar -xzf "$PY_TAR" -C "$DIR/python" --strip-components=1
+  rm -rf "$DIR/python" "$DIR/.python" "$SITE" "$DIR/.site" "$DIR/.installed"
   mkdir -p "$SITE"
   "$UV_BIN" pip install --require-hashes --no-deps --only-binary :all: --target "$SITE" \
     --python-version "${PYTHON_VER%.*}" --python-platform "$UV_PLATFORM" -r build123d/fea/requirements.lock
-  # Drop bundled pip and wheel test suites to keep the isolated FEA runtime slim.
-  rm -rf "$SITE/pip" "$SITE"/pip-*.dist-info "$DIR/python/bin/pip"* "$DIR/python/Scripts/pip"*
+  # Drop C++ headers, CMake configs, and wheel test suites that are unused at runtime.
+  rm -rf "$SITE/include" "$SITE/netgen/include" "$SITE/netgen/cmake" "$SITE/lib/cmake"
   find "$SITE" -type d -name tests -prune -exec rm -rf {} +
-  # Pre-compile .pyc bytecode so runtime imports are fast and read-only packs write nothing.
-  COMPILE_PY=$PY_BIN
-  [ "$PLATFORM" != win-64 ] || COMPILE_PY=.cache/fea/python/bin/python3
-  "$COMPILE_PY" -I -m compileall -q "$SITE" > /dev/null 2>&1 || true
-  put "$DIR/.python" "$PY_STAMP"
+  # Pre-compile .pyc bytecode with the shared build123d interpreter so read-only packs write nothing.
+  COMPILE_PY=.cache/build123d/python/bin/python3
+  if [ -x "$COMPILE_PY" ]; then
+    "$COMPILE_PY" -I -m compileall -q "$SITE" > /dev/null 2>&1 || true
+  fi
+  put "$DIR/.site" "$SITE_STAMP"
 fi
 
 [ "$(cat "$DIR/.installed" 2>/dev/null)" = "$INSTALLED" ] || put "$DIR/.installed" "$INSTALLED"

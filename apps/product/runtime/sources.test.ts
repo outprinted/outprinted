@@ -27,12 +27,11 @@ function makeFakeRepo(
   occtBytes: Buffer,
   {
     occtVersion = "8.0.1",
-    feaOcctVersion = "7.8.1",
+    feaOcctVersion = occtVersion,
     feaBaseUrl = "https://fea.example",
     feaBytes = {
       netgen: Buffer.from("fake-netgen-tar-gz-bytes"),
       ngsolve: Buffer.from("fake-ngsolve-tar-gz-bytes"),
-      occt: Buffer.from("fake-fea-occt-tar-gz-bytes"),
       suitesparse: Buffer.from("fake-suitesparse-tar-gz-bytes"),
     },
     withStubs = true,
@@ -40,7 +39,7 @@ function makeFakeRepo(
     occtVersion?: string;
     feaOcctVersion?: string;
     feaBaseUrl?: string;
-    feaBytes?: { netgen: Buffer; ngsolve: Buffer; occt: Buffer; suitesparse: Buffer };
+    feaBytes?: { netgen: Buffer; ngsolve: Buffer; suitesparse: Buffer };
     withStubs?: boolean;
   } = {},
 ) {
@@ -53,11 +52,11 @@ function makeFakeRepo(
   writeFileSync(join(root, "build123d", "occt.pin"), `# the pin\nsource ${occtUrl} ${sha256(occtBytes)}\n`);
   writeFileSync(
     join(root, "build123d", "fea", "requirements.lock"),
-    `netgen-mesher==6.2.2608 \\\n    --hash=sha256:00\nnetgen-occt==${feaOcctVersion} \\\n    --hash=sha256:00\nngsolve==6.2.2608 \\\n    --hash=sha256:00\n`,
+    `netgen-mesher==6.2.2608.post129.dev0 \\\n    --hash=sha256:00\nnetgen-occt==${feaOcctVersion} \\\n    --hash=sha256:00\nngsolve==6.2.2608.post471.dev0 \\\n    --hash=sha256:00\n`,
   );
   writeFileSync(
     join(root, "build123d", "fea", "sources.pin"),
-    `netgen ${feaBaseUrl}/netgen-v6.2.2608.tar.gz ${sha256(feaBytes.netgen)}\nngsolve ${feaBaseUrl}/ngsolve-v6.2.2608.tar.gz ${sha256(feaBytes.ngsolve)}\nocct ${feaBaseUrl}/V7_8_1.tar.gz ${sha256(feaBytes.occt)}\nsuitesparse ${feaBaseUrl}/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz ${sha256(feaBytes.suitesparse)}\n`,
+    `netgen ${feaBaseUrl}/cf0b2238086bdfe37826b8d22279f1af03968dd0.tar.gz ${sha256(feaBytes.netgen)}\nngsolve ${feaBaseUrl}/4861194badb7fe49ccf0fca72544450462be5984.tar.gz ${sha256(feaBytes.ngsolve)}\nsuitesparse ${feaBaseUrl}/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz ${sha256(feaBytes.suitesparse)}\n`,
   );
 
   writeFileSync(join(root, "agpl", "CMakeLists.txt"), "cmake_minimum_required(VERSION 3.29)\n");
@@ -88,7 +87,6 @@ describe("source archive staging", () => {
     const feaBytes = {
       netgen: Buffer.from("fake-netgen-tar-gz-bytes"),
       ngsolve: Buffer.from("fake-ngsolve-tar-gz-bytes"),
-      occt: Buffer.from("fake-fea-occt-tar-gz-bytes"),
       suitesparse: Buffer.from("fake-suitesparse-tar-gz-bytes"),
     };
     const root = makeFakeRepo("cached", "https://occt.example/archive/refs/tags/V8_0_1.tar.gz", occtBytes, { feaBytes });
@@ -96,9 +94,8 @@ describe("source archive staging", () => {
     mkdirSync(kept, { recursive: true });
     writeFileSync(join(kept, "V8_0_1.tar.gz"), occtBytes);
     writeFileSync(join(kept, "orcaslicer-2.4.2.tar.gz"), orcaBytes);
-    writeFileSync(join(kept, "netgen-6.2.2608.tar.gz"), feaBytes.netgen);
-    writeFileSync(join(kept, "ngsolve-6.2.2608.tar.gz"), feaBytes.ngsolve);
-    writeFileSync(join(kept, "occt-7.8.1.tar.gz"), feaBytes.occt);
+    writeFileSync(join(kept, "netgen-6.2.2608.post129.dev0.tar.gz"), feaBytes.netgen);
+    writeFileSync(join(kept, "ngsolve-6.2.2608.post471.dev0.tar.gz"), feaBytes.ngsolve);
     writeFileSync(join(kept, "suitesparse-1618fd16ea34.tar.gz"), feaBytes.suitesparse);
 
     const outA = join(scratch, "out-a");
@@ -108,9 +105,8 @@ describe("source archive staging", () => {
 
     expect(first).toEqual(second);
     expect(first.map((d) => d.file)).toEqual([
-      "source/netgen-6.2.2608.tar.gz",
-      "source/ngsolve-6.2.2608.tar.gz",
-      "source/occt-7.8.1.tar.gz",
+      "source/netgen-6.2.2608.post129.dev0.tar.gz",
+      "source/ngsolve-6.2.2608.post471.dev0.tar.gz",
       "source/occt-8.0.1.tar.gz",
       "source/orcaslicer-2.4.2.tar.gz",
       "source/print-agpl-0.0.16.tar.gz",
@@ -147,7 +143,7 @@ describe("source archive staging", () => {
     expect(readFileSync(join(outA, "source", "occt-8.0.1.tar.gz")).equals(occtBytes)).toBe(true);
 
     const sums = readFileSync(join(outA, "source", "SHA256SUMS"), "utf8");
-    for (const d of first.slice(0, 7)) {
+    for (const d of first.slice(0, 6)) {
       expect(sums).toContain(`${d.sha256}  ${d.file.replace("source/", "")}\n`);
     }
   });
@@ -158,7 +154,6 @@ describe("source archive staging", () => {
     const feaBytes = {
       netgen: Buffer.from("netgen-no-stubs"),
       ngsolve: Buffer.from("ngsolve-no-stubs"),
-      occt: Buffer.from("fea-occt-no-stubs"),
       suitesparse: Buffer.from("suitesparse-no-stubs"),
     };
     const root = makeFakeRepo("no-stubs", "https://occt.example/archive/refs/tags/V8_0_1.tar.gz", occtBytes, { feaBytes, withStubs: false });
@@ -166,9 +161,8 @@ describe("source archive staging", () => {
     mkdirSync(kept, { recursive: true });
     writeFileSync(join(kept, "V8_0_1.tar.gz"), occtBytes);
     writeFileSync(join(kept, "orcaslicer-2.4.2.tar.gz"), orcaBytes);
-    writeFileSync(join(kept, "netgen-6.2.2608.tar.gz"), feaBytes.netgen);
-    writeFileSync(join(kept, "ngsolve-6.2.2608.tar.gz"), feaBytes.ngsolve);
-    writeFileSync(join(kept, "occt-7.8.1.tar.gz"), feaBytes.occt);
+    writeFileSync(join(kept, "netgen-6.2.2608.post129.dev0.tar.gz"), feaBytes.netgen);
+    writeFileSync(join(kept, "ngsolve-6.2.2608.post471.dev0.tar.gz"), feaBytes.ngsolve);
     writeFileSync(join(kept, "suitesparse-1618fd16ea34.tar.gz"), feaBytes.suitesparse);
 
     const out = join(scratch, "out-no-stubs");
@@ -193,15 +187,13 @@ describe("source archive staging", () => {
     const feaBytes = {
       netgen: Buffer.from("verified-netgen-archive"),
       ngsolve: Buffer.from("verified-ngsolve-archive"),
-      occt: Buffer.from("verified-fea-occt-archive"),
       suitesparse: Buffer.from("verified-suitesparse-archive"),
     };
     let served: Record<string, Buffer> = {
       "/v2.4.2.tar.gz": goodOrca,
       "/V8_0_1.tar.gz": goodOcct,
-      "/netgen-v6.2.2608.tar.gz": feaBytes.netgen,
-      "/ngsolve-v6.2.2608.tar.gz": feaBytes.ngsolve,
-      "/V7_8_1.tar.gz": feaBytes.occt,
+      "/cf0b2238086bdfe37826b8d22279f1af03968dd0.tar.gz": feaBytes.netgen,
+      "/4861194badb7fe49ccf0fca72544450462be5984.tar.gz": feaBytes.ngsolve,
       "/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz": feaBytes.suitesparse,
     };
     const server = createServer((req, res) => {
@@ -216,9 +208,8 @@ describe("source archive staging", () => {
       const staged = await stageSourceArchives(outOk, { root, version: "0.1.7", orcaslicerSource: { url: `${base}/v2.4.2.tar.gz` } });
       expect(staged.find((d) => d.file === "source/orcaslicer-2.4.2.tar.gz")?.sha256).toBe(sha256(goodOrca));
       expect(staged.find((d) => d.file === "source/occt-8.0.1.tar.gz")?.sha256).toBe(sha256(goodOcct));
-      expect(staged.find((d) => d.file === "source/netgen-6.2.2608.tar.gz")?.sha256).toBe(sha256(feaBytes.netgen));
-      expect(staged.find((d) => d.file === "source/ngsolve-6.2.2608.tar.gz")?.sha256).toBe(sha256(feaBytes.ngsolve));
-      expect(staged.find((d) => d.file === "source/occt-7.8.1.tar.gz")?.sha256).toBe(sha256(feaBytes.occt));
+      expect(staged.find((d) => d.file === "source/netgen-6.2.2608.post129.dev0.tar.gz")?.sha256).toBe(sha256(feaBytes.netgen));
+      expect(staged.find((d) => d.file === "source/ngsolve-6.2.2608.post471.dev0.tar.gz")?.sha256).toBe(sha256(feaBytes.ngsolve));
       expect(staged.find((d) => d.file === "source/suitesparse-1618fd16ea34.tar.gz")?.sha256).toBe(sha256(feaBytes.suitesparse));
 
       served = { ...served, "/V8_0_1.tar.gz": Buffer.from("corrupted-occt-archive") };
@@ -237,6 +228,13 @@ describe("source archive staging", () => {
     expect(existsSync(join(out, "source", "print-agpl-0.0.16.tar.gz"))).toBe(false);
   });
 
+  it("refuses when netgen-occt drifts off build123d's OCCT version", async () => {
+    const root = makeFakeRepo("fea-occt-drift", "https://occt.example/V8_0_1.tar.gz", Buffer.from("o"), { occtVersion: "8.0.1", feaOcctVersion: "7.8.1" });
+    const out = join(scratch, "out-fea-drift");
+    await expect(stageSourceArchives(out, { root, version: "0.0.16" })).rejects.toThrow(/netgen-occt==7\.8\.1.*OCCT 8\.0\.1/);
+    expect(existsSync(join(out, "source", "print-agpl-0.0.16.tar.gz"))).toBe(false);
+  });
+
   it("pins OCCT's source at the version this checkout's cadquery-ocp-novtk carries", () => {
     const version = /^cadquery-ocp-novtk==(\d+\.\d+\.\d+)/m.exec(readFileSync(join(ROOT, "build123d", "requirements.lock"), "utf8"))?.[1];
     expect(version).toBeDefined();
@@ -249,16 +247,19 @@ describe("source archive staging", () => {
     expect(readFileSync(join(ROOT, "scripts", "orcaslicer", "source.pin"), "utf8")).toMatch(new RegExp(`^source \\S+/v${version.replaceAll(".", "\\.")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
   });
 
-  it("pins FEA LGPL sources at the versions in build123d/fea/requirements.lock", () => {
+  it("pins FEA GPL/LGPL sources at the versions in build123d/fea/requirements.lock and matches build123d OCCT", () => {
+    const coreLock = readFileSync(join(ROOT, "build123d", "requirements.lock"), "utf8");
     const lock = readFileSync(join(ROOT, "build123d", "fea", "requirements.lock"), "utf8");
     const pin = readFileSync(join(ROOT, "build123d", "fea", "sources.pin"), "utf8");
-    const netgen = /^netgen-mesher==(\d+\.\d+\.\d+)/m.exec(lock)?.[1];
-    const ngsolve = /^ngsolve==(\d+\.\d+\.\d+)/m.exec(lock)?.[1];
-    const occt = /^netgen-occt==(\d+\.\d+\.\d+)/m.exec(lock)?.[1];
-    expect([netgen, ngsolve, occt].every(Boolean)).toBe(true);
-    expect(pin).toMatch(new RegExp(`^netgen \\S+/v${netgen!.replaceAll(".", "\\.")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
-    expect(pin).toMatch(new RegExp(`^ngsolve \\S+/v${ngsolve!.replaceAll(".", "\\.")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
-    expect(pin).toMatch(new RegExp(`^occt \\S+/V${occt!.replaceAll(".", "_")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
+    const coreOcct = /^cadquery-ocp-novtk==(\d+\.\d+\.\d+)/m.exec(coreLock)?.[1];
+    const netgen = /^netgen-mesher==([^\s\\]+)/m.exec(lock)?.[1];
+    const ngsolve = /^ngsolve==([^\s\\]+)/m.exec(lock)?.[1];
+    const feaOcct = /^netgen-occt==(\d+\.\d+\.\d+)/m.exec(lock)?.[1];
+    expect([coreOcct, netgen, ngsolve, feaOcct].every(Boolean)).toBe(true);
+    expect(feaOcct).toBe(coreOcct);
+    const matchRef = (ver: string) => (/^\d+\.\d+\.\d+$/.test(ver) ? `(?:v${ver.replaceAll(".", "\\.")}|[0-9a-f]{40})` : "[0-9a-f]{40}");
+    expect(pin).toMatch(new RegExp(`^netgen \\S+/${matchRef(netgen!)}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
+    expect(pin).toMatch(new RegExp(`^ngsolve \\S+/${matchRef(ngsolve!)}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
     expect(pin).toMatch(/^suitesparse \S+\/[0-9a-f]{40}\.tar\.gz [0-9a-f]{64}$/m);
   });
 });

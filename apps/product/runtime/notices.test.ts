@@ -217,23 +217,26 @@ describe("the notices of build123d's Python runtime", () => {
   });
 });
 
-describe("the notices of the optional FEA runtime", () => {
-  it("cover CPython, Netgen, NGSolve, OCCT, SuiteSparse/METIS, installed FEA wheels, and bundled GCC runtimes", () => {
+describe("the notices of the optional FEA packages", () => {
+  it("cover Netgen, NGSolve, shared OCCT, SuiteSparse/METIS, installed FEA wheels, and bundled GCC runtimes", () => {
     const root = join(scratch, "fea-root");
     const installs = join(root, ".cache");
     mkdirSync(join(root, "build123d", "fea"), { recursive: true });
     mkdirSync(join(root, "apps", "product", "desktop"), { recursive: true });
     writeFileSync(join(root, "apps", "product", "desktop", "package.json"), JSON.stringify({ version: "2026.12.9" }));
-    writeFileSync(join(root, "build123d", "python.pin"), "version 3.13.11\n");
     writeFileSync(
       join(root, "build123d", "fea", "requirements.lock"),
-      "netgen-mesher==6.2.2608\nnetgen-occt==7.8.1\nngsolve==6.2.2608\n",
+      "netgen-mesher==6.2.2608.post129.dev0\nnetgen-occt==8.0.1\nngsolve==6.2.2608.post471.dev0\n",
     );
     writeFileSync(
       join(root, "build123d", "fea", "sources.pin"),
-      "suitesparse https://github.com/jlblancoc/suitesparse-metis-for-windows/archive/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz 63b85f648c637587529335586eb3e1966c39717b52a20b180d1c4dac36b7ae0d\n",
+      [
+        "netgen https://github.com/NGSolve/netgen/archive/cf0b2238086bdfe37826b8d22279f1af03968dd0.tar.gz 34e63e9b000a2e6e5e5faa1ea53aed0f4232ed246d5f2a9ef39850f04349deb8",
+        "ngsolve https://github.com/NGSolve/ngsolve/archive/4861194badb7fe49ccf0fca72544450462be5984.tar.gz 8690d9a0c14b3f5b2a318b115a22d9ac5745ced412e2f17ad7d4c02e49c47c66",
+        "suitesparse https://github.com/jlblancoc/suitesparse-metis-for-windows/archive/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz 63b85f648c637587529335586eb3e1966c39717b52a20b180d1c4dac36b7ae0d",
+      ].join("\n") + "\n",
     );
-    const site = join(installs, "fea", "python", "lib", "python3.13", "site-packages");
+    const site = join(installs, "fea", "site-packages");
     mkdirSync(join(site, "ngsolve_openblas-0.3.33.dist-info"), { recursive: true });
     writeFileSync(
       join(site, "ngsolve_openblas-0.3.33.dist-info", "METADATA"),
@@ -243,12 +246,11 @@ describe("the notices of the optional FEA runtime", () => {
     writeFileSync(join(site, "ngsolve_openblas", "libgfortran.so.5.0.0"), "");
     writeFileSync(join(site, "ngsolve_openblas", "libquadmath.so.0"), "");
 
-    const notices = feaNotices(root, installs, "linux-x64");
+    const notices = feaNotices(root, installs);
     expect(notices.map((n) => [n.name, n.version, n.license])).toEqual([
-      ["CPython", "3.13.11", "PSF-2.0"],
-      ["Netgen", "6.2.2608", "LGPL-2.1-only"],
-      ["NGSolve", "6.2.2608", "LGPL-2.1-only"],
-      ["Open CASCADE Technology", "7.8.1", "LGPL-2.1-only WITH OCCT-exception-1.0"],
+      ["Netgen", "6.2.2608.post129.dev0", "LGPL-2.1-only"],
+      ["NGSolve", "6.2.2608.post471.dev0", "LGPL-2.1-only"],
+      ["Open CASCADE Technology", "8.0.1", "LGPL-2.1-only WITH OCCT-exception-1.0"],
       ["UMFPACK (SuiteSparse)", "1618fd16ea34", "GPL-2.0-or-later"],
       ["CHOLMOD (SuiteSparse)", "1618fd16ea34", "LGPL-2.1-or-later AND GPL-2.0-or-later"],
       ["METIS", "1618fd16ea34", "Apache-2.0"],
@@ -256,20 +258,19 @@ describe("the notices of the optional FEA runtime", () => {
       ["libgfortran (GCC Fortran Runtime)", "", "GPL-3.0-only WITH GCC-exception-3.1"],
       ["libquadmath (GCC Quad-Precision Math Library)", "", "LGPL-2.1-or-later"],
     ]);
-    expect(notices.find((n) => n.name === "Netgen")!.source).toBe(`${REPO}/releases/download/v2026.12.9/netgen-6.2.2608.tar.gz`);
-    expect(notices.find((n) => n.name === "NGSolve")!.source).toBe(`${REPO}/releases/download/v2026.12.9/ngsolve-6.2.2608.tar.gz`);
-    expect(notices.find((n) => n.name === "Open CASCADE Technology")!.source).toBe(`${REPO}/releases/download/v2026.12.9/occt-7.8.1.tar.gz`);
+    expect(notices.find((n) => n.name === "Netgen")!.source).toBe(`${REPO}/releases/download/v2026.12.9/netgen-6.2.2608.post129.dev0.tar.gz`);
+    expect(notices.find((n) => n.name === "NGSolve")!.source).toBe(`${REPO}/releases/download/v2026.12.9/ngsolve-6.2.2608.post471.dev0.tar.gz`);
+    expect(notices.find((n) => n.name === "Open CASCADE Technology")!.source).toBe(`${REPO}/releases/download/v2026.12.9/occt-8.0.1.tar.gz`);
     expect(notices.find((n) => n.name === "UMFPACK (SuiteSparse)")!.source).toBe(`${REPO}/releases/download/v2026.12.9/suitesparse-1618fd16ea34.tar.gz`);
     expect(notices.every((n) => n.texts.length > 0)).toBe(true);
   });
 
   const repoRoot = join(import.meta.dirname, "..", "..", "..");
-  const feaInstalled = existsSync(join(repoRoot, ".cache", "fea", ".installed"));
+  const feaInstalled = existsSync(join(repoRoot, ".cache", "fea", ".installed")) && existsSync(join(repoRoot, ".cache", "fea", "site-packages"));
   it.runIf(feaInstalled)("cover every wheel installed in .cache/fea with license text", () => {
-    const sys = process.platform === "win32" ? "win32-x64" : (`${process.platform}-${process.arch}` as "linux-x64" | "darwin-arm64");
-    const notices = feaNotices(repoRoot, join(repoRoot, ".cache"), sys);
+    const notices = feaNotices(repoRoot, join(repoRoot, ".cache"));
     const names = new Set(notices.map((n) => n.name));
-    for (const expected of ["CPython", "Netgen", "NGSolve", "Open CASCADE Technology", "numpy"]) expect(names).toContain(expected);
+    for (const expected of ["Netgen", "NGSolve", "Open CASCADE Technology", "UMFPACK (SuiteSparse)"]) expect(names).toContain(expected);
     expect(notices.every((n) => n.texts.length > 0 && n.texts.every((t) => t.text.length > 0))).toBe(true);
   });
 });

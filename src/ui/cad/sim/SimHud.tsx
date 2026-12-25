@@ -379,7 +379,7 @@ export function SimResultsPanel({
                 pnpm setup:fea
               </div>
               <p className="text-[11px] leading-relaxed text-dim">
-                Installs an isolated Python runtime into <code className="font-mono">.cache/fea</code> without touching your CAD engine.
+                Installs the optional Netgen/NGSolve FEA packages into <code className="font-mono">.cache/fea</code> alongside your Python runtime.
               </p>
             </>
           )}

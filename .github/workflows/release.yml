@@ -249,14 +249,15 @@ jobs:
             node packages/desktop/build.ts apps/product/runtime/layers.ts shell --linux --out "$STAGE"
           fi
           if [ "${{ needs.plan.outputs.linux_fea }}" = "true" ]; then
+            if [ ! -x .cache/build123d/python/bin/python3 ]; then pnpm setup:build123d; fi
             pnpm setup:fea
             node apps/product/runtime/layers.ts fea linux-x64 "$STAGE"
             FEA_TEST="$RUNNER_TEMP/fea-smoke-linux"
             rm -rf "$FEA_TEST" && mkdir -p "$FEA_TEST"
             tar -xzf "$STAGE"/blobs/fea-linux-x64-*.tar.gz -C "$FEA_TEST"
             test -f "$FEA_TEST"/notices/THIRD_PARTY_NOTICES-fea.txt
-            test -f "$FEA_TEST"/.cache/fea/python/lib/python*/site-packages/ngsolve_openblas/libquadmath.so.0
-            "$FEA_TEST"/.cache/fea/python/bin/python3 -I -c "import netgen, ngsolve; print('packed linux FEA ok:', ngsolve.__version__)"
+            test -f "$FEA_TEST"/.cache/fea/site-packages/ngsolve_openblas/libquadmath.so.0
+            .cache/build123d/python/bin/python3 -I -c "import sys; sys.path.insert(0, '$FEA_TEST/.cache/fea/site-packages'); import netgen, ngsolve; print('packed linux FEA ok:', ngsolve.__version__)"
             rm -rf "$FEA_TEST"
           fi
 
@@ -316,7 +317,7 @@ jobs:
             node packages/desktop/build.ts apps/product/runtime/layers.ts shell --win --out "$STAGE"
           fi
           if [ "${{ needs.plan.outputs.win_fea }}" = "true" ]; then
-            if [ ! -x .cache/fea/python/bin/python3 ]; then APP_SYSTEM= pnpm setup:fea; fi
+            if [ ! -x .cache/build123d/python/bin/python3 ]; then APP_SYSTEM= pnpm setup:build123d; fi
             pnpm setup:fea
             node apps/product/runtime/layers.ts fea win32-x64 "$STAGE"
           fi
@@ -413,13 +414,14 @@ jobs:
             node packages/desktop/build.ts apps/product/runtime/layers.ts shell --mac --out "$STAGE"
           fi
           if [ "${{ needs.plan.outputs.mac_fea }}" = "true" ]; then
+            if [ ! -x .cache/build123d/python/bin/python3 ]; then pnpm setup:build123d; fi
             pnpm setup:fea
             node apps/product/runtime/layers.ts fea darwin-arm64 "$STAGE"
             FEA_TEST="$RUNNER_TEMP/fea-smoke-mac"
             rm -rf "$FEA_TEST" && mkdir -p "$FEA_TEST"
             tar -xzf "$STAGE"/blobs/fea-darwin-arm64-*.tar.gz -C "$FEA_TEST"
             test -f "$FEA_TEST"/notices/THIRD_PARTY_NOTICES-fea.txt
-            "$FEA_TEST"/.cache/fea/python/bin/python3 -I -c "import netgen, ngsolve; print('packed macOS FEA ok:', ngsolve.__version__)"
+            .cache/build123d/python/bin/python3 -I -c "import sys; sys.path.insert(0, '$FEA_TEST/.cache/fea/site-packages'); import netgen, ngsolve; print('packed macOS FEA ok:', ngsolve.__version__)"
             rm -rf "$FEA_TEST"
           fi
 

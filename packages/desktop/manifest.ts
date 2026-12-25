@@ -39,7 +39,7 @@ export interface SystemArtifacts {
   readonly node: Artifact;
   readonly engine: Artifact;
   readonly deps: Artifact;
-  /** Optional isolated FEA runtime layer (Netgen + NGSolve), installed on demand. */
+  /** Optional FEA packages layer (Netgen + NGSolve), installed on demand. */
   readonly fea?: Artifact;
 }
 

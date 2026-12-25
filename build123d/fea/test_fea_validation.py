@@ -15,8 +15,11 @@ import numpy as np
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(THIS_DIR, "..", ".."))
 BUILD123D_PY = os.path.join(REPO_ROOT, ".cache", "build123d", "python", "bin", "python3")
-FEA_PY = os.path.join(REPO_ROOT, ".cache", "fea", "python", "bin", "python3")
+FEA_SITE = os.path.join(REPO_ROOT, ".cache", "fea", "site-packages")
+FEA_PY = BUILD123D_PY
 
+if os.path.isdir(FEA_SITE) and FEA_SITE not in sys.path:
+    sys.path.insert(0, FEA_SITE)
 sys.path.insert(0, THIS_DIR)
 import worker as fea_worker  # noqa: E402
 

@@ -23,7 +23,7 @@ import { type SourceArchive, type StageSourcesOptions, stageSourceArchives } fro
  *   node apps/product/runtime/layers.ts node <system> <out-dir>        # pinned Node binary
  *   node apps/product/runtime/layers.ts deps <system> <out-dir>        # Engine libs/Python build123d/OrcaSlicer
  *   node apps/product/runtime/layers.ts engine <system> <out-dir>      # cad-engine
- *   node apps/product/runtime/layers.ts fea <system> <out-dir>         # optional isolated Netgen/NGSolve FEA runtime
+ *   node apps/product/runtime/layers.ts fea <system> <out-dir>         # optional Netgen/NGSolve FEA site-packages overlay
  *   node apps/product/runtime/layers.ts sources <out-dir> [--version]  # AGPL/GPL/LGPL source archives + SHA256SUMS (`source/*`)
  *
  * A layer goes into `<out-dir>/blobs/`, named by @platform/desktop/layers.ts `packTarGz`.
@@ -124,7 +124,7 @@ function engineHashFor(system: System): string {
     .slice(0, 12);
 }
 
-/** Deterministic input hash for the optional isolated FEA runtime layer (Netgen + NGSolve); never alters core release hashes. */
+/** Deterministic input hash for the optional FEA packages layer (Netgen + NGSolve + OCCT 8.0.1); never alters core release hashes. */
 export function feaHashFor(system: System): string {
   const files = [
     "build123d/python.pin",
@@ -136,7 +136,7 @@ export function feaHashFor(system: System): string {
     "packages/desktop/notices.ts",
     "apps/product/runtime/feaNotices.ts",
   ];
-  return createHash("sha256").update(`fea-v1\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
+  return createHash("sha256").update(`fea-v2\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
 }
 
 /**
@@ -271,11 +271,7 @@ function buildEngineLayer(system: System, outDir: string): Descriptor {
 
 /** Bundle `libquadmath.so.0` beside `ngsolve_openblas`'s `libgfortran` (whose RPATH is `$ORIGIN/.`) so Linux FEA runs on stock Ubuntu without `libquadmath0`. */
 function bundleLinuxQuadmath(stage: string) {
-  const libDir = join(stage, ".cache", "fea", "python", "lib");
-  if (!existsSync(libDir)) return;
-  const pyDir = readdirSync(libDir).find((d) => /^python\d+\.\d+$/.test(d));
-  if (!pyDir) return;
-  const blasDir = join(libDir, pyDir, "site-packages", "ngsolve_openblas");
+  const blasDir = join(stage, ".cache", "fea", "site-packages", "ngsolve_openblas");
   if (!existsSync(blasDir)) return;
   const files = readdirSync(blasDir);
   if (!files.some((f) => /^libgfortran/i.test(f)) || files.some((f) => /^libquadmath\.so\.0$/i.test(f))) return;
@@ -294,17 +290,17 @@ function bundleLinuxQuadmath(stage: string) {
   say(`fea (linux-x64): bundled libquadmath.so.0 from ${found}`);
 }
 
-/** Pack optional isolated FEA Python runtime (`.cache/fea`) for `system` into `<outDir>/blobs/fea-<system>-...tar.gz`. */
+/** Pack optional FEA site-packages overlay (`.cache/fea`) for `system` into `<outDir>/blobs/fea-<system>-...tar.gz`. */
 function buildFeaLayer(system: System, outDir: string) {
   const hash = feaHashFor(system);
   const installs = installsDirFor(system);
   const feaSrc = join(installs, "fea");
-  if (!existsSync(join(feaSrc, ".installed")) || !existsSync(join(feaSrc, "python"))) {
-    throw new Error(`optional FEA runtime is not installed in ${feaSrc}: run ${system === "win32-x64" ? "APP_SYSTEM=win-64 " : ""}pnpm setup:fea`);
+  if (!existsSync(join(feaSrc, ".installed")) || !existsSync(join(feaSrc, "site-packages"))) {
+    throw new Error(`optional FEA packages are not installed in ${feaSrc}: run ${system === "win32-x64" ? "APP_SYSTEM=win-64 " : ""}pnpm setup:fea`);
   }
   const stage = join(outDir, `.stage-fea-${system}`);
   rmSync(stage, { recursive: true, force: true });
-  for (const part of ["python", ".installed"]) {
+  for (const part of ["site-packages", ".installed"]) {
     const dest = join(stage, ".cache", "fea", part);
     mkdirSync(dirname(dest), { recursive: true });
     run("cp", ["-a", join(feaSrc, part), dest]);
@@ -314,7 +310,7 @@ function buildFeaLayer(system: System, outDir: string) {
   const cut = relocateTree(stage, system, installs);
   if (system !== "win32-x64") say(`fea (${system}): rewrote search paths in ${cut} files`);
   const brand = brandInfo();
-  writeNotices(join(stage, "notices"), "THIRD_PARTY_NOTICES-fea", `Third-party software notices for ${brand.name} optional FEA runtime (${system})`, feaNotices(ROOT, join(stage, ".cache"), system, brand.repo));
+  writeNotices(join(stage, "notices"), "THIRD_PARTY_NOTICES-fea", `Third-party software notices for ${brand.name} optional FEA packages (${system})`, feaNotices(ROOT, join(stage, ".cache"), brand.repo));
   const artifact = packTarGz(stage, outDir, `fea-${system}`, hash);
   rmSync(stage, { recursive: true, force: true });
   const desc: Descriptor = { kind: "fea", system, artifact };

@@ -116,7 +116,7 @@ export const CHECK_LOAD = {
         exit: OK,
         next: init.feaDesktop
           ? "install the optional structural FEA layer in the desktop app, or use layer_statics() in main.py for solver-free beam statics"
-          : "run `pnpm setup:fea` to install the isolated FEA runtime, or use layer_statics() in main.py for solver-free beam statics",
+          : "run `pnpm setup:fea` to install the optional FEA packages, or use layer_statics() in main.py for solver-free beam statics",
       };
     }
 

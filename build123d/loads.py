@@ -135,7 +135,9 @@ def _contact_bands(shape, overall_bbox):
     from OCP.Bnd import Bnd_Box
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp_Face
     from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
+    from OCP.gp import gp_Pnt, gp_Vec
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -147,13 +149,31 @@ def _contact_bands(shape, overall_bbox):
     if raw is None or raw.IsNull():
         return [list(overall_bbox)], []
 
-    # First collect faces and detect any dominant axis of revolution (e.g. short button-head screws
-    # whose head diameter exceeds their total length, so longest-bbox-axis would pick a transverse axis).
-    # Require the cylinder/cone diameter to be substantial relative to the transverse span so a small
-    # cross-hole on a square stepped part does not override its longest axis.
+    def is_convex_rev_face(face, surf, stype):
+        # Exterior shanks/heads have outward normals away from the revolution axis; internal bores/cross-holes point inward.
+        try:
+            um = 0.5 * (surf.FirstUParameter() + surf.LastUParameter())
+            vm = 0.5 * (surf.FirstVParameter() + surf.LastVParameter())
+            p = gp_Pnt()
+            n = gp_Vec()
+            BRepGProp_Face(face).Normal(um, vm, p, n)
+            rev_ax = surf.Cylinder().Axis() if stype == GeomAbs_Cylinder else surf.Cone().Axis()
+            loc = rev_ax.Location()
+            d = rev_ax.Direction()
+            rx, ry, rz = p.X() - loc.X(), p.Y() - loc.Y(), p.Z() - loc.Z()
+            proj = rx * d.X() + ry * d.Y() + rz * d.Z()
+            return (
+                n.X() * (rx - proj * d.X())
+                + n.Y() * (ry - proj * d.Y())
+                + n.Z() * (rz - proj * d.Z())
+            ) > 0.0
+        except Exception:
+            return True
+
+    # First collect faces and detect any dominant exterior axis of revolution (e.g. short button-head or
+    # square-head bolts whose head width exceeds total length, while ignoring concave internal cross-holes).
     raw_faces = []
     cyl_votes = [0.0, 0.0, 0.0]
-    cyl_max_diam = [0.0, 0.0, 0.0]
     exp = TopExp_Explorer(raw, TopAbs_FACE)
     while exp.More():
         f = TopoDS.Face(exp.Current())
@@ -168,37 +188,23 @@ def _contact_bands(shape, overall_bbox):
         surf = BRepAdaptor_Surface(f, False)
         stype = surf.GetType()
         span_w = max(math.hypot(f_bb[3] - f_bb[0], f_bb[4] - f_bb[1], f_bb[5] - f_bb[2]), 1e-3)
-        if stype == GeomAbs_Cylinder:
-            cyl = surf.Cylinder()
-            d = cyl.Axis().Direction()
-            dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
-            diam = 2.0 * float(cyl.Radius())
-            for k in range(3):
-                if dvec[k] >= 0.99:
-                    cyl_votes[k] += span_w
-                    if diam > cyl_max_diam[k]:
-                        cyl_max_diam[k] = diam
-        elif stype == GeomAbs_Cone:
-            cone = surf.Cone()
-            d = cone.Axis().Direction()
+        if stype == GeomAbs_Cylinder and is_convex_rev_face(f, surf, stype):
+            d = surf.Cylinder().Axis().Direction()
             dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
             for k in range(3):
                 if dvec[k] >= 0.99:
                     cyl_votes[k] += span_w
-                    tr_d = max(f_bb[j + 3] - f_bb[j] for j in range(3) if j != k)
-                    if tr_d > cyl_max_diam[k]:
-                        cyl_max_diam[k] = tr_d
+        elif stype == GeomAbs_Cone and is_convex_rev_face(f, surf, stype):
+            d = surf.Cone().Axis().Direction()
+            dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
+            for k in range(3):
+                if dvec[k] >= 0.99:
+                    cyl_votes[k] += span_w
         raw_faces.append((f, f_bb, stype, surf))
 
     best_cyl_ax = max(range(3), key=lambda k: cyl_votes[k])
     other_cyl = max(cyl_votes[k] for k in range(3) if k != best_cyl_ax)
-    other_span = min(sizes[k] for k in range(3) if k != best_cyl_ax)
-    if (
-        cyl_votes[best_cyl_ax] > 0.0
-        and cyl_votes[best_cyl_ax] > 2.0 * other_cyl
-        and sizes[best_cyl_ax] > 1e-6
-        and cyl_max_diam[best_cyl_ax] >= 0.35 * max(other_span, 1e-6)
-    ):
+    if cyl_votes[best_cyl_ax] > 0.0 and cyl_votes[best_cyl_ax] > 2.0 * other_cyl and sizes[best_cyl_ax] > 1e-6:
         ax = best_cyl_ax
     else:
         ax = max(range(3), key=lambda k: sizes[k])
@@ -1128,7 +1134,7 @@ def _face_alignment_angle(face_raw, outer_poly, u_dir, v_dir):
 
 
 def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116):
-    """Build feature-aligned non-uniform 1D cell edges ensuring every thin web, wall, boss, or hole gets >= 4 cells."""
+    """Build feature-aligned graded 1D cell edges ensuring thin webs, walls, ribs, bosses, and holes get >= 4 cells."""
     import numpy as np
 
     span = hi - lo
@@ -1149,8 +1155,8 @@ def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116)
     mand = dedup([lo, hi] + list(mandatory_coords))
 
     if len(raw) > 20:
-        # Coalesce dense vertex clusters on circular arcs/fillets while keeping each feature's [min, max] span.
-        min_gap = 0.008 * span
+        # Coalesce dense curve discretization vertices while keeping each feature's [min, max] span and distinct ribs.
+        min_gap = 0.004 * span
         bp = [raw[0]]
         i = 1
         while i < len(raw) - 1:
@@ -1163,7 +1169,7 @@ def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116)
             i = j + 1
         bp.append(raw[-1])
         bp = dedup(bp + mand)
-        while len(bp) > 25:
+        while len(bp) > 64:
             gaps = [bp[k + 1] - bp[k] for k in range(len(bp) - 1)]
             k_min = int(np.argmin(gaps))
             if k_min == 0:
@@ -1178,9 +1184,10 @@ def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116)
 
     n_iv = len(bp) - 1
     lens = np.array([bp[k + 1] - bp[k] for k in range(n_iv)], dtype=np.float64)
-    min_per = max(4, min(8, target_max // max(n_iv, 1)))
+    budget = max(target_max, min(256, 4 * n_iv))
+    min_per = max(4, min(8, budget // max(n_iv, 1)))
     counts = np.full(n_iv, min_per, dtype=np.int32)
-    rem = max(0, target_max - int(np.sum(counts)))
+    rem = max(0, budget - int(np.sum(counts)))
     if rem > 0:
         w = np.sqrt(np.maximum(lens, 1e-9))
         extra = np.floor(rem * w / np.sum(w)).astype(np.int32)
@@ -1191,9 +1198,21 @@ def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116)
             for k in range(left):
                 counts[order[k % n_iv]] += 1
 
+    # Smoothly grade long intervals next to thin features so FD stencils see gentle cell-size transitions at corners.
+    unif_h = lens / np.maximum(counts, 1)
     edges = [bp[0]]
     for k in range(n_iv):
-        edges.extend(np.linspace(bp[k], bp[k + 1], int(counts[k]) + 1)[1:].tolist())
+        n_k = int(counts[k])
+        adj_min = min(
+            unif_h[k - 1] if k > 0 else unif_h[k],
+            unif_h[k + 1] if k + 1 < n_iv else unif_h[k],
+        )
+        if n_k >= 8 and unif_h[k] > 2.0 * adj_min:
+            u = np.linspace(0.0, 1.0, n_k + 1)[1:]
+            s = 0.12 * u + 0.88 * 0.5 * (1.0 - np.cos(math.pi * u))
+            edges.extend((bp[k] + s * lens[k]).tolist())
+        else:
+            edges.extend(np.linspace(bp[k], bp[k + 1], n_k + 1)[1:].tolist())
     return np.asarray(edges, dtype=np.float64)
 
 
@@ -1627,9 +1646,13 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     corners = reentrant_corners()
     if corners:
         keep = np.ones(len(bdy_xy), dtype=bool)
+        # Cap the corner-singularity exclusion at 0.5 * t_est so a bisector shooting across a central boss
+        # or thick junction cannot mask the true peak stress on the boss or between closely spaced ribs.
+        r_cap = 0.5 * t_est
         for vx, vy, d_bis in corners:
             dist = np.hypot(bdy_xy[:, 0] - vx, bdy_xy[:, 1] - vy)
-            keep &= dist > np.maximum(2.5 * bdy_h, d_bis)
+            r_exc = min(d_bis, r_cap) if d_bis > 0.0 else r_cap
+            keep &= dist > np.maximum(2.5 * bdy_h, r_exc)
         g_eff = float(np.max(grads[keep])) if np.any(keep) else float(np.percentile(grads, 95))
     else:
         g_eff = float(np.max(grads))

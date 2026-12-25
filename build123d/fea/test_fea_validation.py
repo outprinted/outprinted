@@ -1314,7 +1314,7 @@ class TestFeaValidation(unittest.TestCase):
             })
 
         # Sharp 90-deg L-bracket (60x30x60, 5 mm walls, 30 N, PLA):
-        # At fast (peak jumps +22.0% while peak_ratio_fine < 2.2) -> confirmed singularity;
+        # At fast (peak jumps +22.0% while deflection and p99.5 stay flat) -> confirmed singularity;
         # At standard (design stress shifts +15.8%, peak +18.7%) -> did NOT converge (warning emitted).
         # Neither quality may EVER falsely report "converged"!
         notes = []

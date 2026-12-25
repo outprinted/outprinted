@@ -1011,7 +1011,7 @@ st_sq = layer_statics(
 assert st_sq.determinate is True and st_sq.weakest is not None
 assert abs(st_sq.weakest["torsion_shear_mpa"] - 14.41) / 14.41 < 0.02, st_sq.weakest
 
-# Open C-channel (20x15 outer, 2 mm wall, T = 1000 N*mm): open thin-wall Prandtl torsion (within 5% of 16.30 MPa).
+# Open C-channel (20x15 outer, 2 mm wall, T = 1000 N*mm): 2D Prandtl torsion (~1.00-1.10x flat-wall 16.30 MPa due to sharp outer bend).
 c_channel = (
     Box(20, 15, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
     - Pos(0, 1, -5) * Box(16, 13, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -1025,7 +1025,7 @@ st_c = layer_statics(
     material="PLA",
 )
 assert st_c.determinate is True and st_c.weakest is not None
-assert abs(st_c.weakest["torsion_shear_mpa"] - 16.3043) / 16.3043 < 0.05, st_c.weakest
+assert 1.0 <= st_c.weakest["torsion_shear_mpa"] / 16.3043 <= 1.10, st_c.weakest
 
 # Slender thin-walled closed box (200x150x0.8 mm, T = 100000 N*mm): Bredt-Batho analytical branch (~2.10 MPa within 3%).
 thin_closed_box = (
@@ -1044,7 +1044,7 @@ exact_bredt_200 = 100000.0 / (2.0 * 199.2 * 149.2 * 0.8)
 assert st_thin_box.determinate is True and st_thin_box.weakest is not None
 assert abs(st_thin_box.weakest["torsion_shear_mpa"] - exact_bredt_200) / exact_bredt_200 < 0.03, st_thin_box.weakest
 
-# Slender thin-walled open C-channels (120x80x1.2, 200x100x1.6, 60x40x1.2): Saint-Venant thin-wall theory within 5%.
+# Slender thin-walled open C-channels (120x80x1.2, 200x100x1.6, 60x40x1.2): 2D Prandtl torsion (~1.00-1.10x thin-strip).
 for cw, ch, ct in ((120.0, 80.0, 1.2), (200.0, 100.0, 1.6), (60.0, 40.0, 1.2)):
     open_c = (
         Box(cw, ch, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -1061,7 +1061,7 @@ for cw, ch, ct in ((120.0, 80.0, 1.2), (200.0, 100.0, 1.6), (60.0, 40.0, 1.2)):
     l_mid_c = cw + 2.0 * ch - 2.0 * ct
     tau_sv_c = 1000.0 * ct / ((1.0 / 3.0) * l_mid_c * (ct ** 3))
     assert st_oc.determinate is True and st_oc.weakest is not None
-    assert abs(st_oc.weakest["torsion_shear_mpa"] - tau_sv_c) / tau_sv_c < 0.05, ((cw, ch, ct), st_oc.weakest, tau_sv_c)
+    assert 1.0 <= st_oc.weakest["torsion_shear_mpa"] / tau_sv_c <= 1.10, ((cw, ch, ct), st_oc.weakest, tau_sv_c)
 
 # Hollow closed square box (20x20 outer, 2 mm wall, T = 1000 N*mm): Bredt closed-section torsion (~0.75-1.1 MPa, not open ~15 MPa).
 hollow_box = (
@@ -1265,7 +1265,7 @@ assert st_pr6.determinate is True and 76.0 < st_pr6.weakest["torsion_shear_mpa"]
 l_blk_rot17 = Rot(0, 0, 17) * (
     Box(200, 1.6, 40, align=(Align.MIN, Align.MIN, Align.MIN))
     + Box(1.6, 200, 40, align=(Align.MIN, Align.MIN, Align.MIN))
-    + Box(8, 8, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+    + Pos(-0.5, -0.5, 0) * Box(8, 8, 40, align=(Align.MIN, Align.MIN, Align.MIN))
 )
 st_lb17 = layer_statics(
     l_blk_rot17,
@@ -1276,6 +1276,34 @@ st_lb17 = layer_statics(
     material="PLA",
 )
 assert st_lb17.determinate is True and 46.0 < st_lb17.weakest["torsion_shear_mpa"] < 53.0, st_lb17.weakest
+
+# Central blocks and densely ribbed/finned plates preserve boss/plate peaks without masking or merging thin ribs.
+plate_central_blk = (
+    Box(80, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Box(12, 12, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_cblk = layer_statics(
+    plate_central_blk,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_cblk.determinate is True and 23.0 < st_cblk.weakest["torsion_shear_mpa"] < 28.0, st_cblk.weakest
+
+plate_24ribs = Box(200, 3, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+for rx in (-98.4 + 196.8 * k / 23.0 for k in range(24)):
+    plate_24ribs = plate_24ribs + Pos(rx, 3, 0) * Box(1.2, 20, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+st_24r = layer_statics(
+    plate_24ribs,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=3,
+    material="PLA",
+)
+assert st_24r.determinate is True and 13.5 < st_24r.weakest["torsion_shear_mpa"] < 16.0, st_24r.weakest
 
 # Mixed face + bought-part load splits force across both targets instead of dropping the zero-area hardware contact.
 pad_face = (beam + Pos(20, 0, 10) * Box(10, 10, 1, align=(Align.CENTER, Align.CENTER, Align.MIN))).faces().sort_by(Axis.Z)[-1]
@@ -1302,7 +1330,11 @@ stepped_pin = (
     + Pos(0, 0, 10) * Box(4, 4, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
     - Pos(0, 0, 14) * Rot(0, 90, 0) * Cylinder(1.0, 12)
 )
-clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin], label="M4 socket screws", case="SocketScrew", part="beam")
+sq_bolt = (
+    Box(14, 14, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 4) * Cylinder(2.0, 6, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin, sq_bolt], label="M4 socket screws", case="SocketScrew", part="beam")
 load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
 
 # Empty targets warn cleanly without failing the build.
@@ -1359,7 +1391,7 @@ show(screw1, screw2, beam)
     expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
 
     const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
-    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg] = socketCase.clamps[0]!.regions;
+    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg, sqBoltReg] = socketCase.clamps[0]!.regions;
     expect(screwReg!.kind).toBe("contact");
     expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
     expect(screwReg!.boxes).toHaveLength(2);
@@ -1397,6 +1429,10 @@ show(screw1, screw2, beam)
       [10, 10, 10],
       [4, 4, 8],
     ]);
+
+    // Short square-head bolt (14x14x4 head + Ø4x6 exterior shank) splits along its convex Z shank axis.
+    expect(sqBoltReg!.boxes).toHaveLength(2);
+    expect(sqBoltReg!.cylinders).toEqual([{ center: [0, 0, 7], axis: 2, radius: 2, min: 4, max: 10 }]);
 
     const warnings = ran.stderr
       .split("\n")

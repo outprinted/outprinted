@@ -16,7 +16,7 @@ import type { BuildState } from "../../engine/build/state";
 import { streamMade } from "../../engine/build/outputs";
 import { exportFile } from "../../engine/output/export";
 import { ROOT } from "../../shared/env";
-import { pythonBootstrap } from "../build123d/locate";
+import { pythonBootstrap, pythonUnder } from "../build123d/locate";
 import { madeOf } from "../build123d/poses";
 import { readPython } from "../build123d/program";
 import { treePrintedPose } from "../build123d/tree";
@@ -39,19 +39,20 @@ import {
 } from "./types";
 
 /**
- * Isolated persistent warm Netgen/NGSolve FEA worker, exact B-rep STEP + face
- * metadata staging, and solve cache. Spawns strictly from `.cache/fea/python`
- * (never `.cache/build123d/python`) so Netgen's OCCT 7.8.1 stays isolated from
- * build123d's OCCT 8.0.1.
+ * Persistent warm Netgen/NGSolve FEA worker, exact B-rep STEP + face metadata
+ * staging, and solve cache. Runs on the shared `.cache/build123d/python`
+ * runtime (OCCT 8.0.1) with the optional `.cache/fea/site-packages` overlay
+ * prepended to `sys.path`.
  */
 
 const WORKER_TIMEOUT_MS = 45_000;
 const STEP_TMP_DIR = join(tmpdir(), "cad-fea-steps");
 const REFUSED_ELASTOMER = /\b(TPU|TPE|SILICONE|RUBBER|ELASTOMER)\b|^TPU/i;
 
-/** Preload `supports` from bundled `build123d/supports.py` so `worker.py` reads the single-source `MATERIAL_MECHANICAL` catalog. */
+/** Overlay `.cache/fea/site-packages` and preload `supports` from bundled `build123d/supports.py` so `worker.py` reads the single-source `MATERIAL_MECHANICAL` catalog. */
 const FEA_PRELOAD_PY = [
   "import sys, types",
+  "if _FEA_BOOT.get('site'): sys.path.insert(0, _FEA_BOOT['site'])",
   "_sup = types.ModuleType('supports')",
   "_sup.__file__ = '<build123d/supports.py>'",
   "exec(compile(_FEA_BOOT['supports'], _sup.__file__, 'exec'), _sup.__dict__)",
@@ -62,6 +63,7 @@ const FEA_PRELOAD_PY = [
 
 interface FeaPythonInstall {
   bin: string;
+  site: string;
   dir: string;
   stamp?: string;
 }
@@ -79,39 +81,36 @@ export class FeaWorkerError extends Error {
   }
 }
 
-function feaBinIn(feaDir: string, platform: string): string {
-  return join(feaDir, "python", ...(platform === "win32" ? ["python.exe"] : ["bin", "python3"]));
+interface FeaSiteInstall {
+  site: string;
+  dir: string;
+  stamp?: string;
 }
 
-/** Check whether `feaDir` holds a valid installed isolated FEA Python runtime. */
-function probeFeaDir(feaDir: string, platform: string): FeaPythonInstall | null {
-  const bin = feaBinIn(feaDir, platform);
+/** Check whether `feaDir` holds a valid installed optional FEA site-packages overlay. */
+function probeFeaDir(feaDir: string): FeaSiteInstall | null {
+  const siteDir = join(feaDir, "site-packages");
   const stampFile = join(feaDir, ".installed");
   try {
-    accessSync(bin, constants.X_OK);
+    accessSync(siteDir, constants.R_OK);
     accessSync(stampFile, constants.R_OK);
   } catch {
     return null;
   }
   const realDir = realpathSync(feaDir);
-  const realBin = realpathSync(feaBinIn(realDir, platform));
+  const realSite = realpathSync(join(realDir, "site-packages"));
   let stamp: string | undefined;
   try {
     stamp = readFileSync(join(realDir, ".installed"), "utf8").trim() || undefined;
   } catch {
     stamp = undefined;
   }
-  return { bin: realBin, dir: realDir, ...(stamp ? { stamp } : {}) };
+  return { site: realSite, dir: realDir, ...(stamp ? { stamp } : {}) };
 }
 
-/** Locate the isolated FEA Python install under `<root>/.cache/fea`, or null if absent. */
-function feaPythonUnder(root: string, platform: string = process.platform): FeaPythonInstall | null {
-  return probeFeaDir(join(root, ".cache", "fea"), platform);
-}
-
-/** Locate the isolated FEA Python runtime from `<ROOT>/.cache/fea` or the desktop optional layer store. */
-function locateFeaPython(platform: string = process.platform): FeaPythonInstall | null {
-  const direct = feaPythonUnder(ROOT, platform);
+/** Locate the optional FEA site-packages overlay under `<ROOT>/.cache/fea` or the desktop layer store. */
+function locateFeaSite(): FeaSiteInstall | null {
+  const direct = probeFeaDir(join(ROOT, ".cache", "fea"));
   if (direct) return direct;
   // In packaged desktop builds, optional layers live beside `<home>/documents` (`APP_DOCS`) under `<home>/store/fea/`.
   const docsEnv = process.env.APP_DOCS;
@@ -120,15 +119,15 @@ function locateFeaPython(platform: string = process.platform): FeaPythonInstall 
     const paths = storePaths(home);
     const installed = readInstalled(home);
     if (installed?.fea) {
-      const pinned = probeFeaDir(join(paths.layer("fea", installed.fea), ".cache", "fea"), platform);
+      const pinned = probeFeaDir(join(paths.layer("fea", installed.fea), ".cache", "fea"));
       if (pinned) return pinned;
     }
     const storeFea = paths.kindDir("fea");
-    const current = probeFeaDir(join(storeFea, "current", ".cache", "fea"), platform);
+    const current = probeFeaDir(join(storeFea, "current", ".cache", "fea"));
     if (current) return current;
     try {
       for (const entry of readdirSync(storeFea).sort().reverse()) {
-        const found = probeFeaDir(join(storeFea, entry, ".cache", "fea"), platform);
+        const found = probeFeaDir(join(storeFea, entry, ".cache", "fea"));
         if (found) return found;
       }
     } catch {
@@ -138,10 +137,34 @@ function locateFeaPython(platform: string = process.platform): FeaPythonInstall 
   return null;
 }
 
+/** Extract `python X.Y` major.minor from an `.installed` stamp, if present. */
+function pythonMinorFromStamp(stamp: string | undefined): string | undefined {
+  return /\bpython (\d+\.\d+)/.exec(stamp ?? "")?.[1];
+}
+
+/** Locate the shared build123d Python interpreter paired with a compatible optional FEA site-packages overlay. */
+function locateFeaPython(platform: string = process.platform): FeaPythonInstall | null {
+  const py = pythonUnder(ROOT, platform);
+  if (!py) return null;
+  const fea = locateFeaSite();
+  if (!fea) return null;
+  let pyStamp: string | undefined;
+  try {
+    pyStamp = readFileSync(join(py.dir, ".installed"), "utf8").trim() || undefined;
+  } catch {
+    pyStamp = undefined;
+  }
+  const pyMinor = pythonMinorFromStamp(pyStamp);
+  const feaMinor = pythonMinorFromStamp(fea.stamp);
+  // Reject a stale FEA layer compiled for a different CPython minor version so desktop offers a fresh install.
+  if (pyMinor && feaMinor && pyMinor !== feaMinor) return null;
+  return { bin: py.bin, ...fea };
+}
+
 export function feaSetupHint(): string {
   return isDesktop()
     ? "The optional structural FEA solver layer is not installed yet."
-    : "FEA solver (Netgen + NGSolve) is not installed. Run `pnpm setup:fea` to install the isolated FEA runtime into .cache/fea.";
+    : "FEA solver (Netgen + NGSolve) is not installed. Run `pnpm setup:fea` to install the optional FEA packages into .cache/fea.";
 }
 
 /** Download, verify, and activate the optional signed FEA layer in the desktop store. */
@@ -241,7 +264,7 @@ class FeaWorker {
     };
     child.on("error", (err) => failAll(`FEA worker error: ${err.message}`));
     child.on("exit", (code, sig) => failAll(`FEA worker exited (${sig ?? code ?? "unknown"})`));
-    child.stdin!.write(`${JSON.stringify({ code: FEA_PRELOAD_PY, supports: SUPPORTS_PY, worker: FEA_WORKER_PY })}\n`);
+    child.stdin!.write(`${JSON.stringify({ code: FEA_PRELOAD_PY, site: py.site, supports: SUPPORTS_PY, worker: FEA_WORKER_PY })}\n`);
     return child;
   }
 

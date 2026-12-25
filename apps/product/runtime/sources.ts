@@ -9,9 +9,11 @@ import { desktopVersion, ROOT } from "./pins.ts";
  * `brand.json`'s `repo`: writes versioned
  * `print-agpl-<version>.tar.gz` containing `agpl/`,
  * `scripts/orcaslicer/orca-slicer-cli.c`, and `scripts/orcaslicer/stubs/`
- * (when present); mirrors the pinned OrcaSlicer (`scripts/orcaslicer/source.pin`)
- * and Open CASCADE Technology (`build123d/occt.pin`) source archives; and
- * writes `SHA256SUMS` under `<outDir>/source/`.
+ * (when present); mirrors the pinned OrcaSlicer (`scripts/orcaslicer/source.pin`),
+ * Open CASCADE Technology (`build123d/occt.pin`, shared by both `build123d`
+ * and `netgen-occt`), and optional FEA (`build123d/fea/sources.pin`: Netgen,
+ * NGSolve, SuiteSparse/METIS) source archives; and writes `SHA256SUMS` under
+ * `<outDir>/source/`.
  */
 
 export interface SourceArchive {
@@ -180,6 +182,62 @@ function occtArchive(root: string, cacheDirs: readonly string[]): MirroredArchiv
   };
 }
 
+/** FEA GPL/LGPL source archives by `build123d/fea/sources.pin`, checked against `build123d/fea/requirements.lock` and sharing OCCT with `build123d/occt.pin`. */
+function feaArchives(root: string, cacheDirs: readonly string[]): MirroredArchive[] {
+  const coreLock = readFileSync(join(root, "build123d", "requirements.lock"), "utf8");
+  const lockFile = join(root, "build123d", "fea", "requirements.lock");
+  const pinFile = join(root, "build123d", "fea", "sources.pin");
+  const lock = readFileSync(lockFile, "utf8");
+  const pinText = readFileSync(pinFile, "utf8");
+  const coreOcct = /^cadquery-ocp-novtk==(\d+\.\d+\.\d+)/m.exec(coreLock)?.[1];
+  const feaOcct = /^netgen-occt==(\d+\.\d+\.\d+)/m.exec(lock)?.[1];
+  if (!feaOcct) throw new Error(`${lockFile} pins no netgen-occt`);
+  if (coreOcct && feaOcct !== coreOcct) {
+    throw new Error(`${lockFile} pins netgen-occt==${feaOcct}, but build123d/requirements.lock carries OCCT ${coreOcct}: keep both on the same OCCT version`);
+  }
+  const specs = [
+    { key: "netgen", label: "Netgen", pkg: "netgen-mesher" },
+    { key: "ngsolve", label: "NGSolve", pkg: "ngsolve" },
+  ] as const;
+  const versioned = specs.map(({ key, label, pkg }) => {
+    const version = new RegExp(`^${pkg}==([^\\s\\\\]+)`, "m").exec(lock)?.[1];
+    if (!version) throw new Error(`${lockFile} pins no ${pkg}`);
+    const [url, sha256] = new RegExp(`^${key} (\\S+) (\\S+)$`, "m").exec(pinText)?.slice(1) ?? [];
+    if (!url || !isSha256(sha256)) throw new Error(`${pinFile}: no "${key} <url> <sha256>" line`);
+    const isStable = /^\d+\.\d+\.\d+$/.test(version);
+    const hasCommit = /\/[0-9a-f]{40}\.tar\.gz$/i.test(url);
+    if (isStable ? !url.includes(`v${version}.`) && !hasCommit : !hasCommit) {
+      throw new Error(`${pinFile} names ${url}, but ${pkg} in ${lockFile} pins ${version}: pin that version's source archive or 40-hex commit`);
+    }
+    const fileName = `${key}-${version}.tar.gz`;
+    const urlBase = basename(new URL(url).pathname);
+    return {
+      label,
+      fileName,
+      url,
+      sha256: sha256.toLowerCase(),
+      cached: cacheDirs.flatMap((d) => [join(d, fileName), join(d, urlBase)]),
+    };
+  });
+  // SuiteSparse + METIS source commit compiled into NGSolve/Netgen wheels (UMFPACK is GPL-2.0-or-later).
+  const [ssUrl, ssSha] = /^suitesparse (\S+) (\S+)$/m.exec(pinText)?.slice(1) ?? [];
+  if (!ssUrl || !isSha256(ssSha)) throw new Error(`${pinFile}: no "suitesparse <url> <sha256>" line`);
+  const ssCommit = /\/([0-9a-f]{40})\.tar\.gz$/i.exec(ssUrl)?.[1];
+  if (!ssCommit) throw new Error(`${pinFile}: suitesparse URL must pin a 40-hex commit archive, got ${ssUrl}`);
+  const ssFile = `suitesparse-${ssCommit.slice(0, 12)}.tar.gz`;
+  const ssBase = basename(new URL(ssUrl).pathname);
+  return [
+    ...versioned,
+    {
+      label: "SuiteSparse/METIS",
+      fileName: ssFile,
+      url: ssUrl,
+      sha256: ssSha.toLowerCase(),
+      cached: cacheDirs.flatMap((d) => [join(d, ssFile), join(d, ssBase)]),
+    },
+  ];
+}
+
 /** Stage a mirrored archive from where it was kept or by fetching (and SHA-256 verifying when pinned) its URL. */
 async function stageMirrored(sourceDir: string, archive: MirroredArchive): Promise<string> {
   const target = join(sourceDir, archive.fileName);
@@ -239,6 +297,7 @@ export async function stageSourceArchives(outDir: string, opts: StageSourcesOpti
   const mirrored = [
     orcaslicerArchive(root, cacheDirs, opts.orcaslicerSource),
     occtArchive(root, cacheDirs),
+    ...feaArchives(root, cacheDirs),
   ];
   const sourceDir = join(outDir, "source");
   mkdirSync(sourceDir, { recursive: true });

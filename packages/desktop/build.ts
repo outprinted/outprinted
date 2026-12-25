@@ -432,7 +432,17 @@ function buildMacDmg(bundle: string, destDmg: string) {
   mkdirSync(dmgStage, { recursive: true });
   run("cp", ["-a", bundle, join(dmgStage, `${product}.app`)]);
   symlinkSync("/Applications", join(dmgStage, "Applications"));
-  run("/usr/bin/hdiutil", ["create", "-volname", product, "-srcfolder", dmgStage, "-ov", "-format", "UDZO", destDmg]);
+  // Retry hdiutil create on transient "Resource busy" failures seen on hosted macOS runners.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      run("/usr/bin/hdiutil", ["create", "-volname", product, "-srcfolder", dmgStage, "-ov", "-format", "UDZO", destDmg]);
+      break;
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      rmSync(destDmg, { force: true });
+      run("sleep", [String(attempt * 3)]);
+    }
+  }
 
   const identity = process.env.APPLE_SIGN_IDENTITY?.trim();
   if (identity) {

@@ -17,7 +17,7 @@ const APP = join(import.meta.dirname, "apps", "product");
 export default defineConfig({
   plugins: [configuration(APP)],
   test: {
-    include: ["src/**/*.test.ts", "engine/**/*.test.ts", "scripts/*.test.ts", "apps/**/*.test.ts", "packages/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "engine/**/*.test.ts", "scripts/**/*.test.ts", "apps/**/*.test.ts", "packages/**/*.test.ts"],
     environment: "node",
     // Nothing is made ahead of an ask (session.ts workAhead): every version a
     // test makes would start a sweep of its own, whose renders and change events

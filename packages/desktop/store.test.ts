@@ -108,7 +108,7 @@ it("installs, caches, updates, and prunes the optional signed FEA layer in the d
   const home = NodePath.join(dir, "home");
   const sys = currentSystem();
   const nodeRel = process.platform === "win32" ? "node/node.exe" : "node/bin/node";
-  const feaBinRel = process.platform === "win32" ? ".cache/fea/python/python.exe" : ".cache/fea/python/bin/python3";
+  const feaModRel = ".cache/fea/site-packages/ngsolve/__init__.py";
 
   const deps = tarBlob(feedDir, `blobs/deps-${sys}-aaaaaaaaaaaa.tar.gz`, "aaaaaaaaaaaa", { ".cache/tools/m.txt": "ok" });
   const engine = tarBlob(feedDir, `blobs/engine-${sys}-bbbbbbbbbbbb.tar.gz`, "bbbbbbbbbbbb", { ".cache/engine/m.txt": "ok" });
@@ -116,7 +116,7 @@ it("installs, caches, updates, and prunes the optional signed FEA layer in the d
   const shell = tarBlob(feedDir, `blobs/shell-${sys}-dddddddddddd.tar.gz`, "dddddddddddd", { "resources/launcher.cjs": "//" });
   const app = tarBlob(feedDir, "blobs/app-111111111111.tar.gz", "111111111111", { "app/server/index.mjs": "ok" });
   const fea1 = tarBlob(feedDir, `blobs/fea-${sys}-eeee11111111.tar.gz`, "eeee11111111", {
-    [feaBinRel]: "#!/bin/sh\nexit 0\n",
+    [feaModRel]: "# ngsolve\n",
     ".cache/fea/.installed": "ngsolve-v1\n",
   });
 
@@ -161,7 +161,7 @@ it("installs, caches, updates, and prunes the optional signed FEA layer in the d
 
   // Installing a newer FEA layer updates current.json and pruneStore keeps keep.fea / alsoKeep.fea.
   const fea2 = tarBlob(feedDir, `blobs/fea-${sys}-eeee22222222.tar.gz`, "eeee22222222", {
-    [feaBinRel]: "#!/bin/sh\nexit 0\n",
+    [feaModRel]: "# ngsolve\n",
     ".cache/fea/.installed": "ngsolve-v2\n",
   });
   const manifestWithFea2: ReleaseManifest = {

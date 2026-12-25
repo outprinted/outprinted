@@ -272,4 +272,38 @@ it("plans, publishes, and reuses optional fea layers across an app-only release"
   const live3 = parseManifest(JSON.parse(bucket.get("app/manifest.json")!.toString("utf8")));
   expect(live3.version).toBe("1.0.2");
   for (const system of SYSTEMS) expect(live3.systems[system]?.fea).toBeUndefined();
+
+  // plan --skip-optional-fea omits fea from the plan so JS-only releases skip native runners.
+  rmSync(stage, { recursive: true, force: true });
+  writeMod("1.0.3", "555555555555");
+  await step("plan", plan, "--skip-optional-fea");
+  const plan4 = JSON.parse(readFileSync(plan, "utf8")) as { needLinuxWin: boolean; needMac: boolean; hashes: Record<System, Record<string, string>> };
+  expect(plan4.needLinuxWin).toBe(false);
+  expect(plan4.needMac).toBe(false);
+  for (const system of SYSTEMS) expect(plan4.hashes[system].fea).toBeUndefined();
+
+  // finalize rejects a locally staged blob tampered after descriptor generation, and fails dry runs when a staged blob is missing.
+  const tampered = packTarGz(files, stage, "app", "777777777777");
+  writeDescriptor(stage, { kind: "app", artifact: tampered });
+  writeFileSync(join(stage, tampered.file), Buffer.from("corrupted"));
+  const badBlob = await runPublish("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources", "--skip-upload");
+  expect(badBlob.exit).toBe(1);
+  expect(badBlob.said).toContain("does not match its descriptor");
+
+  rmSync(join(stage, tampered.file), { force: true });
+  const missingBlob = await runPublish("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources", "--skip-upload");
+  expect(missingBlob.exit).toBe(1);
+  expect(missingBlob.said).toContain("is missing from");
+
+  // plan succeeds without RUNTIME_SIGNING_KEY on a clean runner (falls back to FEED_PUBLIC_KEY when no manifest is live yet).
+  const noKeyEnv = { ...env, DEMO_UPDATES: `${at}/empty/app/`, HOME: join(root, "clean-home") };
+  delete (noKeyEnv as Record<string, string | undefined>).RUNTIME_SIGNING_KEY;
+  delete (noKeyEnv as Record<string, string | undefined>).RUNTIME_SIGNING_PUBLIC_KEY;
+  const cleanPlan = await new Promise<{ exit: number | null; said: string }>((resolve) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, "publish.ts"), module, "plan", join(root, "clean-plan.json")], { env: noKeyEnv });
+    let said = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (said += part));
+    child.once("close", (exit) => resolve({ exit, said }));
+  });
+  expect(cleanPlan.exit, cleanPlan.said).toBe(0);
 });

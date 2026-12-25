@@ -17,7 +17,7 @@ import type { Pack, PackProgress } from "./runtime.ts";
  *     node/<nodeHash>/          # Pinned Node binary (`node/bin/node` or `node/node.exe`)
  *     engine/<engineHash>/      # The engine layer's `.cache/` folders: the app's native program
  *     deps/<depsHash>/          # The deps layer's `.cache/` folders: what that program runs with
- *     fea/<feaHash>/            # Optional isolated Netgen/NGSolve FEA layer (`.cache/fea/`)
+ *     fea/<feaHash>/            # Optional Netgen/NGSolve FEA packages layer (`.cache/fea/site-packages`)
  *     native/<engine>-<deps>/   # Assembled APP_ROOT (`.cache/`), zero-copy linked from `deps/` and `engine/`
  *     current.json              # Active InstalledState snapshot
  *     active-node               # Absolute path to the active Node binary
@@ -366,7 +366,7 @@ interface SyncOptionalLayerInput {
 }
 
 /**
- * Download, verify, and unpack the optional isolated FEA layer (`systems[system].fea`)
+ * Download, verify, and unpack the optional FEA packages layer (`systems[system].fea`)
  * into `<home>/store/fea/<hash>/`, updating `current.json` when installed.
  */
 export async function syncOptionalFeaLayer(input: SyncOptionalLayerInput): Promise<{ dir: string; hash: string; downloaded: number }> {

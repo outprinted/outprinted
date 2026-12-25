@@ -448,6 +448,43 @@ function bundledWheelCopyleft(sitePackages: string): Notice[] {
   return notices;
 }
 
+/** Installed Python wheels' `.dist-info` notices under `sitePackages`. */
+export function distInfoPackages(sitePackages: string, part: string): Notice[] {
+  const packages: Notice[] = [];
+  for (const entry of readdirSync(sitePackages, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.endsWith(".dist-info")) continue;
+    const distInfo = join(sitePackages, entry.name);
+    const metaFile = join(distInfo, "METADATA");
+    if (!existsSync(metaFile)) continue;
+    const headers = readMetadata(metaFile);
+    const name = headers.get("Name")?.[0] ?? "";
+    const version = headers.get("Version")?.[0] ?? "";
+    if (!name) continue;
+    const found = distInfoLicenses(distInfo);
+    const expr = headers.get("License-Expression")?.[0] ?? "";
+    const rawLic = headers.get("License")?.[0] ?? "";
+    const shortLic = rawLic && rawLic !== "UNKNOWN" && !rawLic.includes("\n") && !/^copyright\b/i.test(rawLic) && rawLic.length <= 80 ? rawLic : "";
+    const classifier = (headers.get("Classifier") ?? []).find((c) => c.startsWith("License :: "))?.split(" :: ").at(-1) ?? "";
+    const license = expr || shortLic || classifier || spdxOf(found);
+    const projectUrl = (headers.get("Project-URL") ?? [])
+      .map((u) => u.split(/,\s*/))
+      .find(([label, url]) => /^(source|repository|homepage|code|github)/i.test(label ?? "") && /^https?:\/\//i.test(url ?? ""))?.[1];
+    const home = headers.get("Home-page")?.[0];
+    const source = projectUrl ?? (home && /^https?:\/\//i.test(home) ? home : `https://pypi.org/project/${name}/${version}/`);
+    const nativeLibs = wheelNativeLibs(sitePackages, distInfo, name);
+    packages.push({
+      name,
+      version,
+      license,
+      part,
+      source,
+      ...(nativeLibs.length ? { asks: `Bundled native libraries: ${nativeLibs.join(", ")}.` } : {}),
+      texts: found,
+    });
+  }
+  return packages.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+}
+
 /**
  * The notices of the Python `build123d` runtime in `installs/build123d`:
  * CPython, Open CASCADE Technology (carried by `cadquery-ocp-novtk`),
@@ -498,41 +535,7 @@ export function pythonNotices(root: string, installs: string, system: "linux-x64
       ? join(installs, "build123d", "python", "Lib", "site-packages")
       : join(installs, "build123d", "python", "lib", `python${pyMajorMinor}`, "site-packages");
   if (!existsSync(sitePackages)) return withTexts(out);
-
-  const packages: Notice[] = [];
-  for (const entry of readdirSync(sitePackages, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.endsWith(".dist-info")) continue;
-    const distInfo = join(sitePackages, entry.name);
-    const metaFile = join(distInfo, "METADATA");
-    if (!existsSync(metaFile)) continue;
-    const headers = readMetadata(metaFile);
-    const name = headers.get("Name")?.[0] ?? "";
-    const version = headers.get("Version")?.[0] ?? "";
-    if (!name) continue;
-    const found = distInfoLicenses(distInfo);
-    const expr = headers.get("License-Expression")?.[0] ?? "";
-    const rawLic = headers.get("License")?.[0] ?? "";
-    const shortLic = rawLic && rawLic !== "UNKNOWN" && !rawLic.includes("\n") && !/^copyright\b/i.test(rawLic) && rawLic.length <= 80 ? rawLic : "";
-    const classifier = (headers.get("Classifier") ?? []).find((c) => c.startsWith("License :: "))?.split(" :: ").at(-1) ?? "";
-    const license = expr || shortLic || classifier || spdxOf(found);
-    const projectUrl = (headers.get("Project-URL") ?? [])
-      .map((u) => u.split(/,\s*/))
-      .find(([label, url]) => /^(source|repository|homepage|code|github)/i.test(label ?? "") && /^https?:\/\//i.test(url ?? ""))?.[1];
-    const home = headers.get("Home-page")?.[0];
-    const source = projectUrl ?? (home && /^https?:\/\//i.test(home) ? home : `https://pypi.org/project/${name}/${version}/`);
-    const nativeLibs = wheelNativeLibs(sitePackages, distInfo, name);
-    packages.push({
-      name,
-      version,
-      license,
-      part: "build123d's Python packages",
-      source,
-      ...(nativeLibs.length ? { asks: `Bundled native libraries: ${nativeLibs.join(", ")}.` } : {}),
-      texts: found,
-    });
-  }
-  packages.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
-  return withTexts([...out, ...packages, ...bundledWheelCopyleft(sitePackages)]);
+  return withTexts([...out, ...distInfoPackages(sitePackages, "build123d's Python packages"), ...bundledWheelCopyleft(sitePackages)]);
 }
 
 /** The licenses of the libraries Windows's toolchain is built of (engine/win-64.lock), each from its source; conda's record says the others' on Linux and a Mac. */

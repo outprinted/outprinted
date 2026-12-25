@@ -79,12 +79,12 @@ function parseSupportsMaterialMechanical(): Record<
   return JSON.parse(pyDict);
 }
 
-const HAS_FEA_INSTALL = existsSync(
-  join(ROOT, ".cache", "fea", ".installed"),
-);
+const HAS_FEA_INSTALL =
+  existsSync(join(ROOT, ".cache", "fea", ".installed")) &&
+  existsSync(join(ROOT, ".cache", "fea", "site-packages"));
 
 describe("FEA runtime discovery and HTTP request validation", () => {
-  it("locates an isolated .cache/fea install or desktop store fea layer only when executable and .installed marker exist", async () => {
+  it("locates an optional .cache/fea site-packages overlay paired with .cache/build123d/python (or desktop store fea layer)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fea-locate-"));
     const home = join(dir, "desktop-home");
     const dummyDoc = { id: "dummy", code: "", title: "", history: [], report: null } as unknown as Parameters<typeof simInit>[0];
@@ -99,14 +99,25 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       const { simInit: isolatedInit } = await import("./worker");
       expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
 
-      const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
-      const binPath = join(dir, ".cache", "fea", "python", ...binRel);
-      mkdirSync(join(dir, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
-      writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
-      if (process.platform !== "win32") chmodSync(binPath, 0o755);
+      // Shared build123d Python must exist alongside the FEA site-packages overlay.
+      const pyBinRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
+      const pyBin = join(dir, ".cache", "build123d", "python", ...pyBinRel);
+      mkdirSync(join(dir, ".cache", "build123d", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
+      writeFileSync(pyBin, "#!/bin/sh\nexit 0\n");
+      if (process.platform !== "win32") chmodSync(pyBin, 0o755);
+      writeFileSync(join(dir, ".cache", "build123d", ".installed"), "build123d 0.13.0\n");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
+
+      mkdirSync(join(dir, ".cache", "fea", "site-packages"), { recursive: true });
       // Still missing .installed marker.
       expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
-      writeFileSync(join(dir, ".cache", "fea", ".installed"), "ngsolve 6.2.2608\n");
+      writeFileSync(join(dir, ".cache", "fea", ".installed"), "ngsolve 6.2.2608.post471.dev0, python 3.13.11\n");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
+
+      // A stale FEA layer built for an older CPython minor version is treated as not installed.
+      writeFileSync(join(dir, ".cache", "build123d", ".installed"), "build123d 0.13.0, python 3.14.0\n");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
+      writeFileSync(join(dir, ".cache", "build123d", ".installed"), "build123d 0.13.0, python 3.13.11\n");
       expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
 
       // Remove checkout .cache/fea and verify desktop store discovery checks current.json's fea hash first.
@@ -119,12 +130,7 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       expect(missingDesktop.feaHint).toBe("The optional structural FEA solver layer is not installed yet.");
 
       const feaHash = "deadbeef1234";
-      const storeBin = join(home, "store", "fea", feaHash, ".cache", "fea", "python", ...binRel);
-      mkdirSync(join(home, "store", "fea", feaHash, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), {
-        recursive: true,
-      });
-      writeFileSync(storeBin, "#!/bin/sh\nexit 0\n");
-      if (process.platform !== "win32") chmodSync(storeBin, 0o755);
+      mkdirSync(join(home, "store", "fea", feaHash, ".cache", "fea", "site-packages"), { recursive: true });
       writeFileSync(join(home, "store", "fea", feaHash, ".cache", "fea", ".installed"), "ngsolve desktop\n");
       writeFileSync(
         join(home, "store", "current.json"),
@@ -325,10 +331,12 @@ describe("FEA runtime discovery and HTTP request validation", () => {
   it("queues concurrent unscoped and distinct-client requests without 499s while superseding same-client queued jobs and dropping aborts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fea-queue-"));
     const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
-    const binPath = join(dir, ".cache", "fea", "python", ...binRel);
-    mkdirSync(join(dir, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
+    const binPath = join(dir, ".cache", "build123d", "python", ...binRel);
+    mkdirSync(join(dir, ".cache", "build123d", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
     writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
     if (process.platform !== "win32") chmodSync(binPath, 0o755);
+    writeFileSync(join(dir, ".cache", "build123d", ".installed"), "mock\n");
+    mkdirSync(join(dir, ".cache", "fea", "site-packages"), { recursive: true });
     writeFileSync(join(dir, ".cache", "fea", ".installed"), "mock\n");
 
     const received: Array<{ id: number; forceLabel: string }> = [];

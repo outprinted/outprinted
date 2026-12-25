@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
 import { electronShellHashFor, type ShellSource } from "@platform/desktop/electronPin.ts";
@@ -11,6 +11,7 @@ import { writeNotices } from "@platform/desktop/notices.ts";
 import { readPin } from "@platform/desktop/pins.ts";
 import { sourcesOf } from "../../../src/engine/build/sources.ts";
 import { appAssetNotices, npmNotices, printComponents, runtimeComponents } from "./notices.ts";
+import { feaNotices } from "./feaNotices.ts";
 import { APP, brandInfo, buildServer, depsNotices, fetchPinnedNode, installsDirFor, linksCopied, relocateTree, run, stageApp, stageDeps, stageEngine, verifyEngine, walk } from "./pack.ts";
 import { desktopVersion, NODE_PIN, ROOT } from "./pins.ts";
 import { type SourceArchive, type StageSourcesOptions, stageSourceArchives } from "./sources.ts";
@@ -22,7 +23,7 @@ import { type SourceArchive, type StageSourcesOptions, stageSourceArchives } fro
  *   node apps/product/runtime/layers.ts node <system> <out-dir>        # pinned Node binary
  *   node apps/product/runtime/layers.ts deps <system> <out-dir>        # Engine libs/Python build123d/OrcaSlicer
  *   node apps/product/runtime/layers.ts engine <system> <out-dir>      # cad-engine
- *   node apps/product/runtime/layers.ts fea <system> <out-dir>         # optional isolated Netgen/NGSolve FEA runtime
+ *   node apps/product/runtime/layers.ts fea <system> <out-dir>         # optional Netgen/NGSolve FEA site-packages overlay
  *   node apps/product/runtime/layers.ts sources <out-dir> [--version]  # AGPL/GPL/LGPL source archives + SHA256SUMS (`source/*`)
  *
  * A layer goes into `<out-dir>/blobs/`, named by @platform/desktop/layers.ts `packTarGz`.
@@ -87,6 +88,8 @@ function depsHashFor(system: System): string {
     "build123d/links.py",
     "build123d/queries.py",
     "build123d/supports.py",
+    "build123d/loads.py",
+    "build123d/physics.py",
     "build123d/assembly.py",
     "build123d/setup.sh",
     "scripts/setup-helpers.sh",
@@ -121,14 +124,19 @@ function engineHashFor(system: System): string {
     .slice(0, 12);
 }
 
-/** Deterministic input hash for the optional isolated FEA runtime layer (Netgen + NGSolve); never alters core release hashes. */
+/** Deterministic input hash for the optional FEA packages layer (Netgen + NGSolve + OCCT 8.0.1); never alters core release hashes. */
 export function feaHashFor(system: System): string {
   const files = [
     "build123d/python.pin",
     "build123d/fea/requirements.lock",
+    "build123d/fea/sources.pin",
     "build123d/fea/setup.sh",
+    "packages/desktop/elf.ts",
+    "packages/desktop/macho.ts",
+    "packages/desktop/notices.ts",
+    "apps/product/runtime/feaNotices.ts",
   ];
-  return createHash("sha256").update(`fea-v1\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
+  return createHash("sha256").update(`fea-v2\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
 }
 
 /**
@@ -261,23 +269,48 @@ function buildEngineLayer(system: System, outDir: string): Descriptor {
   return packLayer(stage, outDir, "engine", system, hash);
 }
 
-/** Pack optional isolated FEA Python runtime (`.cache/fea`) for `system` into `<outDir>/blobs/fea-<system>-...tar.gz`. */
+/** Bundle `libquadmath.so.0` beside `ngsolve_openblas`'s `libgfortran` (whose RPATH is `$ORIGIN/.`) so Linux FEA runs on stock Ubuntu without `libquadmath0`. */
+function bundleLinuxQuadmath(stage: string) {
+  const blasDir = join(stage, ".cache", "fea", "site-packages", "ngsolve_openblas");
+  if (!existsSync(blasDir)) return;
+  const files = readdirSync(blasDir);
+  if (!files.some((f) => /^libgfortran/i.test(f)) || files.some((f) => /^libquadmath\.so\.0$/i.test(f))) return;
+  const candidates = [
+    join(ROOT, ".cache", "engine", "toolchain", "lib", "libquadmath.so.0"),
+    "/usr/lib/x86_64-linux-gnu/libquadmath.so.0",
+    "/lib/x86_64-linux-gnu/libquadmath.so.0",
+    "/usr/lib64/libquadmath.so.0",
+    "/usr/lib/libquadmath.so.0",
+  ];
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) {
+    throw new Error("libquadmath.so.0 not found (required by ngsolve_openblas/libgfortran on Linux): install libquadmath0");
+  }
+  copyFileSync(found, join(blasDir, "libquadmath.so.0"));
+  say(`fea (linux-x64): bundled libquadmath.so.0 from ${found}`);
+}
+
+/** Pack optional FEA site-packages overlay (`.cache/fea`) for `system` into `<outDir>/blobs/fea-<system>-...tar.gz`. */
 function buildFeaLayer(system: System, outDir: string) {
   const hash = feaHashFor(system);
   const installs = installsDirFor(system);
   const feaSrc = join(installs, "fea");
-  if (!existsSync(join(feaSrc, ".installed")) || !existsSync(join(feaSrc, "python"))) {
-    throw new Error(`optional FEA runtime is not installed in ${feaSrc}: run ${system === "win32-x64" ? "APP_SYSTEM=win-64 " : ""}pnpm setup:fea`);
+  if (!existsSync(join(feaSrc, ".installed")) || !existsSync(join(feaSrc, "site-packages"))) {
+    throw new Error(`optional FEA packages are not installed in ${feaSrc}: run ${system === "win32-x64" ? "APP_SYSTEM=win-64 " : ""}pnpm setup:fea`);
   }
   const stage = join(outDir, `.stage-fea-${system}`);
   rmSync(stage, { recursive: true, force: true });
-  for (const part of ["python", ".installed"]) {
+  for (const part of ["site-packages", ".installed"]) {
     const dest = join(stage, ".cache", "fea", part);
     mkdirSync(dirname(dest), { recursive: true });
     run("cp", ["-a", join(feaSrc, part), dest]);
   }
+  if (system === "linux-x64") bundleLinuxQuadmath(stage);
+  if (system === "win32-x64") linksCopied(stage);
   const cut = relocateTree(stage, system, installs);
   if (system !== "win32-x64") say(`fea (${system}): rewrote search paths in ${cut} files`);
+  const brand = brandInfo();
+  writeNotices(join(stage, "notices"), "THIRD_PARTY_NOTICES-fea", `Third-party software notices for ${brand.name} optional FEA packages (${system})`, feaNotices(ROOT, join(stage, ".cache"), brand.repo));
   const artifact = packTarGz(stage, outDir, `fea-${system}`, hash);
   rmSync(stage, { recursive: true, force: true });
   const desc: Descriptor = { kind: "fea", system, artifact };

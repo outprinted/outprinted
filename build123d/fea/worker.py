@@ -3075,7 +3075,6 @@ def solve_request(req: dict) -> dict:
                 p995_change = abs(m1["p995StressMpa"] - m0["p995StressMpa"]) / max(m1["p995StressMpa"], 1e-9)
                 design_change = abs(m1["designStressMpa"] - m0["designStressMpa"]) / max(m1["designStressMpa"], 1e-9)
                 peak_growth = (m1["peakStressMpa"] - m0["peakStressMpa"]) / max(m0["peakStressMpa"], 1e-9)
-                peak_ratio_fine = m1["peakStressMpa"] / max(m1["p995StressMpa"], 1e-6)
                 m0["refinementChecked"] = True
                 if disp_change < 0.05 and p995_change < 0.10 and peak_growth > 0.20:
                     m0["singularitySuspected"] = True

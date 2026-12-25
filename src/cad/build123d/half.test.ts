@@ -1203,7 +1203,91 @@ st_fork_both = layer_statics(fork_both, case="ForkBoth", axis="x", samples=15, m
 assert st_fork_both.determinate is True and st_fork_both.weakest is not None
 assert abs(st_fork_both.weakest["tension_mpa"] - 7.933) < 0.15, st_fork_both.weakest
 
-# Stepped socket-head and short button-head screws emit compact axial contact sub-boxes and cylinder descriptors along their revolution axis.
+# High flange-to-web ratio T, I (rotated), and ribbed sections stay resolved on the feature-aligned non-uniform grid.
+t_5_12 = (
+    Box(100, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 5, 0) * Box(1.2, 195, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_t = layer_statics(
+    t_5_12,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_t.determinate is True and 11.2 < st_t.weakest["torsion_shear_mpa"] < 12.8, st_t.weakest
+
+i_rot45 = Rot(0, 0, 45) * (
+    Box(50, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 5, 0) * Box(1.2, 190, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 195, 0) * Box(50, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_i45 = layer_statics(
+    i_rot45,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_i45.determinate is True and 11.5 < st_i45.weakest["torsion_shear_mpa"] < 13.3, st_i45.weakest
+
+rib_plate = (
+    Box(150, 4, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 4, 0) * Box(1.0, 80, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_rib = layer_statics(
+    rib_plate,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_rib.determinate is True and 11.8 < st_rib.weakest["torsion_shear_mpa"] < 13.4, st_rib.weakest
+
+# Small rods/blocks on wide plates or equal-leg L-angles also use the 2D Prandtl PDE (and align walls at any rotation).
+plate_rod6 = (
+    Box(100, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(50, 0, 0) * Cylinder(3, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pr6 = layer_statics(
+    plate_rod6,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pr6.determinate is True and 76.0 < st_pr6.weakest["torsion_shear_mpa"] < 88.0, st_pr6.weakest
+
+l_blk_rot17 = Rot(0, 0, 17) * (
+    Box(200, 1.6, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+    + Box(1.6, 200, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+    + Box(8, 8, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+)
+st_lb17 = layer_statics(
+    l_blk_rot17,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_lb17.determinate is True and 46.0 < st_lb17.weakest["torsion_shear_mpa"] < 53.0, st_lb17.weakest
+
+# Mixed face + bought-part load splits force across both targets instead of dropping the zero-area hardware contact.
+pad_face = (beam + Pos(20, 0, 10) * Box(10, 10, 1, align=(Align.CENTER, Align.CENTER, Align.MIN))).faces().sort_by(Axis.Z)[-1]
+tip_pin = Pos(90, 0, 5) * Cylinder(2, 12, align=(Align.CENTER, Align.CENTER, Align.CENTER))
+tip_pin.bought = "after"
+clamp(beam.faces().sort_by(Axis.X)[0], label="MixBase", case="MixedLoad", part="beam")
+load([pad_face, tip_pin], (0, 0, -10), label="PadAndPin", case="MixedLoad", part="beam")
+st_mix = layer_statics(beam, case="MixedLoad", axis="x", samples=15, material="PLA")
+assert st_mix.determinate is True and 3.0 < st_mix.weakest["tension_mpa"] < 3.5, st_mix.weakest
+
+# Stepped socket-head and short button-head screws emit compact axial contact sub-boxes and cylinder descriptors along their revolution axis;
+# a small cross-hole on a square stepped block must not flip its band axis away from its longest axis.
 from bd_warehouse.fastener import ButtonHeadScrew, SocketHeadCapScrew
 
 socket_screw = (
@@ -1213,7 +1297,12 @@ socket_screw = (
 shcs_simple = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=True)
 shcs_threaded = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=False)
 short_button = ButtonHeadScrew("M5-0.8", 6, "iso7380_1", simple=True)
-clamp([socket_screw, shcs_simple, shcs_threaded, short_button], label="M4 socket screws", case="SocketScrew", part="beam")
+stepped_pin = (
+    Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 10) * Box(4, 4, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 0, 14) * Rot(0, 90, 0) * Cylinder(1.0, 12)
+)
+clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin], label="M4 socket screws", case="SocketScrew", part="beam")
 load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
 
 # Empty targets warn cleanly without failing the build.
@@ -1232,7 +1321,7 @@ show(screw1, screw2, beam)
     expect(kept?.made).toBeDefined();
     // STEP order has [screw1(0), screw2(1), beam(2)]; viewport held order puts printed beam first -> [2, 0, 1].
     expect(kept?.made.stepOrder).toEqual([2, 0, 1]);
-    expect(kept?.made.loadCases).toHaveLength(8);
+    expect(kept?.made.loadCases).toHaveLength(9);
 
     const shelf = kept!.made.loadCases!.find((c) => c.name === "Shelf")!;
     expect(shelf.body).toBe(0);
@@ -1270,7 +1359,7 @@ show(screw1, screw2, beam)
     expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
 
     const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
-    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg] = socketCase.clamps[0]!.regions;
+    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg] = socketCase.clamps[0]!.regions;
     expect(screwReg!.kind).toBe("contact");
     expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
     expect(screwReg!.boxes).toHaveLength(2);
@@ -1300,6 +1389,14 @@ show(screw1, screw2, beam)
     expect(shortButtonReg!.cylinders![1]!.axis).toBe(2);
     expect(shortButtonReg!.cylinders![0]!.radius).toBeLessThan(2.6);
     expect(shortButtonReg!.cylinders![1]!.radius).toBeGreaterThan(4.5);
+
+    // Square stepped part with a small Ø2 pin cross-hole stays split along its longest axis (Z), not X.
+    expect(steppedPinReg!.boxes).toHaveLength(2);
+    const steppedSizes = steppedPinReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
+    expect(steppedSizes).toEqual([
+      [10, 10, 10],
+      [4, 4, 8],
+    ]);
 
     const warnings = ran.stderr
       .split("\n")

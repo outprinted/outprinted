@@ -127,7 +127,7 @@ def _clip_planar_face_to_band(face, ax, t_axes, c0, c1):
 
 
 def _contact_bands(shape, overall_bbox):
-    """Split a solid/compound along its longest axis into tight axial contact boxes and cylindrical descriptors.
+    """Split a solid/compound along its revolution or longest axis into tight axial contact boxes and cylindrical descriptors.
 
     Prevents a wide fastener head from projecting across its narrower shank when matching contact faces,
     and tags cylindrical/conical/threaded bands with exact axis/radius bounds.
@@ -149,8 +149,11 @@ def _contact_bands(shape, overall_bbox):
 
     # First collect faces and detect any dominant axis of revolution (e.g. short button-head screws
     # whose head diameter exceeds their total length, so longest-bbox-axis would pick a transverse axis).
+    # Require the cylinder/cone diameter to be substantial relative to the transverse span so a small
+    # cross-hole on a square stepped part does not override its longest axis.
     raw_faces = []
     cyl_votes = [0.0, 0.0, 0.0]
+    cyl_max_diam = [0.0, 0.0, 0.0]
     exp = TopExp_Explorer(raw, TopAbs_FACE)
     while exp.More():
         f = TopoDS.Face(exp.Current())
@@ -169,9 +172,12 @@ def _contact_bands(shape, overall_bbox):
             cyl = surf.Cylinder()
             d = cyl.Axis().Direction()
             dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
+            diam = 2.0 * float(cyl.Radius())
             for k in range(3):
                 if dvec[k] >= 0.99:
                     cyl_votes[k] += span_w
+                    if diam > cyl_max_diam[k]:
+                        cyl_max_diam[k] = diam
         elif stype == GeomAbs_Cone:
             cone = surf.Cone()
             d = cone.Axis().Direction()
@@ -179,11 +185,20 @@ def _contact_bands(shape, overall_bbox):
             for k in range(3):
                 if dvec[k] >= 0.99:
                     cyl_votes[k] += span_w
+                    tr_d = max(f_bb[j + 3] - f_bb[j] for j in range(3) if j != k)
+                    if tr_d > cyl_max_diam[k]:
+                        cyl_max_diam[k] = tr_d
         raw_faces.append((f, f_bb, stype, surf))
 
     best_cyl_ax = max(range(3), key=lambda k: cyl_votes[k])
     other_cyl = max(cyl_votes[k] for k in range(3) if k != best_cyl_ax)
-    if cyl_votes[best_cyl_ax] > 0.0 and cyl_votes[best_cyl_ax] > 2.0 * other_cyl and sizes[best_cyl_ax] > 1e-6:
+    other_span = min(sizes[k] for k in range(3) if k != best_cyl_ax)
+    if (
+        cyl_votes[best_cyl_ax] > 0.0
+        and cyl_votes[best_cyl_ax] > 2.0 * other_cyl
+        and sizes[best_cyl_ax] > 1e-6
+        and cyl_max_diam[best_cyl_ax] >= 0.35 * max(other_span, 1e-6)
+    ):
         ax = best_cyl_ax
     else:
         ax = max(range(3), key=lambda k: sizes[k])
@@ -993,7 +1008,7 @@ def _extract_face_loops_2d(face_raw, origin, u_dir, v_dir):
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepTools import BRepTools_WireExplorer
     from OCP.GCPnts import GCPnts_QuasiUniformDeflection
-    from OCP.GeomAbs import GeomAbs_Line
+    from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
     from OCP.TopAbs import TopAbs_REVERSED
 
     ox, oy, oz = origin
@@ -1024,8 +1039,13 @@ def _extract_face_loops_2d(face_raw, origin, u_dir, v_dir):
             t0, t1 = float(curve.FirstParameter()), float(curve.LastParameter())
             if not (math.isfinite(t0) and math.isfinite(t1)):
                 continue
-            if curve.GetType() == GeomAbs_Line:
+            ctype = curve.GetType()
+            if ctype == GeomAbs_Line:
                 epts = [proj(curve.Value(t0)), proj(curve.Value(t1))]
+            elif ctype == GeomAbs_Circle:
+                # Angular sampling keeps small pinholes and fillets smooth instead of collapsing into coarse polygons.
+                n = max(8, int(math.ceil(abs(t1 - t0) / math.radians(12.0))))
+                epts = [proj(curve.Value(t0 + (t1 - t0) * i / n)) for i in range(n + 1)]
             else:
                 disc = GCPnts_QuasiUniformDeflection(curve, defl, t0, t1)
                 if disc.IsDone() and disc.NbPoints() >= 2:
@@ -1063,10 +1083,22 @@ def _extract_face_loops_2d(face_raw, origin, u_dir, v_dir):
 
 
 def _face_alignment_angle(face_raw, outer_poly, u_dir, v_dir):
-    """Principal inertia angle of a face (or longest outer edge angle when moments are isotropic)."""
+    """Dominant orthogonal wall angle (so straight webs/flanges align to the 2D grid), else principal inertia angle."""
     import numpy as np
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
+
+    edges = np.roll(outer_poly, -1, axis=0) - outer_poly
+    lens = np.hypot(edges[:, 0], edges[:, 1])
+    tot_len = float(np.sum(lens))
+    if tot_len > 1e-9:
+        ang = np.arctan2(edges[:, 1], edges[:, 0])
+        # 4-fold circular mean aligns perpendicular wall families (e.g. L/T/I/C/Z sections and ribbed plates)
+        # even when principal inertia axes lie diagonal to the walls (such as an equal-leg L-angle).
+        c4 = float(np.sum(lens * np.cos(4.0 * ang)))
+        s4 = float(np.sum(lens * np.sin(4.0 * ang)))
+        if math.hypot(c4, s4) > 0.35 * tot_len:
+            return 0.25 * math.atan2(s4, c4)
 
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(face_raw, props)
@@ -1088,8 +1120,6 @@ def _face_alignment_angle(face_raw, outer_poly, u_dir, v_dir):
     rad = math.hypot(half_diff, Iuv)
     if rad > 1e-3 * max(1.0, avg):
         return 0.5 * math.atan2(-Iuv, half_diff)
-    edges = np.roll(outer_poly, -1, axis=0) - outer_poly
-    lens = np.hypot(edges[:, 0], edges[:, 1])
     if len(lens) > 0:
         idx = int(np.argmax(lens))
         if lens[idx] > 1e-9:
@@ -1097,8 +1127,78 @@ def _face_alignment_angle(face_raw, outer_poly, u_dir, v_dir):
     return 0.0
 
 
+def _build_nonuniform_axis(all_coords, mandatory_coords, lo, hi, target_max=116):
+    """Build feature-aligned non-uniform 1D cell edges ensuring every thin web, wall, boss, or hole gets >= 4 cells."""
+    import numpy as np
+
+    span = hi - lo
+    if span <= 1e-12:
+        return np.array([lo, hi], dtype=np.float64)
+    tol = 1e-4 * span
+
+    def dedup(vals):
+        vals = sorted(v for v in vals if lo - tol <= v <= hi + tol)
+        out = []
+        for v in vals:
+            v = min(max(v, lo), hi)
+            if not out or v - out[-1] > tol:
+                out.append(v)
+        return out
+
+    raw = dedup([lo, hi] + list(all_coords))
+    mand = dedup([lo, hi] + list(mandatory_coords))
+
+    if len(raw) > 20:
+        # Coalesce dense vertex clusters on circular arcs/fillets while keeping each feature's [min, max] span.
+        min_gap = 0.008 * span
+        bp = [raw[0]]
+        i = 1
+        while i < len(raw) - 1:
+            j = i
+            while j + 1 < len(raw) - 1 and (raw[j + 1] - raw[j]) < min_gap:
+                j += 1
+            bp.append(raw[i])
+            if j > i and raw[j] - raw[i] > tol:
+                bp.append(raw[j])
+            i = j + 1
+        bp.append(raw[-1])
+        bp = dedup(bp + mand)
+        while len(bp) > 25:
+            gaps = [bp[k + 1] - bp[k] for k in range(len(bp) - 1)]
+            k_min = int(np.argmin(gaps))
+            if k_min == 0:
+                bp.pop(1)
+            elif k_min == len(bp) - 2:
+                bp.pop(-2)
+            else:
+                bp[k_min] = 0.5 * (bp[k_min] + bp[k_min + 1])
+                bp.pop(k_min + 1)
+    else:
+        bp = raw
+
+    n_iv = len(bp) - 1
+    lens = np.array([bp[k + 1] - bp[k] for k in range(n_iv)], dtype=np.float64)
+    min_per = max(4, min(8, target_max // max(n_iv, 1)))
+    counts = np.full(n_iv, min_per, dtype=np.int32)
+    rem = max(0, target_max - int(np.sum(counts)))
+    if rem > 0:
+        w = np.sqrt(np.maximum(lens, 1e-9))
+        extra = np.floor(rem * w / np.sum(w)).astype(np.int32)
+        counts += extra
+        left = rem - int(np.sum(extra))
+        if left > 0:
+            order = np.argsort(-(lens / counts))
+            for k in range(left):
+                counts[order[k % n_iv]] += 1
+
+    edges = [bp[0]]
+    for k in range(n_iv):
+        edges.extend(np.linspace(bp[k], bp[k + 1], int(counts[k]) + 1)[1:].tolist())
+    return np.asarray(edges, dtype=np.float64)
+
+
 def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
-    """Solve ∇²Φ = -2 on a 2D face with Shortley-Weller cut-cell walls and Bredt-Batho hole coupling.
+    """Solve ∇²Φ = -2 on a 2D face via feature-aligned Shortley-Weller cut cells and Bredt-Batho hole coupling.
 
     Returns (J, g_eff) where J is the Saint-Venant torsion constant (mm^4) and g_eff is the
     representative max wall shear gradient |∇Φ| (mm) so tau_max = |T| * g_eff / J.
@@ -1148,8 +1248,27 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
         ry = y1v[None, :] - y0[:, None]
         t = (rx * eyv[None, :] - ry * exv[None, :]) / dv[None, :]
         u = (rx * dy - ry * dx) / dv[None, :]
-        hit = (t >= -1e-9) & (t <= max_d + 1e-7) & (u >= -1e-7) & (u <= 1.0 + 1e-7)
+        hit = (t >= -1e-9) & (t <= max_d[:, None] + 1e-7) & (u >= -1e-7) & (u <= 1.0 + 1e-7)
         return np.min(np.where(hit, np.maximum(t, 0.0), np.inf), axis=1)
+
+    def ray_hit_scalar(x0, y0, dx, dy, polys):
+        best = math.inf
+        for poly in polys:
+            x1, y1 = poly[:, 0], poly[:, 1]
+            x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
+            ex, ey = x2 - x1, y2 - y1
+            denom = dx * ey - dy * ex
+            valid = np.abs(denom) > 1e-12
+            if not np.any(valid):
+                continue
+            rx = x1[valid] - x0
+            ry = y1[valid] - y0
+            t = (rx * ey[valid] - ry * ex[valid]) / denom[valid]
+            u = (rx * dy - ry * dx) / denom[valid]
+            hit = (t > 1e-5) & (u >= -1e-6) & (u <= 1.0 + 1e-6)
+            if np.any(hit):
+                best = min(best, float(np.min(t[hit])))
+        return best
 
     def min_dist_to_edges(pts_xy, poly):
         a = poly
@@ -1164,30 +1283,44 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
                 d2 = np.sum(ap * ap, axis=1)
             else:
                 t = np.clip((ap[:, 0] * ab[idx, 0] + ap[:, 1] * ab[idx, 1]) / l2, 0.0, 1.0)
-                dx = ap[:, 0] - t * ab[idx, 0]
-                dy = ap[:, 1] - t * ab[idx, 1]
-                d2 = dx * dx + dy * dy
+                dx_e = ap[:, 0] - t * ab[idx, 0]
+                dy_e = ap[:, 1] - t * ab[idx, 1]
+                d2 = dx_e * dx_e + dy_e * dy_e
             np.minimum(best, d2, out=best)
         return np.sqrt(best)
 
-    def has_reentrant_corner():
-        def check(poly, want_ccw, sharp_only):
+    def reentrant_corners():
+        all_polys = [outer_r] + holes_r
+        corners = []
+        # Sharp re-entrant vertices (> 40 deg inward turn) produce a mathematical r^(-1/3) corner singularity;
+        # measuring the inward corner-bisector distance gives the exact decay length without hiding small bosses
+        # or misclassifying smooth polygonized circles and fillets.
+        for poly, want_ccw in [(outer_r, True)] + [(h, False) for h in holes_r]:
             area = poly_signed_area(poly)
             p = poly if ((area > 0.0) == want_ccw) else poly[::-1]
             if len(p) < 3:
-                return False
+                continue
             v_prev = p - np.roll(p, 1, axis=0)
             v_next = np.roll(p, -1, axis=0) - p
             cross = v_prev[:, 0] * v_next[:, 1] - v_prev[:, 1] * v_next[:, 0]
             dot = v_prev[:, 0] * v_next[:, 0] + v_prev[:, 1] * v_next[:, 1]
             angles = np.arctan2(cross, dot)
-            if sharp_only:
-                return bool(np.any(angles < -math.radians(20.0)))
-            return float(np.sum(-angles[angles < -1e-4])) > math.radians(15.0)
-
-        if check(outer_r, True, False):
-            return True
-        return any(check(h, False, True) for h in holes_r)
+            for idx in np.where(angles < -math.radians(40.0))[0]:
+                lp = math.hypot(float(v_prev[idx, 0]), float(v_prev[idx, 1]))
+                ln = math.hypot(float(v_next[idx, 0]), float(v_next[idx, 1]))
+                if lp <= 1e-9 or ln <= 1e-9:
+                    continue
+                n1x, n1y = -float(v_prev[idx, 1]) / lp, float(v_prev[idx, 0]) / lp
+                n2x, n2y = -float(v_next[idx, 1]) / ln, float(v_next[idx, 0]) / ln
+                bx, by = n1x + n2x, n1y + n2y
+                bl = math.hypot(bx, by)
+                if bl <= 1e-9:
+                    continue
+                bx, by = bx / bl, by / bl
+                vx, vy = float(p[idx, 0]), float(p[idx, 1])
+                d_bis = ray_hit_scalar(vx + 1e-4 * bx, vy + 1e-4 * by, bx, by, all_polys)
+                corners.append((vx, vy, d_bis if math.isfinite(d_bis) else 0.0))
+        return corners
 
     def _weighted_percentile(vals, weights, q):
         order = np.argsort(vals)
@@ -1220,204 +1353,81 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
             kept.append(p_cur)
         return np.asarray(kept, dtype=np.float64) if len(kept) >= 3 else poly
 
-    def _thin_walled_analytical():
+    def _closed_thin_walled_analytical():
+        # Slender closed single-cell tube: Bredt-Batho formula (exact even for arbitrary curved/slender hollow walls).
+        if len(holes_r) != 1:
+            return None
         cos_sharp = math.cos(math.radians(20.0))
+        outer_m = _merge_collinear(outer_r)
+        hole = _merge_collinear(holes_r[0])
+        a_hole = hole_areas[0]
+        p_out = poly_perim(outer_m)
+        p_hole = poly_perim(hole)
+        # Exclude solid flat strips with a tiny pinhole; only genuine closed tubes use Bredt-Batho.
+        if a_hole <= 0.25 * area_outer or p_hole <= 0.5 * p_out:
+            return None
+        a_m = 0.5 * (area_outer + a_hole)
+        p_m = 0.5 * (p_out + p_hole)
+        t_u = face_area / max(p_m, 1e-9)
 
-        # Thin-walled closed single-cell section: Bredt-Batho formula.
-        if len(holes_r) == 1:
-            outer_m = _merge_collinear(outer_r)
-            hole = _merge_collinear(holes_r[0])
-            a_hole = hole_areas[0]
-            p_out = poly_perim(outer_m)
-            p_hole = poly_perim(hole)
-            # Exclude solid flat strips with a tiny pinhole; only genuine closed tubes use Bredt-Batho.
-            if a_hole <= 0.25 * area_outer or p_hole <= 0.5 * p_out:
-                return None
-            a_m = 0.5 * (area_outer + a_hole)
-            p_m = 0.5 * (p_out + p_hole)
-            t_u = face_area / max(p_m, 1e-9)
+        n_h = len(hole)
+        e_vec = np.roll(hole, -1, axis=0) - hole
+        e_len = np.hypot(e_vec[:, 0], e_vec[:, 1])
+        is_sharp = np.zeros(n_h, dtype=bool)
+        for i in range(n_h):
+            v_in, v_out = e_vec[(i - 1) % n_h], e_vec[i]
+            l_in, l_out = float(e_len[(i - 1) % n_h]), float(e_len[i])
+            if l_in > 1e-9 and l_out > 1e-9:
+                if float(v_in[0] * v_out[0] + v_in[1] * v_out[1]) < cos_sharp * l_in * l_out:
+                    is_sharp[i] = True
 
-            n_h = len(hole)
-            e_vec = np.roll(hole, -1, axis=0) - hole
-            e_len = np.hypot(e_vec[:, 0], e_vec[:, 1])
-            is_sharp = np.zeros(n_h, dtype=bool)
-            for i in range(n_h):
-                v_in, v_out = e_vec[(i - 1) % n_h], e_vec[i]
-                l_in, l_out = float(e_len[(i - 1) % n_h]), float(e_len[i])
-                if l_in > 1e-9 and l_out > 1e-9:
-                    if float(v_in[0] * v_out[0] + v_in[1] * v_out[1]) < cos_sharp * l_in * l_out:
-                        is_sharp[i] = True
-
-            step_max = max(t_est, 0.02 * p_hole)
-            pts, ds_list = [], []
+        step_max = max(t_est, 0.02 * p_hole)
+        pts, ds_list = [], []
+        for i in range(n_h):
+            L = float(e_len[i])
+            if L <= 1e-9:
+                continue
+            trim0 = 1.5 * t_est if is_sharp[i] else 0.0
+            trim1 = 1.5 * t_est if is_sharp[(i + 1) % n_h] else 0.0
+            usable = L - trim0 - trim1
+            if usable <= 1e-6:
+                continue
+            k = max(1, int(math.ceil(usable / step_max)))
+            p0 = hole[i]
+            ux_e, uy_e = float(e_vec[i, 0]) / L, float(e_vec[i, 1]) / L
+            sub_ds = L / k
+            for m in range(k):
+                s_pos = trim0 + usable * (m + 0.5) / k
+                pts.append((float(p0[0]) + s_pos * ux_e, float(p0[1]) + s_pos * uy_e))
+                ds_list.append(sub_ds)
+        if not pts:
             for i in range(n_h):
                 L = float(e_len[i])
                 if L <= 1e-9:
                     continue
-                trim0 = 1.5 * t_est if is_sharp[i] else 0.0
-                trim1 = 1.5 * t_est if is_sharp[(i + 1) % n_h] else 0.0
-                usable = L - trim0 - trim1
-                if usable <= 1e-6:
-                    continue
-                k = max(1, int(math.ceil(usable / step_max)))
-                p0 = hole[i]
-                ux_e, uy_e = float(e_vec[i, 0]) / L, float(e_vec[i, 1]) / L
-                sub_ds = L / k
-                for m in range(k):
-                    s_pos = trim0 + usable * (m + 0.5) / k
-                    pts.append((float(p0[0]) + s_pos * ux_e, float(p0[1]) + s_pos * uy_e))
-                    ds_list.append(sub_ds)
-            if not pts:
-                for i in range(n_h):
-                    L = float(e_len[i])
-                    if L <= 1e-9:
-                        continue
-                    mid = 0.5 * (hole[i] + hole[(i + 1) % n_h])
-                    pts.append((float(mid[0]), float(mid[1])))
-                    ds_list.append(L)
+                mid = 0.5 * (hole[i] + hole[(i + 1) % n_h])
+                pts.append((float(mid[0]), float(mid[1])))
+                ds_list.append(L)
 
-            t_min = t_u
-            int_ds_over_t = p_m / max(t_u, 1e-9)
-            if pts:
-                t_vals = min_dist_to_edges(np.asarray(pts, dtype=np.float64), outer_m)
-                ds_arr = np.asarray(ds_list, dtype=np.float64)
-                valid = np.isfinite(t_vals) & (t_vals > 1e-6)
-                if np.any(valid):
-                    tv, wv = t_vals[valid], ds_arr[valid]
-                    t_lo = _weighted_percentile(tv, wv, 5.0)
-                    t_hi = _weighted_percentile(tv, wv, 95.0)
-                    # Uniform wall: area/perimeter thickness avoids polygon chord-sag bias; variable walls use sampled ds/t.
-                    if not (t_hi - t_lo <= 0.05 * max(t_u, 1e-9) and abs(0.5 * (t_lo + t_hi) - t_u) <= 0.1 * max(t_u, 1e-9)):
-                        scale_p = p_m / max(float(np.sum(wv)), 1e-9)
-                        int_ds_over_t = scale_p * float(np.sum(wv / tv))
-                        t_min = _weighted_percentile(tv, wv, 2.0)
+        t_min = t_u
+        int_ds_over_t = p_m / max(t_u, 1e-9)
+        if pts:
+            t_vals = min_dist_to_edges(np.asarray(pts, dtype=np.float64), outer_m)
+            ds_arr = np.asarray(ds_list, dtype=np.float64)
+            valid = np.isfinite(t_vals) & (t_vals > 1e-6)
+            if np.any(valid):
+                tv, wv = t_vals[valid], ds_arr[valid]
+                t_lo = _weighted_percentile(tv, wv, 5.0)
+                t_hi = _weighted_percentile(tv, wv, 95.0)
+                # Uniform wall: area/perimeter thickness avoids polygon chord-sag bias; variable walls use sampled ds/t.
+                if not (t_hi - t_lo <= 0.05 * max(t_u, 1e-9) and abs(0.5 * (t_lo + t_hi) - t_u) <= 0.1 * max(t_u, 1e-9)):
+                    scale_p = p_m / max(float(np.sum(wv)), 1e-9)
+                    int_ds_over_t = scale_p * float(np.sum(wv / tv))
+                    t_min = _weighted_percentile(tv, wv, 2.0)
 
-            j_closed = 4.0 * a_m * a_m / max(int_ds_over_t, 1e-12)
-            g_closed = j_closed / max(2.0 * a_m * t_min, 1e-12)
-            return j_closed, g_closed
-
-        # Thin-walled open section: Saint-Venant thin-strip theory (uniform or variable-thickness walls).
-        if len(holes_r) == 0:
-            half_p = 0.5 * perim
-            disc = half_p * half_p - 4.0 * face_area
-            if disc <= 0.0:
-                return None
-            t_u = 0.5 * (half_p - math.sqrt(disc))
-            if t_u <= 1e-9:
-                return None
-            l_mid = face_area / t_u
-
-            outer_m = _merge_collinear(outer_r)
-            if poly_signed_area(outer_m) < 0.0:
-                outer_m = outer_m[::-1]
-            n_e = len(outer_m)
-            b_pts = np.roll(outer_m, -1, axis=0)
-            e_vec = b_pts - outer_m
-            e_len = np.hypot(e_vec[:, 0], e_vec[:, 1])
-            safe_len = np.where(e_len > 1e-9, e_len, 1.0)
-            enx = -e_vec[:, 1] / safe_len
-            eny = e_vec[:, 0] / safe_len
-
-            is_sharp = np.zeros(n_e, dtype=bool)
-            for i in range(n_e):
-                v_in, v_out = e_vec[(i - 1) % n_e], e_vec[i]
-                l_in, l_out = float(e_len[(i - 1) % n_e]), float(e_len[i])
-                if l_in > 1e-9 and l_out > 1e-9:
-                    if float(v_in[0] * v_out[0] + v_in[1] * v_out[1]) < cos_sharp * l_in * l_out:
-                        is_sharp[i] = True
-
-            # Group edges between sharp corners into smooth chains so curved walls carry their full arc length.
-            chain_len = np.copy(e_len)
-            sharp_idxs = [i for i in range(n_e) if is_sharp[i]]
-            if not sharp_idxs:
-                chain_len[:] = float(np.sum(e_len))
-            else:
-                for idx_pos, start_i in enumerate(sharp_idxs):
-                    end_i = sharp_idxs[(idx_pos + 1) % len(sharp_idxs)]
-                    chain = []
-                    cur = start_i
-                    while True:
-                        chain.append(cur)
-                        cur = (cur + 1) % n_e
-                        if cur == end_i or len(chain) >= n_e:
-                            break
-                    tot_l = float(sum(float(e_len[c]) for c in chain))
-                    for c in chain:
-                        chain_len[c] = tot_l
-
-            step_max = max(t_est, 0.02 * perim)
-            s_xy, s_dir, s_edge, s_ds = [], [], [], []
-            for i in range(n_e):
-                L = float(e_len[i])
-                if L <= 1e-9 or float(chain_len[i]) < 2.5 * t_est:
-                    continue
-                trim0 = 1.5 * t_est if is_sharp[i] else 0.0
-                trim1 = 1.5 * t_est if is_sharp[(i + 1) % n_e] else 0.0
-                usable = L - trim0 - trim1
-                if usable <= 1e-6:
-                    continue
-                k = max(1, int(math.ceil(usable / step_max)))
-                p0 = outer_m[i]
-                ux_e, uy_e = float(e_vec[i, 0]) / L, float(e_vec[i, 1]) / L
-                nx_e, ny_e = float(enx[i]), float(eny[i])
-                sub_ds = L / k
-                for m in range(k):
-                    s_pos = trim0 + usable * (m + 0.5) / k
-                    s_xy.append((float(p0[0]) + s_pos * ux_e + 1e-5 * nx_e, float(p0[1]) + s_pos * uy_e + 1e-5 * ny_e))
-                    s_dir.append((nx_e, ny_e))
-                    s_edge.append(i)
-                    s_ds.append(sub_ds)
-
-            if s_xy:
-                s_xy_arr = np.asarray(s_xy, dtype=np.float64)
-                s_dir_arr = np.asarray(s_dir, dtype=np.float64)
-                s_edge_arr = np.asarray(s_edge, dtype=np.int32)
-                s_ds_arr = np.asarray(s_ds, dtype=np.float64)
-                sx_r, sy_r = s_xy_arr[:, 0], s_xy_arr[:, 1]
-                dx_r, dy_r = s_dir_arr[:, 0], s_dir_arr[:, 1]
-                rx = outer_m[:, 0][None, :] - sx_r[:, None]
-                ry = outer_m[:, 1][None, :] - sy_r[:, None]
-                ex = e_vec[:, 0]
-                ey = e_vec[:, 1]
-                denom = dx_r[:, None] * ey[None, :] - dy_r[:, None] * ex[None, :]
-                valid_d = np.abs(denom) > 1e-12
-                safe_denom = np.where(valid_d, denom, 1.0)
-                t_hit = (rx * ey[None, :] - ry * ex[None, :]) / safe_denom
-                u_hit = (rx * dy_r[:, None] - ry * dx_r[:, None]) / safe_denom
-                not_self = s_edge_arr[:, None] != np.arange(n_e, dtype=np.int32)[None, :]
-                hit = valid_d & not_self & (t_hit > 1e-6) & (u_hit >= -1e-6) & (u_hit <= 1.0 + 1e-6)
-                t_masked = np.where(hit, t_hit, np.inf)
-                j_best = np.argmin(t_masked, axis=1)
-                d_best = t_masked[np.arange(len(s_xy_arr)), j_best]
-                opp_dot = dx_r * enx[j_best] + dy_r * eny[j_best]
-                max_wall_d = 0.75 * np.minimum(chain_len[s_edge_arr], chain_len[j_best])
-                ok_wall = np.isfinite(d_best) & (opp_dot < -0.85) & (d_best < max_wall_d)
-                # Only use the open thin-wall strip formula when the measured thin walls actually
-                # account for the section's perimeter and area without a bulky solid rod/block boss;
-                # mixed thin-sheet + solid-boss sections fall through to the 2D Prandtl PDE solver.
-                if not np.any(ok_wall) or float(np.sum(s_ds_arr[ok_wall])) < 0.72 * perim:
-                    return None
-                t_meas = d_best[ok_wall]
-                w_meas = s_ds_arr[ok_wall]
-                area_meas = float(np.sum(0.5 * w_meas * t_meas))
-                if area_meas <= 1e-9 or not (0.82 <= (area_meas / face_area) <= 1.22):
-                    return None
-                t_min_m = _weighted_percentile(t_meas, w_meas, 5.0)
-                t_max_m = _weighted_percentile(t_meas, w_meas, 95.0)
-                if t_max_m > 3.5 * max(t_min_m, 1e-9) or t_max_m > 0.15 * max(w_span, h_span):
-                    return None
-                frac_unif = float(np.sum(w_meas[np.abs(t_meas - t_u) <= 0.15 * t_u])) / max(float(np.sum(w_meas)), 1e-9)
-                if frac_unif < 0.85:
-                    scale_a = face_area / area_meas
-                    j_var = (1.0 / 3.0) * scale_a * float(np.sum(0.5 * w_meas * (t_meas ** 3)))
-                    g_var = _weighted_percentile(t_meas, w_meas, 98.0)
-                    return j_var, g_var
-                j_open = (1.0 / 3.0) * l_mid * (t_u ** 3) * max(0.5, 1.0 - 0.63 * (t_u / max(l_mid, 1e-6)))
-                return j_open, t_u
-
-            return None
-
-        return None
+        j_closed = 4.0 * a_m * a_m / max(int_ds_over_t, 1e-12)
+        g_closed = j_closed / max(2.0 * a_m * t_min, 1e-12)
+        return j_closed, g_closed
 
     area_outer = abs(poly_signed_area(outer_r))
     hole_areas = [abs(poly_signed_area(h)) for h in holes_r]
@@ -1433,19 +1443,27 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     if w_span <= 1e-9 or h_span <= 1e-9:
         return 0.0, 0.0
 
-    # When a 128-cell Prandtl grid would have < ~6 cells across wall thickness, use exact thin-walled theory.
-    if max(w_span, h_span) / max(t_est, 1e-9) > 18.0:
-        tw = _thin_walled_analytical()
+    if len(holes_r) == 1 and max(w_span, h_span) / max(t_est, 1e-9) > 18.0:
+        tw = _closed_thin_walled_analytical()
         if tw is not None and tw[0] > 1e-12 and math.isfinite(tw[0]) and math.isfinite(tw[1]):
             return tw
 
-    max_grid = 128
-    h_target = max(t_est / 6.0, max(w_span, h_span) / max_grid)
-    nx = int(np.clip(math.ceil(w_span / h_target), 24, max_grid))
-    ny = int(np.clip(math.ceil(h_span / h_target), 24, max_grid))
-    hx, hy = w_span / nx, h_span / ny
-    xs = xmin + (np.arange(nx) + 0.5) * hx
-    ys = ymin + (np.arange(ny) + 0.5) * hy
+    all_x = list(outer_r[:, 0])
+    all_y = list(outer_r[:, 1])
+    mand_x, mand_y = [], []
+    for h in holes_r:
+        all_x.extend(h[:, 0].tolist())
+        all_y.extend(h[:, 1].tolist())
+        mand_x.extend([float(h[:, 0].min()), float(h[:, 0].max())])
+        mand_y.extend([float(h[:, 1].min()), float(h[:, 1].max())])
+
+    x_edges = _build_nonuniform_axis(all_x, mand_x, xmin, xmax, target_max=116)
+    y_edges = _build_nonuniform_axis(all_y, mand_y, ymin, ymax, target_max=116)
+    xs = 0.5 * (x_edges[:-1] + x_edges[1:])
+    ys = 0.5 * (y_edges[:-1] + y_edges[1:])
+    dx = x_edges[1:] - x_edges[:-1]
+    dy = y_edges[1:] - y_edges[:-1]
+    nx, ny = len(xs), len(ys)
     xx, yy = np.meshgrid(xs, ys, indexing="ij")
 
     in_outer = points_in_poly(xx, yy, outer_r)
@@ -1463,26 +1481,31 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     idx_map[solid_ij[:, 0], solid_ij[:, 1]] = np.arange(n_solid, dtype=np.int32)
     si, sj = solid_ij[:, 0], solid_ij[:, 1]
     sx, sy = xs[si], ys[sj]
+    sdx, sdy = dx[si], dy[sj]
 
     ck_pad = np.pad(cell_kind, 1, mode="constant", constant_values=-1)
     id_pad = np.pad(idx_map, 1, mode="constant", constant_values=-1)
 
-    dirs = ((-1, 0, hx), (1, 0, hx), (0, -1, hy), (0, 1, hy))
+    step_xm = np.where(si > 0, sx - xs[np.maximum(si - 1, 0)], sdx)
+    step_xp = np.where(si < nx - 1, xs[np.minimum(si + 1, nx - 1)] - sx, sdx)
+    step_ym = np.where(sj > 0, sy - ys[np.maximum(sj - 1, 0)], sdy)
+    step_yp = np.where(sj < ny - 1, ys[np.minimum(sj + 1, ny - 1)] - sy, sdy)
+    dirs = ((-1, 0, step_xm, sdx), (1, 0, step_xp, sdx), (0, -1, step_ym, sdy), (0, 1, step_yp, sdy))
     nbr_kind, nbr_id, nbr_d = [], [], []
     n_holes_raw = len(holes_r)
-    for di, dj, h in dirs:
+    for di, dj, step_d, cell_h in dirs:
         nk = ck_pad[si + 1 + di, sj + 1 + dj]
         nid = id_pad[si + 1 + di, sj + 1 + dj]
-        nd = np.full(n_solid, h, dtype=np.float64)
+        nd = step_d.copy()
         b_outer = nk == -1
         if np.any(b_outer):
-            d_hit = ray_hit_distances(sx[b_outer], sy[b_outer], float(di), float(dj), outer_r, h)
-            nd[b_outer] = np.maximum(np.where(np.isfinite(d_hit), d_hit, 0.5 * h), 0.05 * h)
+            d_hit = ray_hit_distances(sx[b_outer], sy[b_outer], float(di), float(dj), outer_r, step_d[b_outer])
+            nd[b_outer] = np.maximum(np.where(np.isfinite(d_hit), d_hit, 0.5 * cell_h[b_outer]), 0.05 * cell_h[b_outer])
         for k in range(1, n_holes_raw + 1):
             b_h = nk == k
             if np.any(b_h):
-                d_hit = ray_hit_distances(sx[b_h], sy[b_h], float(di), float(dj), holes_r[k - 1], h)
-                nd[b_h] = np.maximum(np.where(np.isfinite(d_hit), d_hit, 0.5 * h), 0.05 * h)
+                d_hit = ray_hit_distances(sx[b_h], sy[b_h], float(di), float(dj), holes_r[k - 1], step_d[b_h])
+                nd[b_h] = np.maximum(np.where(np.isfinite(d_hit), d_hit, 0.5 * cell_h[b_h]), 0.05 * cell_h[b_h])
         nbr_kind.append(nk)
         nbr_id.append(nid)
         nbr_d.append(nd)
@@ -1500,7 +1523,7 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     diag = np.zeros(n_solid, dtype=np.float64)
     row_chunks, col_chunks, val_chunks = [], [], []
 
-    for a_idx, b_idx, h_perp in ((0, 1, hy), (2, 3, hx)):
+    for a_idx, b_idx, h_perp_arr in ((0, 1, sdy), (2, 3, sdx)):
         d_a, d_b = nbr_d[a_idx], nbr_d[b_idx]
         scale = 2.0 / (d_a + d_b)
         for cur, opp in ((a_idx, b_idx), (b_idx, a_idx)):
@@ -1523,6 +1546,7 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
                 d_opp = nbr_d[opp][m_hole]
                 d_tot = d_cur + d_opp
                 denom = d_cur * d_tot * d_opp
+                h_perp = h_perp_arr[m_hole]
                 c_i = (d_tot * d_tot / denom) * h_perp
                 c_opp = (-d_cur * d_cur / denom) * h_perp
                 c_ck = (-(d_tot * d_tot - d_cur * d_cur) / denom) * h_perp
@@ -1566,9 +1590,10 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     phi = sol[:n_solid]
     c_holes = sol[n_solid:]
 
-    disc_area = n_solid * hx * hy
+    cell_area = sdx * sdy
+    disc_area = float(np.sum(cell_area))
     area_scale = face_area / max(disc_area, 1e-12)
-    j_val = 2.0 * float(np.sum(phi)) * (hx * hy) * area_scale
+    j_val = 2.0 * float(np.sum(phi * cell_area)) * area_scale
     if n_holes > 0:
         j_val += 2.0 * float(np.sum(c_holes * active_areas))
     if j_val <= 1e-12:
@@ -1579,6 +1604,7 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
         return 0.0, 0.0
     bdy_xy = np.column_stack((sx[is_bdy], sy[is_bdy]))
     bdy_phi = phi[is_bdy]
+    bdy_h = np.minimum(sdx[is_bdy], sdy[is_bdy])
     d_min = min_dist_to_edges(bdy_xy, outer_r)
     phi_wall = np.zeros(len(bdy_xy), dtype=np.float64)
     for act_i, orig_k in enumerate(active_orig):
@@ -1588,16 +1614,25 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
         phi_wall[closer] = c_holes[act_i]
 
     # Exclude sliver boundary cells too close to a slanted edge (where Shortley-Weller ray clamping inflates phi/d).
-    h_min = min(hx, hy)
-    well_cond = d_min >= 0.25 * h_min
+    well_cond = d_min >= 0.25 * bdy_h
     if int(np.sum(well_cond)) >= 4:
+        bdy_xy = bdy_xy[well_cond]
         bdy_phi = bdy_phi[well_cond]
         phi_wall = phi_wall[well_cond]
         d_min = d_min[well_cond]
-    d_safe = np.maximum(d_min, 0.1 * h_min)
+        bdy_h = bdy_h[well_cond]
+    d_safe = np.maximum(d_min, 0.1 * bdy_h)
     grads = np.abs((bdy_phi - phi_wall) / d_safe + d_min)
-    # 95th percentile on re-entrant profiles reports nominal wall shear without diverging at unfilleted inner corners.
-    g_eff = float(np.percentile(grads, 95)) if has_reentrant_corner() else float(np.max(grads))
+
+    corners = reentrant_corners()
+    if corners:
+        keep = np.ones(len(bdy_xy), dtype=bool)
+        for vx, vy, d_bis in corners:
+            dist = np.hypot(bdy_xy[:, 0] - vx, bdy_xy[:, 1] - vy)
+            keep &= dist > np.maximum(2.5 * bdy_h, d_bis)
+        g_eff = float(np.max(grads[keep])) if np.any(keep) else float(np.percentile(grads, 95))
+    else:
+        g_eff = float(np.max(grads))
     return j_val, g_eff
 
 
@@ -1646,7 +1681,7 @@ def _saint_venant_torsion_shear(sec, torsion_nmm, cache=None):
             if rect is not None:
                 j_val, g_eff = _rectangle_torsion_factors(rect[0], rect[1])
 
-    # General Path: thin-walled Bredt-Batho/Saint-Venant formulas or 2D Prandtl stress function PDE.
+    # General Path: Bredt-Batho (slender closed tubes) or feature-aligned non-uniform 2D Prandtl PDE.
     if j_val <= 1e-12:
         j_sum = 0.0
         g_max = 0.0
@@ -2151,12 +2186,13 @@ def layer_statics(
     Slices `part` across the determinate span(s) separating `clamp_point` (a single point/face, a list of points/faces,
     or the base extreme along `axis`) from `load_point` (or multiple `loads=[{"point": ..., "force": ...}]`, or declared
     `clamp()`/`load()` marks selected by `case`). Computes cross-layer axial tension, direct + Saint-Venant torsional
-    shear (`torsion_shear_mpa`, `shear_mpa` — exact formulas for circles/annuli and rectangles, thin-walled
-    Bredt-Batho/Saint-Venant formulas for slender hollow/open profiles, and a 2D Prandtl PDE solver for general
-    sections), principal bending stress, interlayer interaction index, and a ranked comparison of determinate `"x"`,
-    `"y"`, and `"z"` print orientations. Axes where clamps straddle or are coplanar with loads, or where a cut spans
-    disconnected multi-support/portal legs, are marked `determinate=False` (`interaction_index=None`) and never
-    recommended with a fake `0.0`. Refuses unsupported materials (including elastomers such as TPU/TPE) with `ValueError`.
+    shear (`torsion_shear_mpa`, `shear_mpa` — exact formulas for circles/annuli and rectangles, Bredt-Batho for
+    slender single-cell closed tubes, and a feature-aligned non-uniform 2D Prandtl PDE solver for open, ribbed,
+    multi-cell, and mixed profiles), principal bending stress, interlayer interaction index, and a ranked comparison of
+    determinate `"x"`, `"y"`, and `"z"` print orientations. Axes where clamps straddle or are coplanar with loads, or
+    where a cut spans disconnected multi-support/portal legs, are marked `determinate=False` (`interaction_index=None`)
+    and never recommended with a fake `0.0`. Refuses unsupported materials (including elastomers such as TPU/TPE) with
+    `ValueError`.
     Example: `st = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x"); echo(statics=st)`
     """
     try:
@@ -2203,18 +2239,18 @@ def layer_statics(
                 regs = e.get("regions", [])
                 valid_regs = [r for r in regs if r.get("center") and len(r["center"]) == 3]
                 if len(valid_regs) > 1:
-                    # Keep multi-region loads (e.g. load([tipA, tipB], F) across fork prongs or clevis bores)
-                    # anchored on their individual faces weighted by area instead of averaging to a mid-air point.
+                    # Keep multi-region loads (e.g. load([tipA, tipB], F) across multi-prong forks or slotted plates)
+                    # anchored on their individual targets instead of averaging to a mid-air point. Weight by area
+                    # only when every target reports a positive area; mixed face + contact-hardware loads split evenly.
                     areas = [
                         float(r["area"]) if (r.get("area") is not None and float(r["area"]) > 0.0) else 0.0
                         for r in valid_regs
                     ]
-                    tot_a = sum(areas)
-                    weights = (
-                        [a / tot_a for a in areas]
-                        if tot_a > 1e-12
-                        else [1.0 / len(valid_regs)] * len(valid_regs)
-                    )
+                    if all(a > 0.0 for a in areas):
+                        tot_a = sum(areas)
+                        weights = [a / tot_a for a in areas]
+                    else:
+                        weights = [1.0 / len(valid_regs)] * len(valid_regs)
                     fv = tuple(e["vector"])
                     for reg, w_r in zip(valid_regs, weights):
                         rc = reg["center"]

@@ -191,9 +191,16 @@ function activeBaseView(s: State): View | null {
   return (s.hardware && s.withHardware) || s.main;
 }
 
-function showPart(s: State) {
+export function showPart(s: State) {
   const base = activeBaseView(s);
   if (!base) return;
+  if (s.physics?.active) {
+    applyBodyTransforms(base, s.physics.moves);
+    showView(s, base);
+    // Physics floor stays pinned in world space (never chasing the lowest falling body via seatGrid).
+    s.grid.position.z = s.physics.floorZ;
+    return;
+  }
   const values = s.clip ? s.clip.values : s.values;
   if (s.bedPose && s.printedPose) {
     applyBodyTransforms(base, s.printedPose);

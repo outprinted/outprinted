@@ -22,6 +22,7 @@ import MESH_PY from "../../../build123d/mesh.py?raw";
 import OPCACHE_PY from "../../../build123d/opcache.py?raw";
 import PARSE_PY from "../../../build123d/parse.py?raw";
 import PATCHES_PY from "../../../build123d/patches.py?raw";
+import PHYSICS_PY from "../../../build123d/physics.py?raw";
 import POSES_PY from "../../../build123d/poses.py?raw";
 import QUERIES_PY from "../../../build123d/queries.py?raw";
 import RUNNER_PY from "../../../build123d/runner.py?raw";
@@ -71,6 +72,7 @@ const RUNNER_MODULES: Record<string, string> = {
   opcache: OPCACHE_PY,
   parse: PARSE_PY,
   patches: PATCHES_PY,
+  physics: PHYSICS_PY,
   poses: POSES_PY,
   queries: QUERIES_PY,
   sizes: SIZES_PY,

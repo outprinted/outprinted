@@ -14,6 +14,9 @@ import type { Edge, Pick, V3 } from "./measure";
 import type { FaceGroup, Lines } from "./mesh";
 import type { StageScene } from "./onStage";
 import type { PartRef } from "./partFocus";
+import type { PhysicsVisualState } from "./physics/physicsView";
+import type { PhysicsSnapshot } from "../../cad/physics/sim";
+import type { CompiledPhysicsScene, InitialPenetration } from "../../cad/physics/types";
 
 /** Per-part visibility, highlight, readiness color, ghosting, and X-ray state applied across every viewport view. */
 export interface PartDisplay {
@@ -124,6 +127,21 @@ export interface ViewportHandle {
   onOrientation: (cb: ((quat: [number, number, number, number]) => void) | null) => void;
   /** Called with each frame drawn, for what the page lays over the part (Handles.tsx): handed where a point of one of the part's solids is on the canvas, in pixels, as that solid is posed. */
   onFrame: (cb: ((place: Place) => void) | null) => void;
+  /** Mount MuJoCo `Try it` physics scene (world-fixed floor, props, collision hulls). */
+  mountPhysics: (
+    scene: CompiledPhysicsScene,
+    penetrations: readonly InitialPenetration[],
+    showCollisions: boolean,
+    preserveCamera?: boolean,
+  ) => void;
+  /** Stream a 60 fps MuJoCo snapshot into GPU body transforms and props. */
+  applyPhysics: (snapshot: PhysicsSnapshot) => void;
+  /** Toggle visibility of MuJoCo collision shapes / CoACD convex hulls overlay. */
+  setPhysicsCollisions: (visible: boolean) => void;
+  /** Refresh collision-overlay red penetration highlighting for the active pose. */
+  setPhysicsPenetrations: (penetrations: readonly InitialPenetration[]) => void;
+  /** Exit MuJoCo physics mode and restore normal CAD pose/grid behavior. */
+  disposePhysics: () => void;
 }
 
 export type StandardView = "iso" | "front" | "back" | "left" | "right" | "top" | "bottom";
@@ -231,6 +249,7 @@ export interface State {
   /** The ring on a spot asked to be shown (`showSpot`), its name in `userData.name`. */
   spotRing: THREE.Group;
   flight: { from: { at: THREE.Vector3; target: THREE.Vector3 }; to: { at: THREE.Vector3; target: THREE.Vector3 }; start: number } | null;
+  physics: PhysicsVisualState | null;
 }
 
 /** The tools' colors, drawn as they are: never tone-mapped with the part (`toneMapped: false`). */

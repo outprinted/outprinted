@@ -4,6 +4,7 @@ import type { RenderResult } from "../../engine/build/runner";
 import { compose, IDENTITY, inverse, type Moments } from "../moves";
 import type { MarkedBought } from "../print/bom/types";
 import type { MotionRange } from "../shared";
+import type { DeclaredPhysics } from "../physics/types";
 
 /**
  * Per-solid rigid transforms (`3×4` row-major matrices in mm, indexed by solid
@@ -73,6 +74,8 @@ export interface Made {
   givesWay?: number[];
   /** Dynamically evaluated `pauses` heights from the program's runtime scope. */
   pauses?: number[];
+  /** Per-solid exact mass/inertia and explicit MuJoCo rigid bodies, joints, props, and trials. */
+  physics?: DeclaredPhysics;
 }
 
 /** The printed solids that are no part of what is made, by their places: the supports made with it and its pause blanks. */

@@ -215,6 +215,8 @@ export interface CadView extends DocumentView {
   explode?: ExplodeSlider;
   /** True when the build defines a `printed()` pose so the viewport can toggle Print bed layout instantaneously. */
   hasPrintedPose?: boolean;
+  /** Number of declared MuJoCo physics trials in main.py (0/omitted when single-solid zero-config). */
+  physicsTrials?: number;
   /** The drawings on the part, oldest first, the document's whatever the version (drawings.ts; CAD's key, drawn.ts); none for none. */
   drawings?: Drawing[];
 }

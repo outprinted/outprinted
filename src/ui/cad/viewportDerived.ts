@@ -1,6 +1,7 @@
 import type { ExplodeMap } from "../../cad/pieces";
 import type { FitMapStats, MotionRange } from "../../cad/shared";
 import { fetchDerived, fetchExplode, fetchPoses, paintSelection, type DerivedExplode, type DerivedMesh, type MeshSource, type ShownMesh } from "./mesh";
+import { framePhysicsScene } from "./physics/physicsView";
 import { placeInk, showCurrent } from "./viewportPose";
 import { adopt, buildView, cutOff, derivedViews, dropView, dropViews, dwarfed, frame, placeGrid, recoloring, repaint, untouched } from "./viewportScene";
 import { epochOf, STANDARD, type HardwareState, type LeftPose, type State } from "./viewportState";
@@ -73,6 +74,7 @@ export function createDerivedController(deps: DerivedDeps) {
         if (!loaded || !cur || cur.withHardware) return;
         cur.withHardware = adopt(cur, loaded);
         showCurrent(cur);
+        if (cur.physics?.active) framePhysicsScene(cur);
       } finally {
         if (my === hardwareLoads) {
           const cur = deps.getState();

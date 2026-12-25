@@ -65,6 +65,9 @@ export const meshName = (key: string): string => `${key}.${MESH_FORMAT}.mesh`;
 /** The viewport's mesh of a build: kept under `meshName`, rebuilt if missing. */
 export const buildMesh = (b: Build): Promise<string> => keptOnce(meshName(b.output), () => exactMesh(objects(b.output)));
 
+/** The build's mesh including bought hardware solids (1:1 with physics solid indices), rebuilt if missing. */
+export const buildAllMesh = (b: Build): Promise<string> => keptOnce(meshName(`${b.output}-all`), () => exactMesh(objects(b.output, true)));
+
 /** Box jobs run side by side after a build exits: measure, viewport mesh, and what its poses leave behind, where one may. */
 export const afterBuild = (key: string, build: string, as: PrintedAs, kept?: Readonly<Record<string, unknown>>) => {
   const left = leftAsk(kept);
@@ -129,6 +132,7 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
     programMotion: (await identityOf(doc)).motion,
     ...(assembly ? { pieces: pieces!.names } : {}),
     ...(parts.length ? { parts } : {}),
+    ...(made?.physics?.trials?.length ? { physicsTrials: made.physics.trials.length } : {}),
     ...treeViewFields(doc, report),
   };
   return { fields, ...(line ? { line } : {}), checks: buildChecks(report, pieces?.faults, pieces?.overlap, pieces?.names.length) };

@@ -6,6 +6,7 @@ import { onInk, paintLabels } from "./ink";
 import { featureLines, type V3 } from "./measure";
 import type { DerivedMesh, FaceGroup, Lines } from "./mesh";
 import { bodyIndicesFor, matchesPart } from "./partFocus";
+import { disposePhysicsScene } from "./physics/physicsView";
 import { activeCamera, aimSectionPlane, CAMERA_FOV, GLIDE_REST, GRID_CELL, GRID_MIN, STANDARD, token, type Aabb, type BodyXform, type PartDisplay, type Recolor, type State, type View } from "./viewportState";
 
 const PLASTIC = { metalness: 0.05, roughness: 0.54 };
@@ -394,6 +395,13 @@ export function buildView(s: State, geometry: THREE.BufferGeometry, groups: Face
   s.scene.add(mesh);
   const lines = featureLines(geometry, chains);
   const xform = createBodyXform(geometry, lines.lines, groups);
+  // Shadow-map depth material uses the exact same GPU body transform so moving MuJoCo solids cast accurate real-time shadows.
+  const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  depthMat.onBeforeCompile = (shader) => injectBodyXform(shader, xform, false);
+  depthMat.customProgramCacheKey = () => "cad-depth-xform";
+  mesh.customDepthMaterial = depthMat;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   const edgeMat = new THREE.LineBasicMaterial({ color: 0x08090b, transparent: true, opacity: 0.6, clippingPlanes: s.section.on ? [s.section.clip] : [] });
   edgeMat.onBeforeCompile = (shader) => injectBodyXform(shader, xform, false);
   edgeMat.customProgramCacheKey = () => "cad-edge-xform";
@@ -409,6 +417,7 @@ export function buildView(s: State, geometry: THREE.BufferGeometry, groups: Face
 
 /** Remove all views except optional `keep` from the scene and reset view pointers. */
 export function dropViews(s: State, keep?: View) {
+  disposePhysicsScene(s);
   for (const v of s.views) if (v !== keep) dropView(s, v);
   s.shown = null;
   s.main = null;
@@ -422,6 +431,7 @@ export function dropViews(s: State, keep?: View) {
 
 /** Remove one view from the scene and dispose its resources. */
 export function dropView(s: State, v: View) {
+  if (v.mesh.customDepthMaterial) v.mesh.customDepthMaterial.dispose();
   for (const o of [v.mesh, v.edges]) {
     s.scene.remove(o);
     disposeObject(o);

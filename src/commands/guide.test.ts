@@ -107,4 +107,24 @@ describe("the guide for clients outside the app", () => {
     expect(guide().assembly).toContain("disables Explode");
     expect(guide().print).toContain("Never put geometry or assembly parameters");
   });
+
+  it("exposes the on-demand physics topic in both app and external guides while keeping core under budget", () => {
+    for (const sections of [guide(), externalSections()]) {
+      const physics = guideTopic(sections, "physics");
+      expect("text" in physics).toBe(true);
+      if (!("text" in physics)) return;
+      expect(physics.text).toContain("couple(");
+      expect(physics.text).toContain("exclude_collision");
+      expect(physics.text).toContain("check_physics");
+      expect(sections.motion).toContain('read_guide({ topic: "physics" })');
+      expect(sections.motion).toContain("check_physics");
+
+      const core = guideTopic(sections, "core");
+      expect("text" in core).toBe(true);
+      if (!("text" in core)) return;
+      expect(core.text).toContain("- physics:");
+      expect(core.text).not.toContain("## Physics simulation");
+      expect(core.text.length).toBeLessThan(21_000);
+    }
+  });
 });

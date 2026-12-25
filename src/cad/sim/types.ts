@@ -13,6 +13,7 @@ export interface SimRegion {
   area?: number;
   bbox?: [number, number, number, number, number, number];
   boxes?: [number, number, number, number, number, number][];
+  cylinders?: Array<{ center: Vec3; axis: 0 | 1 | 2; radius: number; min: number; max: number }>;
 }
 
 export interface SimClamp {

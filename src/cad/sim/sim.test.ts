@@ -236,9 +236,93 @@ describe("FEA runtime discovery and HTTP request validation", () => {
     });
     expect(openedWithBoxes).toBe(true);
     expect(okBoxes.status).toBe(418);
+
+    // REGION.cylinders accepts valid axis-aligned cylinders (up to 16) and rejects bad axis, non-positive radius, or oversized arrays.
+    const badCylAxis = await post({
+      body: 0,
+      clamps: [
+        {
+          id: "c1",
+          label: "Screw contact",
+          regions: [{ kind: "contact", center: [0, 0, 0], cylinders: [{ center: [0, 0, 0], axis: 3, radius: 1.5, min: 0, max: 10 }] }],
+        },
+      ],
+      forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+    });
+    expect(badCylAxis.status).toBe(400);
+
+    const badCylRadius = await post({
+      body: 0,
+      clamps: [
+        {
+          id: "c1",
+          label: "Screw contact",
+          regions: [{ kind: "contact", center: [0, 0, 0], cylinders: [{ center: [0, 0, 0], axis: 2, radius: 0, min: 0, max: 10 }] }],
+        },
+      ],
+      forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+    });
+    expect(badCylRadius.status).toBe(400);
+
+    const tooManyCyls = await post({
+      body: 0,
+      clamps: [
+        {
+          id: "c1",
+          label: "Screw contact",
+          regions: [
+            {
+              kind: "contact",
+              center: [0, 0, 0],
+              cylinders: Array.from({ length: 17 }, () => ({ center: [0, 0, 0], axis: 2, radius: 1.5, min: 0, max: 10 })),
+            },
+          ],
+        },
+      ],
+      forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+    });
+    expect(tooManyCyls.status).toBe(400);
+
+    let openedWithCyls = false;
+    const okCyls = await SIM_ROUTE.POST({
+      request: new Request("http://localhost/api/session/test/sim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          body: 0,
+          clamps: [
+            {
+              id: "c1",
+              label: "Screw contact",
+              regions: [
+                {
+                  kind: "contact",
+                  center: [5, 5, 5],
+                  cylinders: [
+                    { center: [5, 5, 0], axis: 2, radius: 1.5, min: 0, max: 10 },
+                    { center: [5, 5, 10], axis: 2, radius: 3.0, min: 10, max: 13 },
+                  ],
+                },
+              ],
+            },
+          ],
+          forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+        }),
+      }),
+      params: { id: "test" },
+      open: async () => {
+        openedWithCyls = true;
+        throw new FeaWorkerError("stopped after validation", "test_stop", 418);
+      },
+    }).catch((e) => {
+      if (e instanceof FeaWorkerError) return new Response(JSON.stringify({ code: e.code }), { status: e.status });
+      throw e;
+    });
+    expect(openedWithCyls).toBe(true);
+    expect(okCyls.status).toBe(418);
   });
 
-  it("supersedes queued same-session jobs, drops aborted waiting jobs before Python, and never caches aborted solves", async () => {
+  it("queues concurrent unscoped and distinct-client requests without 499s while superseding same-client queued jobs and dropping aborts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fea-queue-"));
     const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
     const binPath = join(dir, ".cache", "fea", "python", ...binRel);
@@ -303,6 +387,9 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       ...(await importOriginal<typeof import("../../shared/env")>()),
       ROOT: dir,
     }));
+    vi.doMock("../../document/session", () => ({
+      ready: async (s: unknown) => s,
+    }));
     vi.doMock("../state", () => ({
       onScreen: () => ({ shown: { output: `mock-build-${dir}` } }),
     }));
@@ -320,8 +407,8 @@ describe("FEA runtime discovery and HTTP request validation", () => {
     }));
 
     try {
-      const { solveLoadSimulation: isolatedSolve } = await import("./worker");
-      const doc = { id: "sess-1", code: "", title: "", history: [], report: null } as unknown as Parameters<typeof solveLoadSimulation>[0];
+      const { SIM_ROUTE: isolatedRoute } = await import("./routes");
+      const doc = { id: "doc-1", code: "", title: "", history: [], report: null } as unknown as Parameters<typeof solveLoadSimulation>[0];
       const mkReq = (label: string) => ({
         body: 0,
         clamps: [{ id: "c1", label: "Root", point: [0, 0, 0] as [number, number, number] }],
@@ -331,44 +418,100 @@ describe("FEA runtime discovery and HTTP request validation", () => {
         quality: "fast" as const,
         includeFields: false,
       });
+      const postSim = (label: string, opts?: { clientId?: string; signal?: AbortSignal }) =>
+        isolatedRoute.POST({
+          request: new Request("http://localhost/api/session/doc-1/sim", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(opts?.clientId !== undefined ? { "x-sim-client": opts.clientId } : {}),
+            },
+            body: JSON.stringify(mkReq(label)),
+            ...(opts?.signal ? { signal: opts.signal } : {}),
+          }),
+          params: { id: "doc-1" },
+          open: async () => doc as never,
+        });
 
-      const p1 = isolatedSolve(doc, mkReq("first"), { sessionKey: "sess-1" });
-      // Wait for async staging so job 1 reaches the fake Python worker and occupies the active slot.
-      await vi.waitFor(() => expect(received).toHaveLength(1));
-      expect(received[0]!.forceLabel).toBe("first");
+      // (a) Concurrent requests on the same document WITHOUT x-sim-client or with DISTINCT x-sim-client tokens
+      // must all queue politely and succeed with 200 OK (0 errors, 0 499s).
+      const concurrentSpecs: Array<{ label: string; clientId?: string }> = [
+        { label: "anon-1" },
+        { label: "anon-2" },
+        { label: "anon-3", clientId: "   " },
+        { label: "tab-a-concurrent", clientId: "sim-tab-a" },
+        { label: "tab-b-concurrent", clientId: "sim-tab-b" },
+      ];
+      const concurrentPromises = concurrentSpecs.map((spec) => postSim(spec.label, spec.clientId !== undefined ? { clientId: spec.clientId } : undefined));
+      for (let i = 0; i < concurrentSpecs.length; i++) {
+        await vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(i + 1));
+        respond(received[i]!.id, received[i]!.forceLabel);
+      }
+      const concurrentResponses = await Promise.all(concurrentPromises);
+      expect(concurrentResponses.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+      for (const res of concurrentResponses) {
+        expect((await res.json()) as { ok: boolean }).toMatchObject({ ok: true });
+      }
+      expect(new Set(received.slice(0, 5).map((r) => r.forceLabel))).toEqual(new Set(concurrentSpecs.map((s) => s.label)));
 
-      const p2 = isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" });
+      // (b) Rapid requests from the SAME x-sim-client still supersede intermediate waiting jobs cleanly (499),
+      // while preserving waiting jobs from other clients / unscoped callers and dropping aborted waiting jobs before Python.
+      const baseCount = received.length;
+      const p1 = postSim("first", { clientId: "sim-tab-a" });
+      await vi.waitFor(() => expect(received).toHaveLength(baseCount + 1));
+      expect(received[baseCount]!.forceLabel).toBe("first");
+
+      const p2 = postSim("stale-middle", { clientId: "sim-tab-a" });
+      const pOtherTab = postSim("other-tab", { clientId: "sim-tab-b" });
+      const pUnscoped = postSim("unscoped-waiting");
       await new Promise((r) => setTimeout(r, 15));
-      // Same session queues a newer drag position -> stale-middle must reject immediately without running.
-      const p3 = isolatedSolve(doc, mkReq("latest"), { sessionKey: "sess-1" });
-      await expect(p2).rejects.toMatchObject({ code: "aborted", status: 499 });
 
-      // Another session queues a waiting job and aborts it before Python becomes free -> never sent to Python.
+      // Same client queues a newer drag position -> stale-middle rejects immediately with 499,
+      // while other-tab and unscoped-waiting stay queued.
+      const p3 = postSim("latest", { clientId: "sim-tab-a" });
+      const staleRes = await p2;
+      expect(staleRes.status).toBe(499);
+      expect((await staleRes.json()) as { ok: boolean; code?: string }).toMatchObject({ ok: false, code: "aborted" });
+
+      // Another client queues a waiting job and aborts it before Python becomes free -> never sent to Python.
       const ac4 = new AbortController();
-      const p4 = isolatedSolve(doc, mkReq("aborted-other"), { sessionKey: "sess-2", signal: ac4.signal });
+      const p4 = postSim("aborted-other", { clientId: "sim-tab-c", signal: ac4.signal });
       await new Promise((r) => setTimeout(r, 15));
       ac4.abort();
-      await expect(p4).rejects.toMatchObject({ code: "aborted", status: 499 });
+      const abortedRes = await p4;
+      expect(abortedRes.status).toBe(499);
+      expect((await abortedRes.json()) as { ok: boolean; code?: string }).toMatchObject({ ok: false, code: "aborted" });
 
-      // Finish job 1 -> Python must receive ONLY "latest" (skipping both "stale-middle" and "aborted-other").
-      respond(received[0]!.id, "first");
-      await expect(p1).resolves.toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(received).toHaveLength(2));
-      expect(received[1]!.forceLabel).toBe("latest");
+      // Finish job 1 -> Python must receive ONLY "other-tab", "unscoped-waiting", and "latest"
+      // (skipping both "stale-middle" and "aborted-other").
+      respond(received[baseCount]!.id, "first");
+      expect((await p1).status).toBe(200);
 
-      respond(received[1]!.id, "latest");
-      await expect(p3).resolves.toMatchObject({ ok: true });
+      for (const idx of [baseCount + 1, baseCount + 2, baseCount + 3]) {
+        await vi.waitFor(() => expect(received).toHaveLength(idx + 1));
+        respond(received[idx]!.id, received[idx]!.forceLabel);
+      }
+      expect(received.slice(baseCount + 1, baseCount + 4).map((r) => r.forceLabel)).toEqual([
+        "other-tab",
+        "unscoped-waiting",
+        "latest",
+      ]);
+      expect((await pOtherTab).status).toBe(200);
+      expect((await pUnscoped).status).toBe(200);
+      expect((await p3).status).toBe(200);
 
       // The previously superseded "stale-middle" request must not have poisoned solveCache.
-      const pRetry = isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" });
-      await vi.waitFor(() => expect(received).toHaveLength(3));
-      expect(received[2]!.forceLabel).toBe("stale-middle");
-      respond(received[2]!.id, "stale-middle");
-      await expect(pRetry).resolves.toMatchObject({ ok: true });
+      const pRetry = postSim("stale-middle", { clientId: "sim-tab-a" });
+      await vi.waitFor(() => expect(received).toHaveLength(baseCount + 5));
+      expect(received[baseCount + 4]!.forceLabel).toBe("stale-middle");
+      respond(received[baseCount + 4]!.id, "stale-middle");
+      expect((await pRetry).status).toBe(200);
 
       // Now that "stale-middle" succeeded, repeating it hits solveCache without spawning another Python call.
-      await expect(isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" })).resolves.toMatchObject({ ok: true });
-      expect(received).toHaveLength(3);
+      const pCached = await postSim("stale-middle", { clientId: "sim-tab-a" });
+      expect(pCached.status).toBe(200);
+      expect((await pCached.json()) as { ok: boolean }).toMatchObject({ ok: true });
+      expect(received).toHaveLength(baseCount + 5);
     } finally {
       (g[workerSym] as { dispose?: () => void } | undefined)?.dispose?.();
       if (prevWorker === undefined) delete g[workerSym];
@@ -379,6 +522,7 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       else g[stagedSym] = prevStaged;
       vi.doUnmock("node:child_process");
       vi.doUnmock("../../shared/env");
+      vi.doUnmock("../../document/session");
       vi.doUnmock("../state");
       vi.doUnmock("../build123d/poses");
       vi.doUnmock("../build123d/tree");

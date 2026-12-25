@@ -309,10 +309,11 @@ class FeaWorker {
 
   request(payload: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>> {
     const signal = opts?.signal;
-    const sessionKey = opts?.sessionKey;
+    const sessionKey = opts?.sessionKey?.trim() || undefined;
     if (signal?.aborted) {
       return Promise.reject(new FeaWorkerError("Simulation request aborted", "aborted", 499));
     }
+    // Only supersede waiting jobs from the same client token so concurrent API callers and separate tabs queue cleanly.
     if (sessionKey) {
       for (let i = this.waiting.length - 1; i >= 0; i--) {
         const queued = this.waiting[i]!;

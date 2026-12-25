@@ -32,6 +32,18 @@ const REGION = z.object({
   area: z.number().finite().positive().optional(),
   bbox: BBOX6.optional(),
   boxes: z.array(BBOX6).max(16).optional(),
+  cylinders: z
+    .array(
+      z.object({
+        center: VEC3,
+        axis: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+        radius: z.number().finite().positive(),
+        min: z.number().finite(),
+        max: z.number().finite(),
+      }),
+    )
+    .max(16)
+    .optional(),
 });
 
 const CLAMP = z.object({
@@ -76,7 +88,7 @@ export const SIM_ROUTE = {
     const s = await ready(await open());
     return json(await simInit(s));
   },
-  POST: async ({ request, params, open }: Call) => {
+  POST: async ({ request, open }: Call) => {
     const rawBody = await request.json().catch(() => null);
     if (rawBody && typeof rawBody === "object" && (rawBody as { action?: unknown }).action === "install_fea") {
       try {
@@ -97,8 +109,9 @@ export const SIM_ROUTE = {
       );
     }
     const s = await ready(await open());
+    const clientKey = request.headers.get("x-sim-client")?.trim() || undefined;
     try {
-      const result = await solveLoadSimulation(s, parsed.data, { signal: request.signal, sessionKey: params.id });
+      const result = await solveLoadSimulation(s, parsed.data, { signal: request.signal, sessionKey: clientKey });
       return json({ ok: true, result });
     } catch (e) {
       if (e instanceof FeaWorkerError) {

@@ -126,16 +126,17 @@ def _clip_planar_face_to_band(face, ax, t_axes, c0, c1):
     return (lo, hi) if any_pt else None
 
 
-def _contact_sub_boxes(shape, overall_bbox):
-    """Split a solid/compound along its longest axis at perpendicular planar faces into tight contact bands.
+def _contact_bands(shape, overall_bbox):
+    """Split a solid/compound along its longest axis into tight axial contact boxes and cylindrical descriptors.
 
-    Prevents a wide fastener head from projecting across its narrower shank when matching contact faces.
+    Prevents a wide fastener head from projecting across its narrower shank when matching contact faces,
+    and tags cylindrical/conical/threaded bands with exact axis/radius bounds.
     """
     from OCP.Bnd import Bnd_Box
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepBndLib import BRepBndLib
-    from OCP.GeomAbs import GeomAbs_Plane
-    from OCP.TopAbs import TopAbs_FACE
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
@@ -144,11 +145,11 @@ def _contact_sub_boxes(shape, overall_bbox):
     sizes = (bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2])
     ax = max(range(3), key=lambda k: sizes[k])
     if sizes[ax] <= 1e-6:
-        return [list(overall_bbox)]
+        return [list(overall_bbox)], []
 
     raw = getattr(shape, "wrapped", None)
     if raw is None or raw.IsNull():
-        return [list(overall_bbox)]
+        return [list(overall_bbox)], []
 
     splits = [bmin[ax], bmax[ax]]
     face_records = []
@@ -165,13 +166,28 @@ def _contact_sub_boxes(shape, overall_bbox):
         f_bb = (float(p0.X()), float(p0.Y()), float(p0.Z()), float(p1.X()), float(p1.Y()), float(p1.Z()))
         surf = BRepAdaptor_Surface(f, False)
         stype = surf.GetType()
+        extra = ("other", 0.0)
         if stype == GeomAbs_Plane:
             d = surf.Plane().Axis().Direction()
-            if abs((float(d.X()), float(d.Y()), float(d.Z()))[ax]) >= 0.99:
+            dir_ax = abs((float(d.X()), float(d.Y()), float(d.Z()))[ax])
+            if dir_ax >= 0.99:
                 c_val = 0.5 * (f_bb[ax] + f_bb[ax + 3])
                 if bmin[ax] - 1e-4 <= c_val <= bmax[ax] + 1e-4:
                     splits.append(min(max(c_val, bmin[ax]), bmax[ax]))
-        face_records.append((f, f_bb, stype))
+            extra = ("plane", dir_ax)
+        elif stype == GeomAbs_Cylinder:
+            cyl = surf.Cylinder()
+            d = cyl.Axis().Direction()
+            loc = cyl.Location()
+            dir_ax = abs((float(d.X()), float(d.Y()), float(d.Z()))[ax])
+            extra = ("cyl", dir_ax, (float(loc.X()), float(loc.Y()), float(loc.Z())), float(cyl.Radius()))
+        elif stype == GeomAbs_Cone:
+            cone = surf.Cone()
+            d = cone.Axis().Direction()
+            loc = cone.Location()
+            dir_ax = abs((float(d.X()), float(d.Y()), float(d.Z()))[ax])
+            extra = ("cone", dir_ax, (float(loc.X()), float(loc.Y()), float(loc.Z())))
+        face_records.append((f, f_bb, stype, extra))
 
     splits.sort()
     dedup = [splits[0]]
@@ -183,81 +199,168 @@ def _contact_sub_boxes(shape, overall_bbox):
     else:
         dedup.append(bmax[ax])
 
-    if len(dedup) <= 2:
-        return [list(overall_bbox)]
-
-    bands = []
     t_axes = [k for k in range(3) if k != ax]
-    for i in range(len(dedup) - 1):
-        c0, c1 = dedup[i], dedup[i + 1]
-        bw = c1 - c0
-        if bw <= 1e-4:
-            continue
-        eps = min(0.02, 0.05 * bw)
-        lo_t = [float("inf"), float("inf")]
-        hi_t = [float("-inf"), float("-inf")]
-        found = False
-        for f, fb, stype in face_records:
-            f0, f1 = fb[ax], fb[ax + 3]
-            # Exclude planar bearing faces sitting right on c0 or c1 so a head underside never widens the shank band.
-            if f1 <= c0 + eps or f0 >= c1 - eps:
+    if len(dedup) <= 2:
+        merged = [list(overall_bbox)]
+    else:
+        bands = []
+        for i in range(len(dedup) - 1):
+            c0, c1 = dedup[i], dedup[i + 1]
+            bw = c1 - c0
+            if bw <= 1e-4:
                 continue
-            found = True
-            if (f0 < c0 - 0.15 or f1 > c1 + 0.15) and stype == GeomAbs_Plane:
-                clipped = _clip_planar_face_to_band(f, ax, t_axes, c0, c1)
-                if clipped is not None:
-                    clo, chi = clipped
-                    for j in range(2):
-                        if clo[j] < lo_t[j]:
-                            lo_t[j] = clo[j]
-                        if chi[j] > hi_t[j]:
-                            hi_t[j] = chi[j]
+            eps = min(0.02, 0.05 * bw)
+            lo_t = [float("inf"), float("inf")]
+            hi_t = [float("-inf"), float("-inf")]
+            found = False
+            for f, fb, stype, _ in face_records:
+                f0, f1 = fb[ax], fb[ax + 3]
+                # Exclude planar bearing faces sitting right on c0 or c1 so a head underside never widens the shank band.
+                if f1 <= c0 + eps or f0 >= c1 - eps:
                     continue
-            for j, ta in enumerate(t_axes):
-                if fb[ta] < lo_t[j]:
-                    lo_t[j] = fb[ta]
-                if fb[ta + 3] > hi_t[j]:
-                    hi_t[j] = fb[ta + 3]
-        if not found:
-            continue
-        box = [0.0] * 6
-        box[ax] = c0
-        box[ax + 3] = c1
-        for j, ta in enumerate(t_axes):
-            box[ta] = max(bmin[ta], lo_t[j])
-            box[ta + 3] = min(bmax[ta], hi_t[j])
-        bands.append(box)
-
-    merged = []
-    for box in bands:
-        if merged:
-            prev = merged[-1]
-            same_t = all(
-                abs(box[ta] - prev[ta]) <= 0.1 and abs(box[ta + 3] - prev[ta + 3]) <= 0.1
-                for ta in t_axes
-            )
-            if same_t and abs(box[ax] - prev[ax + 3]) <= 0.15:
-                prev[ax + 3] = box[ax + 3]
-                for ta in t_axes:
-                    prev[ta] = min(prev[ta], box[ta])
-                    prev[ta + 3] = max(prev[ta + 3], box[ta + 3])
+                found = True
+                if (f0 < c0 - 0.15 or f1 > c1 + 0.15) and stype == GeomAbs_Plane:
+                    clipped = _clip_planar_face_to_band(f, ax, t_axes, c0, c1)
+                    if clipped is not None:
+                        clo, chi = clipped
+                        for j in range(2):
+                            if clo[j] < lo_t[j]:
+                                lo_t[j] = clo[j]
+                            if chi[j] > hi_t[j]:
+                                hi_t[j] = chi[j]
+                        continue
+                for j, ta in enumerate(t_axes):
+                    if fb[ta] < lo_t[j]:
+                        lo_t[j] = fb[ta]
+                    if fb[ta + 3] > hi_t[j]:
+                        hi_t[j] = fb[ta + 3]
+            if not found:
                 continue
-        merged.append(list(box))
+            box = [0.0] * 6
+            box[ax] = c0
+            box[ax + 3] = c1
+            for j, ta in enumerate(t_axes):
+                box[ta] = max(bmin[ta], lo_t[j])
+                box[ta + 3] = min(bmax[ta], hi_t[j])
+            bands.append(box)
 
-    while len(merged) > 8:
-        best_i = 0
-        best_cost = float("inf")
-        for i in range(len(merged) - 1):
-            a, b = merged[i], merged[i + 1]
-            cost = sum(abs(a[ta] - b[ta]) + abs(a[ta + 3] - b[ta + 3]) for ta in t_axes)
-            if cost < best_cost:
-                best_cost = cost
-                best_i = i
-        a, b = merged[best_i], merged[best_i + 1]
-        merged[best_i] = [min(a[k], b[k]) for k in range(3)] + [max(a[k], b[k]) for k in range(3, 6)]
-        merged.pop(best_i + 1)
+        merged = []
+        for box in bands:
+            if merged:
+                prev = merged[-1]
+                same_t = all(
+                    abs(box[ta] - prev[ta]) <= 0.1 and abs(box[ta + 3] - prev[ta + 3]) <= 0.1
+                    for ta in t_axes
+                )
+                if same_t and abs(box[ax] - prev[ax + 3]) <= 0.15:
+                    prev[ax + 3] = box[ax + 3]
+                    for ta in t_axes:
+                        prev[ta] = min(prev[ta], box[ta])
+                        prev[ta + 3] = max(prev[ta + 3], box[ta + 3])
+                    continue
+            merged.append(list(box))
 
-    return [[_r(v, 4) for v in b] for b in merged] or [list(overall_bbox)]
+        while len(merged) > 8:
+            best_i = 0
+            best_cost = float("inf")
+            for i in range(len(merged) - 1):
+                a, b = merged[i], merged[i + 1]
+                cost = sum(abs(a[ta] - b[ta]) + abs(a[ta + 3] - b[ta + 3]) for ta in t_axes)
+                if cost < best_cost:
+                    best_cost = cost
+                    best_i = i
+            a, b = merged[best_i], merged[best_i + 1]
+            merged[best_i] = [min(a[k], b[k]) for k in range(3)] + [max(a[k], b[k]) for k in range(3, 6)]
+            merged.pop(best_i + 1)
+
+        if not merged:
+            merged = [list(overall_bbox)]
+
+    tu, tv = t_axes
+    cylinders = []
+    for b in merged:
+        lo, hi = b[ax], b[ax + 3]
+        bw = hi - lo
+        d_u = b[tu + 3] - b[tu]
+        d_v = b[tv + 3] - b[tv]
+        if bw <= 1e-4 or d_u <= 1e-6 or d_v <= 1e-6:
+            continue
+        if abs(d_u - d_v) > 0.05 * max(d_u, d_v):
+            continue
+        r_band = 0.25 * (d_u + d_v)
+        cu = 0.5 * (b[tu] + b[tu + 3])
+        cv = 0.5 * (b[tv] + b[tv + 3])
+        eps = min(0.02, 0.05 * bw)
+        has_coaxial_cyl_or_cone = False
+        has_outer_side_plane = False
+        band_faces = []
+        for f, fb, _, extra in face_records:
+            if fb[ax + 3] <= lo + eps or fb[ax] >= hi - eps:
+                continue
+            band_faces.append(f)
+            kind = extra[0]
+            f_du = fb[tu + 3] - fb[tu]
+            f_dv = fb[tv + 3] - fb[tv]
+            if kind == "cyl":
+                dir_ax, loc, rad = extra[1], extra[2], extra[3]
+                if (
+                    dir_ax >= 0.99
+                    and math.hypot(loc[tu] - cu, loc[tv] - cv) <= 0.1 * r_band + 0.05
+                    and rad >= 0.65 * r_band
+                    and max(f_du, f_dv) >= 0.8 * r_band
+                ):
+                    has_coaxial_cyl_or_cone = True
+            elif kind == "cone":
+                dir_ax, loc = extra[1], extra[2]
+                if (
+                    dir_ax >= 0.99
+                    and math.hypot(loc[tu] - cu, loc[tv] - cv) <= 0.1 * r_band + 0.05
+                    and max(f_du, f_dv) >= 0.8 * r_band
+                ):
+                    has_coaxial_cyl_or_cone = True
+            elif kind == "plane":
+                dir_ax = extra[1]
+                # Reject bands bounded by outer flat side walls (e.g. square/filleted boxes) while ignoring internal hex sockets.
+                if dir_ax <= 0.1 and max(f_du, f_dv) >= 0.5 * r_band:
+                    if (
+                        abs(fb[tu] - b[tu]) <= 0.15 * r_band
+                        or abs(fb[tu + 3] - b[tu + 3]) <= 0.15 * r_band
+                        or abs(fb[tv] - b[tv]) <= 0.15 * r_band
+                        or abs(fb[tv + 3] - b[tv + 3]) <= 0.15 * r_band
+                    ):
+                        has_outer_side_plane = True
+
+        is_cyl = has_coaxial_cyl_or_cone
+        if not is_cyl and not has_outer_side_plane:
+            for f in band_faces:
+                eexp = TopExp_Explorer(f, TopAbs_EDGE)
+                while eexp.More():
+                    edge = TopoDS.Edge(eexp.Current())
+                    eexp.Next()
+                    try:
+                        if BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line:
+                            is_cyl = True
+                            break
+                    except Exception:
+                        continue
+                if is_cyl:
+                    break
+        if is_cyl:
+            cylinders.append(
+                {
+                    "center": [
+                        _r(0.5 * (b[0] + b[3]), 4),
+                        _r(0.5 * (b[1] + b[4]), 4),
+                        _r(0.5 * (b[2] + b[5]), 4),
+                    ],
+                    "axis": int(ax),
+                    "radius": _r(r_band, 4),
+                    "min": _r(lo, 4),
+                    "max": _r(hi, 4),
+                }
+            )
+
+    return [[_r(v, 4) for v in b] for b in merged], cylinders
 
 
 def _extract_faces(target):
@@ -298,17 +401,18 @@ def _extract_faces(target):
                 _r(bb.max.Z, 4),
             ]
             try:
-                sub_boxes = _contact_sub_boxes(item, overall)
+                sub_boxes, sub_cylinders = _contact_bands(item, overall)
             except Exception:
-                sub_boxes = [overall]
-            out.append(
-                {
-                    "kind": "contact",
-                    "center": [_r(c.X, 4), _r(c.Y, 4), _r(c.Z, 4)],
-                    "bbox": overall,
-                    "boxes": sub_boxes,
-                }
-            )
+                sub_boxes, sub_cylinders = [overall], []
+            contact_reg = {
+                "kind": "contact",
+                "center": [_r(c.X, 4), _r(c.Y, 4), _r(c.Z, 4)],
+                "bbox": overall,
+                "boxes": sub_boxes,
+            }
+            if sub_cylinders:
+                contact_reg["cylinders"] = sub_cylinders
+            out.append(contact_reg)
         elif hasattr(item, "faces"):
             faces.extend(list(item.faces()))
     for f in faces:
@@ -1058,6 +1162,226 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
             return True
         return any(check(h, False, True) for h in holes_r)
 
+    def _weighted_percentile(vals, weights, q):
+        order = np.argsort(vals)
+        v = vals[order]
+        w = weights[order]
+        cdf = np.cumsum(w)
+        total = float(cdf[-1])
+        if total <= 0.0:
+            return float(v[0])
+        idx = int(np.searchsorted(cdf, (q / 100.0) * total))
+        return float(v[min(idx, len(v) - 1)])
+
+    def _merge_collinear(poly):
+        n = len(poly)
+        if n <= 3:
+            return poly
+        kept = []
+        for i in range(n):
+            p_prev, p_cur, p_next = poly[(i - 1) % n], poly[i], poly[(i + 1) % n]
+            e1 = p_cur - p_prev
+            e2 = p_next - p_cur
+            l1 = math.hypot(float(e1[0]), float(e1[1]))
+            l2 = math.hypot(float(e2[0]), float(e2[1]))
+            if l1 <= 1e-9 or l2 <= 1e-9:
+                continue
+            cross = abs(float(e1[0] * e2[1] - e1[1] * e2[0]))
+            dot = float(e1[0] * e2[0] + e1[1] * e2[1])
+            if cross <= 1e-3 * l1 * l2 and dot > 0.0:
+                continue
+            kept.append(p_cur)
+        return np.asarray(kept, dtype=np.float64) if len(kept) >= 3 else poly
+
+    def _thin_walled_analytical():
+        cos_sharp = math.cos(math.radians(20.0))
+
+        # Thin-walled closed single-cell section: Bredt-Batho formula.
+        if len(holes_r) == 1:
+            outer_m = _merge_collinear(outer_r)
+            hole = _merge_collinear(holes_r[0])
+            a_hole = hole_areas[0]
+            p_out = poly_perim(outer_m)
+            p_hole = poly_perim(hole)
+            # Exclude solid flat strips with a tiny pinhole; only genuine closed tubes use Bredt-Batho.
+            if a_hole <= 0.25 * area_outer or p_hole <= 0.5 * p_out:
+                return None
+            a_m = 0.5 * (area_outer + a_hole)
+            p_m = 0.5 * (p_out + p_hole)
+            t_u = face_area / max(p_m, 1e-9)
+
+            n_h = len(hole)
+            e_vec = np.roll(hole, -1, axis=0) - hole
+            e_len = np.hypot(e_vec[:, 0], e_vec[:, 1])
+            is_sharp = np.zeros(n_h, dtype=bool)
+            for i in range(n_h):
+                v_in, v_out = e_vec[(i - 1) % n_h], e_vec[i]
+                l_in, l_out = float(e_len[(i - 1) % n_h]), float(e_len[i])
+                if l_in > 1e-9 and l_out > 1e-9:
+                    if float(v_in[0] * v_out[0] + v_in[1] * v_out[1]) < cos_sharp * l_in * l_out:
+                        is_sharp[i] = True
+
+            step_max = max(t_est, 0.02 * p_hole)
+            pts, ds_list = [], []
+            for i in range(n_h):
+                L = float(e_len[i])
+                if L <= 1e-9:
+                    continue
+                trim0 = 1.5 * t_est if is_sharp[i] else 0.0
+                trim1 = 1.5 * t_est if is_sharp[(i + 1) % n_h] else 0.0
+                usable = L - trim0 - trim1
+                if usable <= 1e-6:
+                    continue
+                k = max(1, int(math.ceil(usable / step_max)))
+                p0 = hole[i]
+                ux_e, uy_e = float(e_vec[i, 0]) / L, float(e_vec[i, 1]) / L
+                sub_ds = L / k
+                for m in range(k):
+                    s_pos = trim0 + usable * (m + 0.5) / k
+                    pts.append((float(p0[0]) + s_pos * ux_e, float(p0[1]) + s_pos * uy_e))
+                    ds_list.append(sub_ds)
+            if not pts:
+                for i in range(n_h):
+                    L = float(e_len[i])
+                    if L <= 1e-9:
+                        continue
+                    mid = 0.5 * (hole[i] + hole[(i + 1) % n_h])
+                    pts.append((float(mid[0]), float(mid[1])))
+                    ds_list.append(L)
+
+            t_min = t_u
+            int_ds_over_t = p_m / max(t_u, 1e-9)
+            if pts:
+                t_vals = min_dist_to_edges(np.asarray(pts, dtype=np.float64), outer_m)
+                ds_arr = np.asarray(ds_list, dtype=np.float64)
+                valid = np.isfinite(t_vals) & (t_vals > 1e-6)
+                if np.any(valid):
+                    tv, wv = t_vals[valid], ds_arr[valid]
+                    t_lo = _weighted_percentile(tv, wv, 5.0)
+                    t_hi = _weighted_percentile(tv, wv, 95.0)
+                    # Uniform wall: area/perimeter thickness avoids polygon chord-sag bias; variable walls use sampled ds/t.
+                    if not (t_hi - t_lo <= 0.05 * max(t_u, 1e-9) and abs(0.5 * (t_lo + t_hi) - t_u) <= 0.1 * max(t_u, 1e-9)):
+                        scale_p = p_m / max(float(np.sum(wv)), 1e-9)
+                        int_ds_over_t = scale_p * float(np.sum(wv / tv))
+                        t_min = _weighted_percentile(tv, wv, 2.0)
+
+            j_closed = 4.0 * a_m * a_m / max(int_ds_over_t, 1e-12)
+            g_closed = j_closed / max(2.0 * a_m * t_min, 1e-12)
+            return j_closed, g_closed
+
+        # Thin-walled open section: Saint-Venant thin-strip theory (uniform or variable-thickness walls).
+        if len(holes_r) == 0:
+            half_p = 0.5 * perim
+            disc = half_p * half_p - 4.0 * face_area
+            if disc <= 0.0:
+                return None
+            t_u = 0.5 * (half_p - math.sqrt(disc))
+            if t_u <= 1e-9:
+                return None
+            l_mid = face_area / t_u
+
+            outer_m = _merge_collinear(outer_r)
+            if poly_signed_area(outer_m) < 0.0:
+                outer_m = outer_m[::-1]
+            n_e = len(outer_m)
+            b_pts = np.roll(outer_m, -1, axis=0)
+            e_vec = b_pts - outer_m
+            e_len = np.hypot(e_vec[:, 0], e_vec[:, 1])
+            safe_len = np.where(e_len > 1e-9, e_len, 1.0)
+            enx = -e_vec[:, 1] / safe_len
+            eny = e_vec[:, 0] / safe_len
+
+            is_sharp = np.zeros(n_e, dtype=bool)
+            for i in range(n_e):
+                v_in, v_out = e_vec[(i - 1) % n_e], e_vec[i]
+                l_in, l_out = float(e_len[(i - 1) % n_e]), float(e_len[i])
+                if l_in > 1e-9 and l_out > 1e-9:
+                    if float(v_in[0] * v_out[0] + v_in[1] * v_out[1]) < cos_sharp * l_in * l_out:
+                        is_sharp[i] = True
+
+            # Group edges between sharp corners into smooth chains so curved walls carry their full arc length.
+            chain_len = np.copy(e_len)
+            sharp_idxs = [i for i in range(n_e) if is_sharp[i]]
+            if not sharp_idxs:
+                chain_len[:] = float(np.sum(e_len))
+            else:
+                for idx_pos, start_i in enumerate(sharp_idxs):
+                    end_i = sharp_idxs[(idx_pos + 1) % len(sharp_idxs)]
+                    chain = []
+                    cur = start_i
+                    while True:
+                        chain.append(cur)
+                        cur = (cur + 1) % n_e
+                        if cur == end_i or len(chain) >= n_e:
+                            break
+                    tot_l = float(sum(float(e_len[c]) for c in chain))
+                    for c in chain:
+                        chain_len[c] = tot_l
+
+            step_max = max(t_est, 0.02 * perim)
+            s_xy, s_dir, s_edge, s_ds = [], [], [], []
+            for i in range(n_e):
+                L = float(e_len[i])
+                if L <= 1e-9 or float(chain_len[i]) < 2.5 * t_est:
+                    continue
+                trim0 = 1.5 * t_est if is_sharp[i] else 0.0
+                trim1 = 1.5 * t_est if is_sharp[(i + 1) % n_e] else 0.0
+                usable = L - trim0 - trim1
+                if usable <= 1e-6:
+                    continue
+                k = max(1, int(math.ceil(usable / step_max)))
+                p0 = outer_m[i]
+                ux_e, uy_e = float(e_vec[i, 0]) / L, float(e_vec[i, 1]) / L
+                nx_e, ny_e = float(enx[i]), float(eny[i])
+                sub_ds = L / k
+                for m in range(k):
+                    s_pos = trim0 + usable * (m + 0.5) / k
+                    s_xy.append((float(p0[0]) + s_pos * ux_e + 1e-5 * nx_e, float(p0[1]) + s_pos * uy_e + 1e-5 * ny_e))
+                    s_dir.append((nx_e, ny_e))
+                    s_edge.append(i)
+                    s_ds.append(sub_ds)
+
+            if s_xy:
+                s_xy_arr = np.asarray(s_xy, dtype=np.float64)
+                s_dir_arr = np.asarray(s_dir, dtype=np.float64)
+                s_edge_arr = np.asarray(s_edge, dtype=np.int32)
+                s_ds_arr = np.asarray(s_ds, dtype=np.float64)
+                sx_r, sy_r = s_xy_arr[:, 0], s_xy_arr[:, 1]
+                dx_r, dy_r = s_dir_arr[:, 0], s_dir_arr[:, 1]
+                rx = outer_m[:, 0][None, :] - sx_r[:, None]
+                ry = outer_m[:, 1][None, :] - sy_r[:, None]
+                ex = e_vec[:, 0]
+                ey = e_vec[:, 1]
+                denom = dx_r[:, None] * ey[None, :] - dy_r[:, None] * ex[None, :]
+                valid_d = np.abs(denom) > 1e-12
+                safe_denom = np.where(valid_d, denom, 1.0)
+                t_hit = (rx * ey[None, :] - ry * ex[None, :]) / safe_denom
+                u_hit = (rx * dy_r[:, None] - ry * dx_r[:, None]) / safe_denom
+                not_self = s_edge_arr[:, None] != np.arange(n_e, dtype=np.int32)[None, :]
+                hit = valid_d & not_self & (t_hit > 1e-6) & (u_hit >= -1e-6) & (u_hit <= 1.0 + 1e-6)
+                t_masked = np.where(hit, t_hit, np.inf)
+                j_best = np.argmin(t_masked, axis=1)
+                d_best = t_masked[np.arange(len(s_xy_arr)), j_best]
+                opp_dot = dx_r * enx[j_best] + dy_r * eny[j_best]
+                max_wall_d = 0.75 * np.minimum(chain_len[s_edge_arr], chain_len[j_best])
+                ok_wall = np.isfinite(d_best) & (opp_dot < -0.85) & (d_best < max_wall_d)
+                if np.any(ok_wall) and float(np.sum(s_ds_arr[ok_wall])) >= 0.35 * perim:
+                    t_meas = d_best[ok_wall]
+                    w_meas = s_ds_arr[ok_wall]
+                    frac_unif = float(np.sum(w_meas[np.abs(t_meas - t_u) <= 0.15 * t_u])) / max(float(np.sum(w_meas)), 1e-9)
+                    if frac_unif < 0.85:
+                        area_meas = float(np.sum(0.5 * w_meas * t_meas))
+                        if area_meas > 1e-9:
+                            scale_a = face_area / area_meas
+                            j_var = (1.0 / 3.0) * scale_a * float(np.sum(0.5 * w_meas * (t_meas ** 3)))
+                            g_var = _weighted_percentile(t_meas, w_meas, 98.0)
+                            return j_var, g_var
+
+            j_open = (1.0 / 3.0) * l_mid * (t_u ** 3) * max(0.5, 1.0 - 0.63 * (t_u / max(l_mid, 1e-6)))
+            return j_open, t_u
+
+        return None
+
     area_outer = abs(poly_signed_area(outer_r))
     hole_areas = [abs(poly_signed_area(h)) for h in holes_r]
     face_area = area_outer - sum(hole_areas)
@@ -1071,6 +1395,12 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
     w_span, h_span = xmax - xmin, ymax - ymin
     if w_span <= 1e-9 or h_span <= 1e-9:
         return 0.0, 0.0
+
+    # When a 128-cell Prandtl grid would have < ~6 cells across wall thickness, use exact thin-walled theory.
+    if max(w_span, h_span) / max(t_est, 1e-9) > 18.0:
+        tw = _thin_walled_analytical()
+        if tw is not None and tw[0] > 1e-12 and math.isfinite(tw[0]) and math.isfinite(tw[1]):
+            return tw
 
     max_grid = 128
     h_target = max(t_est / 6.0, max(w_span, h_span) / max_grid)
@@ -1235,7 +1565,7 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
 
 
 def _saint_venant_torsion_shear(sec, torsion_nmm, cache=None):
-    """Exact Saint-Venant maximum torsional shear stress (MPa) for any 2D cross-section."""
+    """Saint-Venant maximum torsional shear stress (MPa) via exact, thin-walled, or 2D Prandtl PDE solvers."""
     t_abs = abs(float(torsion_nmm))
     if t_abs <= 1e-12:
         return 0.0
@@ -1279,7 +1609,7 @@ def _saint_venant_torsion_shear(sec, torsion_nmm, cache=None):
             if rect is not None:
                 j_val, g_eff = _rectangle_torsion_factors(rect[0], rect[1])
 
-    # General Path: exact 2D Prandtl stress function PDE via scipy.sparse.linalg.spsolve.
+    # General Path: thin-walled Bredt-Batho/Saint-Venant formulas or 2D Prandtl stress function PDE.
     if j_val <= 1e-12:
         j_sum = 0.0
         g_max = 0.0
@@ -1391,6 +1721,113 @@ def _clamp_axis_bounds(clamp_specs, coord):
     return lo, hi
 
 
+def _eval_section_loads(sec, active_load_list, free_dir, s_z_eff, s_shear_eff, torsion_cache):
+    """Compute axial, shear, principal bending, torsion, and interaction index on `sec` for `active_load_list`."""
+    f_tot = [0.0, 0.0, 0.0]
+    m_tot = [0.0, 0.0, 0.0]
+    for _, lp, fv in active_load_list:
+        f_tot[0] += fv[0]
+        f_tot[1] += fv[1]
+        f_tot[2] += fv[2]
+        arm = _sub3(lp, sec.centroid)
+        m = _cross3(arm, fv)
+        m_tot[0] += m[0]
+        m_tot[1] += m[1]
+        m_tot[2] += m[2]
+
+    f_vec = (f_tot[0], f_tot[1], f_tot[2])
+    m_vec = (m_tot[0], m_tot[1], m_tot[2])
+    axial_n = _dot3(f_vec, free_dir)
+    v_vec = (f_vec[0] - axial_n * free_dir[0], f_vec[1] - axial_n * free_dir[1], f_vec[2] - axial_n * free_dir[2])
+    shear_n = _norm3(v_vec)
+    torsion_nmm = _dot3(m_vec, free_dir)
+    m_bend = (
+        m_vec[0] - torsion_nmm * free_dir[0],
+        m_vec[1] - torsion_nmm * free_dir[1],
+        m_vec[2] - torsion_nmm * free_dir[2],
+    )
+    moment_nmm = _norm3(m_bend)
+
+    # Decompose in-plane bending moment onto principal axes (e1, e2) with exact signed tension fiber.
+    sign_n = 1.0 if _dot3(free_dir, sec.normal) >= 0.0 else -1.0
+    theta = math.radians(sec.principal_angle_deg)
+    ct, st = math.cos(theta), math.sin(theta)
+    u, v = sec.u_dir, sec.v_dir
+    e1 = (ct * u[0] + st * v[0], ct * u[1] + st * v[1], ct * u[2] + st * v[2])
+    e2 = (-st * u[0] + ct * v[0], -st * u[1] + ct * v[1], -st * u[2] + ct * v[2])
+    m1 = _dot3(m_bend, e1)
+    m2 = _dot3(m_bend, e2)
+
+    c_xi_p = (-sign_n * m2 / sec.I2) if sec.I2 > 1e-12 else 0.0
+    c_eta_p = (sign_n * m1 / sec.I1) if sec.I1 > 1e-12 else 0.0
+    coeff_u = c_xi_p * ct - c_eta_p * st
+    coeff_v = c_xi_p * st + c_eta_p * ct
+    max_bend_mpa = sec._max_linear(coeff_u, coeff_v)
+
+    tension_mpa = max(0.0, axial_n / sec.area + max_bend_mpa)
+    direct_shear_mpa = shear_n / sec.area
+    torsion_shear_mpa = _saint_venant_torsion_shear(sec, torsion_nmm, torsion_cache)
+    shear_mpa = direct_shear_mpa + torsion_shear_mpa
+    index = math.hypot(tension_mpa / s_z_eff, shear_mpa / s_shear_eff)
+
+    sl = {
+        "area": _r(sec.area, 4),
+        "centroid": sec.centroid,
+        "I1": _r(sec.I1, 4),
+        "I2": _r(sec.I2, 4),
+        "Z1": _r(sec.Z1, 4),
+        "Z2": _r(sec.Z2, 4),
+        "axial_n": _r(axial_n, 4),
+        "shear_n": _r(shear_n, 4),
+        "moment_nmm": _r(moment_nmm, 4),
+        "torsion_nmm": _r(torsion_nmm, 4),
+        "tension_mpa": _r(tension_mpa, 4),
+        "torsion_shear_mpa": _r(torsion_shear_mpa, 4),
+        "shear_mpa": _r(shear_mpa, 4),
+        "interaction_index": _r(index, 5),
+    }
+    return sl, m_bend, moment_nmm, v_vec, shear_n
+
+
+def _split_free_solids(part, plane_origin, free_dir):
+    """Clip `part` to the clamp-free half-space (`Keep.TOP` of plane normal `free_dir`) and return non-empty solids."""
+    import build123d as bd
+
+    cut_plane = bd.Plane(origin=plane_origin, z_dir=bd.Vector(*free_dir))
+    free_half = part.split(cut_plane, keep=bd.Keep.TOP)
+    solids = []
+
+    def gather(obj):
+        if obj is None:
+            return
+        if isinstance(obj, (list, tuple)):
+            for item in obj:
+                gather(item)
+        elif hasattr(obj, "solids"):
+            for sol in obj.solids():
+                try:
+                    if abs(float(sol.volume)) > 1e-7:
+                        solids.append(sol)
+                except Exception:
+                    solids.append(sol)
+
+    gather(free_half)
+    return solids
+
+
+def _point_to_solid_distance(solid, pt):
+    """Exact 3D Euclidean distance from point `pt` to `solid` (0.0 on boundary or interior)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    vtx = BRepBuilderAPI_MakeVertex(gp_Pnt(float(pt[0]), float(pt[1]), float(pt[2]))).Vertex()
+    ex = BRepExtrema_DistShapeShape(solid.wrapped, vtx)
+    if ex.IsDone() and ex.NbSolution() >= 1:
+        return float(ex.Value())
+    return float("inf")
+
+
 def _scan_axis(part, load_pairs, clamp_specs, axis_spec, samples, s_z_eff, s_shear_eff, queries, torsion_cache=None):
     _, slice_arg, origin, axis_dir = axis_spec
     s_min, s_max = _part_axis_extent(part, origin, axis_dir)
@@ -1467,16 +1904,15 @@ def _scan_axis(part, load_pairs, clamp_specs, axis_spec, samples, s_z_eff, s_she
 
     slices = []
     any_loaded = False
+    branch_delta = min(1e-3, 0.25 * eps)
     for side_sign, s in station_specs:
         sec = queries.section_info(part, s, slice_arg)
         if sec.empty or sec.area <= 1e-9 or sec.centroid is None:
             continue
 
         # Gather all loads on the clamp-free side of cut `s` (never skipping zero-net-force couples).
-        f_tot = [0.0, 0.0, 0.0]
-        m_tot = [0.0, 0.0, 0.0]
         free_dir = (side_sign * axis_dir[0], side_sign * axis_dir[1], side_sign * axis_dir[2])
-        active_loads = 0
+        active_load_list = []
         for sc, lp, fv in load_coords:
             if side_sign > 0.0:
                 if sc <= c_max + 1e-9 or sc < s - 1e-6:
@@ -1484,84 +1920,84 @@ def _scan_axis(part, load_pairs, clamp_specs, axis_spec, samples, s_z_eff, s_she
             else:
                 if sc >= c_min - 1e-9 or sc > s + 1e-6:
                     continue
-            active_loads += 1
-            f_tot[0] += fv[0]
-            f_tot[1] += fv[1]
-            f_tot[2] += fv[2]
-            arm = _sub3(lp, sec.centroid)
-            m = _cross3(arm, fv)
-            m_tot[0] += m[0]
-            m_tot[1] += m[1]
-            m_tot[2] += m[2]
+            active_load_list.append((sc, lp, fv))
 
-        if active_loads == 0:
-            axial_n = 0.0
-            shear_n = 0.0
-            moment_nmm = 0.0
-            torsion_nmm = 0.0
-            tension_mpa = 0.0
-            torsion_shear_mpa = 0.0
-            shear_mpa = 0.0
-            index = 0.0
-        else:
-            any_loaded = True
-            f_vec = (f_tot[0], f_tot[1], f_tot[2])
-            m_vec = (m_tot[0], m_tot[1], m_tot[2])
-            axial_n = _dot3(f_vec, free_dir)
-            v_vec = (f_vec[0] - axial_n * free_dir[0], f_vec[1] - axial_n * free_dir[1], f_vec[2] - axial_n * free_dir[2])
-            shear_n = _norm3(v_vec)
-            torsion_nmm = _dot3(m_vec, free_dir)
-            m_bend = (
-                m_vec[0] - torsion_nmm * free_dir[0],
-                m_vec[1] - torsion_nmm * free_dir[1],
-                m_vec[2] - torsion_nmm * free_dir[2],
+        if not active_load_list:
+            slices.append(
+                {
+                    "offset": _r(s, 4),
+                    "area": _r(sec.area, 4),
+                    "centroid": sec.centroid,
+                    "I1": _r(sec.I1, 4),
+                    "I2": _r(sec.I2, 4),
+                    "Z1": _r(sec.Z1, 4),
+                    "Z2": _r(sec.Z2, 4),
+                    "axial_n": 0.0,
+                    "shear_n": 0.0,
+                    "moment_nmm": 0.0,
+                    "torsion_nmm": 0.0,
+                    "tension_mpa": 0.0,
+                    "torsion_shear_mpa": 0.0,
+                    "shear_mpa": 0.0,
+                    "interaction_index": 0.0,
+                }
             )
-            moment_nmm = _norm3(m_bend)
+            continue
 
-            if _is_split_path_indeterminate(sec, clamp_specs, min_span, m_bend, moment_nmm, v_vec, shear_n):
+        any_loaded = True
+        if sec.faces > 1:
+            if _has_disjoint_transverse_clamps(clamp_specs, sec, min_span):
                 return [], False, "split_path"
+            plane_origin = (
+                origin[0] + s * axis_dir[0],
+                origin[1] + s * axis_dir[1],
+                origin[2] + s * axis_dir[2],
+            )
+            try:
+                free_solids = _split_free_solids(part, plane_origin, free_dir)
+            except Exception:
+                free_solids = []
 
-            # Decompose in-plane bending moment onto principal axes (e1, e2) with exact signed tension fiber.
-            sign_n = 1.0 if _dot3(free_dir, sec.normal) >= 0.0 else -1.0
-            theta = math.radians(sec.principal_angle_deg)
-            ct, st = math.cos(theta), math.sin(theta)
-            u, v = sec.u_dir, sec.v_dir
-            e1 = (ct * u[0] + st * v[0], ct * u[1] + st * v[1], ct * u[2] + st * v[2])
-            e2 = (-st * u[0] + ct * v[0], -st * u[1] + ct * v[1], -st * u[2] + ct * v[2])
-            m1 = _dot3(m_bend, e1)
-            m2 = _dot3(m_bend, e2)
+            if len(free_solids) > 1:
+                # Independent cantilever branches (e.g. a fork): isolate each loaded branch with its own cross-section.
+                by_solid = [[] for _ in free_solids]
+                for item in active_load_list:
+                    _, lp, _ = item
+                    dists = [_point_to_solid_distance(sol, lp) for sol in free_solids]
+                    order = sorted(range(len(dists)), key=lambda idx: dists[idx])
+                    if dists[order[1]] <= dists[order[0]] + 1e-3:
+                        return [], False, "split_path"
+                    by_solid[order[0]].append(item)
 
-            c_xi_p = (-sign_n * m2 / sec.I2) if sec.I2 > 1e-12 else 0.0
-            c_eta_p = (sign_n * m1 / sec.I1) if sec.I1 > 1e-12 else 0.0
-            coeff_u = c_xi_p * ct - c_eta_p * st
-            coeff_v = c_xi_p * st + c_eta_p * ct
-            max_bend_mpa = sec._max_linear(coeff_u, coeff_v)
+                branch_slices = []
+                for sol, branch_loads in zip(free_solids, by_solid):
+                    if not branch_loads:
+                        continue
+                    sec_j = queries.section_info(sol, s + side_sign * branch_delta, slice_arg)
+                    if sec_j.empty or sec_j.area <= 1e-9 or sec_j.centroid is None:
+                        sec_j = queries.section_info(sol, s, slice_arg)
+                    if sec_j.empty or sec_j.area <= 1e-9 or sec_j.centroid is None:
+                        return [], False, "split_path"
+                    sl_j, m_bend_j, moment_j, v_vec_j, shear_j = _eval_section_loads(
+                        sec_j, branch_loads, free_dir, s_z_eff, s_shear_eff, torsion_cache
+                    )
+                    if sec_j.faces > 1 and _is_split_path_indeterminate(
+                        sec_j, clamp_specs, min_span, m_bend_j, moment_j, v_vec_j, shear_j
+                    ):
+                        return [], False, "split_path"
+                    branch_slices.append({"offset": _r(s, 4), **sl_j})
 
-            tension_mpa = max(0.0, axial_n / sec.area + max_bend_mpa)
-            direct_shear_mpa = shear_n / sec.area
-            torsion_shear_mpa = _saint_venant_torsion_shear(sec, torsion_nmm, torsion_cache)
-            shear_mpa = direct_shear_mpa + torsion_shear_mpa
-            index = math.hypot(tension_mpa / s_z_eff, shear_mpa / s_shear_eff)
+                if not branch_slices:
+                    return [], False, "split_path"
+                slices.append(_pick_weakest(branch_slices))
+                continue
 
-        slices.append(
-            {
-                "offset": _r(s, 4),
-                "area": _r(sec.area, 4),
-                "centroid": sec.centroid,
-                "I1": _r(sec.I1, 4),
-                "I2": _r(sec.I2, 4),
-                "Z1": _r(sec.Z1, 4),
-                "Z2": _r(sec.Z2, 4),
-                "axial_n": _r(axial_n, 4),
-                "shear_n": _r(shear_n, 4),
-                "moment_nmm": _r(moment_nmm, 4),
-                "torsion_nmm": _r(torsion_nmm, 4),
-                "tension_mpa": _r(tension_mpa, 4),
-                "torsion_shear_mpa": _r(torsion_shear_mpa, 4),
-                "shear_mpa": _r(shear_mpa, 4),
-                "interaction_index": _r(index, 5),
-            }
+        sl, m_bend, moment_nmm, v_vec, shear_n = _eval_section_loads(
+            sec, active_load_list, free_dir, s_z_eff, s_shear_eff, torsion_cache
         )
+        if sec.faces > 1 and _is_split_path_indeterminate(sec, clamp_specs, min_span, m_bend, moment_nmm, v_vec, shear_n):
+            return [], False, "split_path"
+        slices.append({"offset": _r(s, 4), **sl})
     if not slices or not any_loaded:
         return [], False, "clamps_straddle"
     return slices, True, None
@@ -1678,7 +2114,8 @@ def layer_statics(
     Slices `part` across the determinate span(s) separating `clamp_point` (a single point/face, a list of points/faces,
     or the base extreme along `axis`) from `load_point` (or multiple `loads=[{"point": ..., "force": ...}]`, or declared
     `clamp()`/`load()` marks selected by `case`). Computes cross-layer axial tension, direct + Saint-Venant torsional
-    shear (`torsion_shear_mpa`, `shear_mpa` — exact for circles/tubes, rectangles, open channels, and hollow closed
+    shear (`torsion_shear_mpa`, `shear_mpa` — exact formulas for circles/annuli and rectangles, thin-walled
+    Bredt-Batho/Saint-Venant formulas for slender hollow/open profiles, and a 2D Prandtl PDE solver for general
     sections), principal bending stress, interlayer interaction index, and a ranked comparison of determinate `"x"`,
     `"y"`, and `"z"` print orientations. Axes where clamps straddle or are coplanar with loads, or where a cut spans
     disconnected multi-support/portal legs, are marked `determinate=False` (`interaction_index=None`) and never

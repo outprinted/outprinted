@@ -760,15 +760,6 @@ def load_step_solid(step_file: str, step_solid_index, expected_bbox):
     if diag <= 1e-6:
         raise FeaRefusal("mesh_failed", "Selected solid has degenerate bounding box.")
 
-    edge_lens = [float(e.mass) for e in solid.edges if float(e.mass) > 0.3]
-    min_edge = min(edge_lens) if edge_lens else diag
-    min_face_span = diag
-    for rec in face_records:
-        fbb = rec["bbox"]
-        for span in (abs(fbb[3] - fbb[0]), abs(fbb[4] - fbb[1]), abs(fbb[5] - fbb[2])):
-            if 0.3 < span < min_face_span:
-                min_face_span = span
-
     return {
         "solid": solid,
         "solidIndex": chosen_idx,
@@ -777,8 +768,6 @@ def load_step_solid(step_file: str, step_solid_index, expected_bbox):
         "diag": diag,
         "volume": vol,
         "surfaceArea": max(total_area, 1e-6),
-        "minEdge": min_edge,
-        "minFaceSpan": min_face_span,
     }
 
 
@@ -883,6 +872,64 @@ def _contact_region_boxes(reg: dict):
     return out
 
 
+def _contact_region_cylinders(reg: dict):
+    """Extract validated cylindrical contact bands from a `kind == 'contact'` region."""
+    raw = reg.get("cylinders")
+    out = []
+    if isinstance(raw, list):
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            center = c.get("center")
+            axis = c.get("axis")
+            radius = c.get("radius")
+            lo = c.get("min")
+            hi = c.get("max")
+            if (
+                isinstance(center, (list, tuple))
+                and len(center) == 3
+                and axis in (0, 1, 2)
+                and radius is not None
+                and lo is not None
+                and hi is not None
+            ):
+                r_f = float(radius)
+                lo_f, hi_f = float(lo), float(hi)
+                if hi_f < lo_f:
+                    lo_f, hi_f = hi_f, lo_f
+                if r_f > 0.0 and math.isfinite(r_f) and math.isfinite(lo_f) and math.isfinite(hi_f):
+                    out.append(
+                        {
+                            "center": [float(center[0]), float(center[1]), float(center[2])],
+                            "axis": int(axis),
+                            "radius": r_f,
+                            "min": lo_f,
+                            "max": hi_f,
+                        }
+                    )
+    return out
+
+
+def _contact_region_primitives(reg: dict):
+    """Return `(cylinders, remaining_boxes)` for a contact region without double-matching covered bands."""
+    cyls = _contact_region_cylinders(reg)
+    if cyls:
+        rem_boxes = []
+        raw_boxes = reg.get("boxes")
+        if isinstance(raw_boxes, list):
+            for b in raw_boxes:
+                if not (isinstance(b, (list, tuple)) and len(b) == 6):
+                    continue
+                covered = any(
+                    float(b[c["axis"]]) >= c["min"] - 0.15 and float(b[c["axis"] + 3]) <= c["max"] + 0.15
+                    for c in cyls
+                )
+                if not covered:
+                    rem_boxes.append(b)
+        return cyls, rem_boxes
+    return [], _contact_region_boxes(reg)
+
+
 def _collect_loaded_faces_premesh(forces, solid_info, mesh_face_lookup):
     """Best-effort pre-mesh lookup of B-rep face records targeted by forces for small-feature meshing."""
     faces = solid_info["faces"]
@@ -950,8 +997,15 @@ def _collect_loaded_faces_premesh(forces, solid_info, mesh_face_lookup):
                     )
                 )
             elif kind == "contact":
-                boxes = _contact_region_boxes(reg)
-                if boxes:
+                cyls, boxes = _contact_region_primitives(reg)
+                if cyls or boxes:
+                    reg_bb = reg.get("bbox")
+                    for cyl in cyls:
+                        ax = cyl["axis"]
+                        ax_bounds = (float(reg_bb[ax]), float(reg_bb[ax + 3])) if (reg_bb is not None and len(reg_bb) == 6) else None
+                        contained, clipped, _ = _match_contact_cylinder(faces, diag, cyl, axial_bounds=ax_bounds)
+                        for rec in contained + clipped:
+                            add_rec(rec)
                     for sub_bb in boxes:
                         contained, clipped, _ = _match_contact_box(faces, diag, sub_bb)
                         for rec in contained + clipped:
@@ -978,7 +1032,7 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
     def maybe_add(pt, r_val, explicit: bool):
         if pt is None or len(pt) != 3 or r_val <= 0.0:
             return
-        hh = max(diag * 0.008, min(r_val * 0.45, diag * 0.06))
+        hh = max(diag * 0.008, min(max(r_val * 0.45, base_maxh * 0.45), diag * 0.06))
         # Always refine explicit patches when finer than base mesh; for default-radius
         # point patches only remesh when the baseline mesh is coarser than the patch radius.
         if (explicit and hh < base_maxh * 0.95) or (not explicit and r_val < base_maxh):
@@ -1008,8 +1062,16 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
                     else:
                         maybe_add(pt, r_default, explicit=False)
                 elif kind == "contact":
-                    boxes = _contact_region_boxes(reg)
-                    if boxes:
+                    cyls, boxes = _contact_region_primitives(reg)
+                    if cyls or boxes:
+                        for cyl in cyls:
+                            r_cyl = float(cyl["radius"])
+                            h_cyl = abs(float(cyl["max"]) - float(cyl["min"]))
+                            c_pt = list(cyl["center"])
+                            c_pt[cyl["axis"]] = 0.5 * (float(cyl["min"]) + float(cyl["max"]))
+                            r_band = min(r_cyl, 0.5 * h_cyl) if h_cyl > 1e-3 else r_cyl
+                            if r_band < base_maxh * 0.85:
+                                maybe_add(c_pt, max(r_band, 1.0), explicit=True)
                         for bb in boxes:
                             spans = [abs(float(bb[3]) - float(bb[0])), abs(float(bb[4]) - float(bb[1])), abs(float(bb[5]) - float(bb[2]))]
                             pos_spans = [s for s in spans if s > 1e-3]
@@ -1035,13 +1097,17 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
             else:
                 maybe_add(item["point"], r_default, explicit=False)
 
-    # Detect small loaded features (thin snap hooks, small pegs/bosses) sitting on larger bodies
-    # so Netgen resolves thickness and root bending rather than spanning them with a single coarse tet.
-    bb_s = solid_info["bbox"]
-    dims_s = sorted([bb_s[3] - bb_s[0], bb_s[4] - bb_s[1], bb_s[5] - bb_s[2]])
-    t_est = min(2.0 * solid_info["volume"] / max(solid_info["surfaceArea"], 1e-6), max(dims_s[0], 1e-6))
+    # Detect genuinely small localized loaded features (thin snap hooks, small pegs/bosses)
+    # sitting on larger bodies so Netgen resolves thickness and root bending without ever
+    # over-refining long chamfers, fillets, lips, or large parent walls.
+    surf_area = solid_info["surfaceArea"]
+    max_loaded_ext = min(16.0, 0.25 * diag)
+    max_loaded_area = min(120.0, 0.05 * surf_area)
+    max_adj_ext = min(20.0, 0.35 * diag)
+    max_adj_area = min(250.0, 0.06 * surf_area)
     loaded_recs = _collect_loaded_faces_premesh(forces, solid_info, mesh_face_lookup)
     feat_pts = []
+    max_feat_pts = 48
 
     for rec in loaded_recs:
         fbb = rec["bbox"]
@@ -1051,20 +1117,17 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
             continue
         min_pos = min(pos_e)
         max_load_ext = max(pos_e)
-        sqrt_area = math.sqrt(max(rec["area"], 0.0))
-        feat_span = min(min_pos, sqrt_area)
-        if not (feat_span < base_maxh and (sqrt_area < base_maxh or min_pos < 0.7 * t_est)):
+        if not (max_load_ext <= max_loaded_ext and min_pos < base_maxh and rec["area"] <= max_loaded_area):
             continue
 
         adj = []
-        max_nb_span = max(4.0 * max_load_ext, 0.35 * diag)
         pad_a = 1e-2
         for other in solid_info["faces"]:
             if other["index"] == rec["index"]:
                 continue
             obb = other["bbox"]
             opos = [e for e in (abs(obb[3] - obb[0]), abs(obb[4] - obb[1]), abs(obb[5] - obb[2])) if e > 1e-3]
-            if not opos or max(opos) > max_nb_span:
+            if not opos or max(opos) > max_adj_ext or other["area"] > max_adj_area:
                 continue
             c_dist = float(np.linalg.norm(other["center"] - rec["center"]))
             if c_dist <= 2.5 * max_load_ext:
@@ -1080,11 +1143,14 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
                 if float(rec["face"].Distance(other["face"])) <= 1e-3:
                     adj.append((other, min(opos)))
 
+        refined_small_faces = [rec] + [o for (o, _) in adj]
         t_cands = [min_pos] + [omin for (o, omin) in adj if omin > 0.3 and o["area"] >= 0.2 * rec["area"]]
         feat_thickness = min(t_cands)
         h_feat = max(0.35, min(base_maxh * 0.4, feat_thickness * 0.65))
+        total_small_area = sum(f["area"] for f in refined_small_faces)
+        h_feat = max(h_feat, math.sqrt(2.5 * total_small_area / 2500.0))
 
-        for f_rec in [rec] + [o for (o, _) in adj]:
+        for f_rec in refined_small_faces:
             idx = f_rec["index"]
             prev_h = face_maxh_map.get(idx)
             if prev_h is None or h_feat < prev_h:
@@ -1098,8 +1164,18 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
                     ec = edge.center
                     cand_pts.append([float(ec.x), float(ec.y), float(ec.z)])
         for pt in cand_pts:
+            if len(feat_pts) >= max_feat_pts:
+                break
             if not any(math.dist(pt, q[:3]) < h_feat * 0.45 and q[3] <= h_feat * 1.05 for q in feat_pts):
                 feat_pts.append((float(pt[0]), float(pt[1]), float(pt[2]), float(h_feat)))
+
+    if face_maxh_map:
+        all_small_area = sum(solid_info["faces"][fi]["area"] for fi in face_maxh_map)
+        h_budget_floor = math.sqrt(2.5 * all_small_area / 2500.0)
+        for fi in list(face_maxh_map.keys()):
+            if face_maxh_map[fi] < h_budget_floor:
+                face_maxh_map[fi] = h_budget_floor
+        feat_pts = [(x, y, z, max(h, h_budget_floor)) for (x, y, z, h) in feat_pts]
 
     hints.extend(feat_pts)
     face_maxh_targets = sorted(face_maxh_map.items())
@@ -1134,11 +1210,7 @@ def _select_maxh(solid_info, quality: str, maxh_override=None):
         thin_grading = min(grading, 0.35) if quality == "standard" else grading
         return h, curv_safety, thin_grading, closeedgefac
 
-    min_edge = float(solid_info.get("minEdge", diag))
-    min_face_span = float(solid_info.get("minFaceSpan", diag))
-    has_small_feature = (min_edge < diag / 15.0) or (min_face_span < diag / 15.0)
-    closeedgefac = 1.0 if (has_small_feature and quality != "fast") else None
-    return h_diag, curv_safety, grading, closeedgefac
+    return h_diag, curv_safety, grading, None
 
 
 def _build_connected_components(mesh):
@@ -1522,36 +1594,39 @@ def _match_contact_box(faces, diag, bbox):
 
     contact_box = occ.Box(occ.Pnt(bx0, by0, bz0), occ.Pnt(bx1, by1, bz1))
     touch_tol = max(0.35, min(1.5, 0.004 * diag))
-    clip_pad = min(0.15, touch_tol * 0.3)
-    box_tol = [x0 - touch_tol, y0 - touch_tol, z0 - touch_tol, x1 + touch_tol, y1 + touch_tol, z1 + touch_tol]
+    bore_tol = max(0.65, min(1.8, 0.006 * diag))
+    clip_pad = min(0.12, 0.002 * diag)
     clip_box = [x0 - clip_pad, y0 - clip_pad, z0 - clip_pad, x1 + clip_pad, y1 + clip_pad, z1 + clip_pad]
 
     contained = []
     clipped_cand = []
     for rec in faces:
+        # Use radial clearance tolerance for curved/cylindrical bores (e.g. Ø3.24 screw shank in Ø4.2 hole)
+        # while keeping planar clip matching strictly tight.
+        c_tol = bore_tol if (not rec.get("isPlanar")) else touch_tol
         # Fast AABB rejection before exact B-rep distance.
         fb = rec["bbox"]
         if (
-            fb[3] < box_tol[0]
-            or fb[0] > box_tol[3]
-            or fb[4] < box_tol[1]
-            or fb[1] > box_tol[4]
-            or fb[5] < box_tol[2]
-            or fb[2] > box_tol[5]
+            fb[3] < x0 - c_tol
+            or fb[0] > x1 + c_tol
+            or fb[4] < y0 - c_tol
+            or fb[1] > y1 + c_tol
+            or fb[5] < z0 - c_tol
+            or fb[2] > z1 + c_tol
         ):
             continue
         d_box = float(rec["face"].Distance(contact_box))
-        if d_box > touch_tol:
+        if d_box > c_tol:
             continue
         # Faces fully inside the inflated contact box (e.g. screw bore wall, countersink cone)
         # match as full faces; larger intersecting walls/plates clip cleanly to the tight clip box.
         if (
-            fb[0] >= box_tol[0]
-            and fb[1] >= box_tol[1]
-            and fb[2] >= box_tol[2]
-            and fb[3] <= box_tol[3]
-            and fb[4] <= box_tol[4]
-            and fb[5] <= box_tol[5]
+            fb[0] >= x0 - c_tol
+            and fb[1] >= y0 - c_tol
+            and fb[2] >= z0 - c_tol
+            and fb[3] <= x1 + c_tol
+            and fb[4] <= y1 + c_tol
+            and fb[5] <= z1 + c_tol
         ):
             contained.append(rec)
         elif d_box <= clip_pad:
@@ -1595,6 +1670,109 @@ def _match_contact_box(faces, diag, bbox):
         clipped.append(rec)
 
     return contained, clipped, clip_box
+
+
+def _match_contact_cylinder(faces, diag, cyl, axial_bounds=None):
+    """Match all OCC B-rep faces touching an axially-symmetric cylindrical contact band."""
+    ax = int(cyl["axis"])
+    t0, t1 = (1, 2) if ax == 0 else ((0, 2) if ax == 1 else (0, 1))
+    center = [float(v) for v in cyl["center"]]
+    cu, cv = center[t0], center[t1]
+    r = float(cyl["radius"])
+    lo, hi = float(cyl["min"]), float(cyl["max"])
+    if hi < lo:
+        lo, hi = hi, lo
+    ax_lo, ax_hi = (min(lo, float(axial_bounds[0])), max(hi, float(axial_bounds[1]))) if axial_bounds is not None else (lo, hi)
+    # Pad zero-height disks so OCC Cylinder is always a valid solid.
+    c_lo, c_h = (lo - 5e-4, 1e-3) if (hi - lo) < 1e-3 else (lo, hi - lo)
+    base_pt = list(center)
+    base_pt[ax] = c_lo
+    axis_dir = (occ.X, occ.Y, occ.Z)[ax]
+    contact_cyl = occ.Cylinder(occ.Pnt(base_pt[0], base_pt[1], base_pt[2]), axis_dir, r=max(r, 1e-3), h=c_h)
+
+    touch_tol = max(0.35, min(1.5, 0.004 * diag))
+    bore_tol = max(0.65, min(1.8, 0.006 * diag))
+    clip_pad = min(0.12, 0.002 * diag)
+
+    c_bb = [0.0] * 6
+    c_bb[ax], c_bb[ax + 3] = lo, hi
+    c_bb[t0], c_bb[t0 + 3] = cu - r, cu + r
+    c_bb[t1], c_bb[t1 + 3] = cv - r, cv + r
+
+    contained = []
+    clipped_cand = []
+    for rec in faces:
+        is_curved = not rec.get("isPlanar")
+        c_tol = bore_tol if is_curved else touch_tol
+        fb = rec["bbox"]
+        if (
+            fb[3] < c_bb[0] - c_tol
+            or fb[0] > c_bb[3] + c_tol
+            or fb[4] < c_bb[1] - c_tol
+            or fb[1] > c_bb[4] + c_tol
+            or fb[5] < c_bb[2] - c_tol
+            or fb[2] > c_bb[5] + c_tol
+        ):
+            continue
+        d_cyl = float(rec["face"].Distance(contact_cyl))
+        if d_cyl > c_tol:
+            continue
+        # For curved bore faces touched by multi-band shanks (e.g. unthreaded neck + threaded tip),
+        # check transverse containment against this band and axial containment against the full fastener span.
+        c_ax_lo = ax_lo if is_curved else lo
+        c_ax_hi = ax_hi if is_curved else hi
+        if (
+            fb[t0] >= c_bb[t0] - c_tol
+            and fb[t0 + 3] <= c_bb[t0 + 3] + c_tol
+            and fb[t1] >= c_bb[t1] - c_tol
+            and fb[t1 + 3] <= c_bb[t1 + 3] + c_tol
+            and fb[ax] >= c_ax_lo - c_tol
+            and fb[ax + 3] <= c_ax_hi + c_tol
+        ):
+            contained.append(rec)
+        elif d_cyl <= clip_pad:
+            clipped_cand.append(rec)
+
+    clipped = []
+    for rec in clipped_cand:
+        if rec.get("isPlanar") and rec.get("normal") is not None:
+            n = rec["normal"]
+            c = rec["center"]
+            n_ax = float(n[ax])
+            n_perp = math.hypot(float(n[t0]), float(n[t1]))
+            s_c_lo = (lo - float(c[ax])) * n_ax + (cu - float(c[t0])) * float(n[t0]) + (cv - float(c[t1])) * float(n[t1])
+            s_c_hi = (hi - float(c[ax])) * n_ax + (cu - float(c[t0])) * float(n[t0]) + (cv - float(c[t1])) * float(n[t1])
+            s_min = min(s_c_lo, s_c_hi) - r * n_perp
+            s_max = max(s_c_lo, s_c_hi) + r * n_perp
+            if (s_max - s_min) > clip_pad and s_max <= clip_pad:
+                continue
+            if contained:
+                touching_c = [cr for cr in contained if float(cr["face"].Distance(rec["face"])) <= clip_pad]
+                if touching_c:
+                    u_bb = [
+                        min(cr["bbox"][0] for cr in touching_c),
+                        min(cr["bbox"][1] for cr in touching_c),
+                        min(cr["bbox"][2] for cr in touching_c),
+                        max(cr["bbox"][3] for cr in touching_c),
+                        max(cr["bbox"][4] for cr in touching_c),
+                        max(cr["bbox"][5] for cr in touching_c),
+                    ]
+                    axes_perp = [a for a in range(3) if abs(float(n[a])) < 0.7]
+                    if axes_perp and all(
+                        (c_bb[a] >= u_bb[a] - clip_pad) and (c_bb[a + 3] <= u_bb[a + 3] + clip_pad)
+                        for a in axes_perp
+                    ):
+                        continue
+        clipped.append(rec)
+
+    clip_cyl = {
+        "axis": ax,
+        "center": center,
+        "radius": r + 0.05,
+        "min": lo - clip_pad,
+        "max": hi + clip_pad,
+    }
+    return contained, clipped, clip_cyl
 
 
 def _local_surface_normal(rec, bnd_meta, p_vec):
@@ -1682,6 +1860,16 @@ def _dedup_patches(patches):
         f_key = tuple(sorted(p["faces"]))
         if p["kind"] == "box":
             key = ("box", f_key, tuple(round(float(v), 4) for v in p["bbox"]))
+        elif p["kind"] == "cylinder":
+            key = (
+                "cylinder",
+                f_key,
+                int(p["axis"]),
+                tuple(round(float(v), 4) for v in p["center"]),
+                round(float(p["radius"]), 4),
+                round(float(p["min"]), 4),
+                round(float(p["max"]), 4),
+            )
         else:
             key = (
                 "circle",
@@ -1794,9 +1982,30 @@ def resolve_bc_target(item, mesh_entry, mesh_face_lookup, is_clamp: bool):
                 )
             add_face_match(rec, r_eff, center, single_face_context=(len(regions) == 1))
         elif kind == "contact":
-            box_list = _contact_region_boxes(reg)
-            if box_list:
+            cyl_list, box_list = _contact_region_primitives(reg)
+            if cyl_list or box_list:
                 any_hit = False
+                reg_bb = reg.get("bbox")
+                for cyl in cyl_list:
+                    ax = cyl["axis"]
+                    if reg_bb is not None and len(reg_bb) == 6:
+                        ax_bounds = (float(reg_bb[ax]), float(reg_bb[ax + 3]))
+                    else:
+                        same_ax = [c for c in cyl_list if c["axis"] == ax]
+                        ax_bounds = (min(c["min"] for c in same_ax), max(c["max"] for c in same_ax))
+                    contained, clipped, clip_cyl = _match_contact_cylinder(faces, diag, cyl, axial_bounds=ax_bounds)
+                    if contained or clipped:
+                        any_hit = True
+                    for rec in contained:
+                        full_faces.add(rec["name"])
+                    if clipped:
+                        patches.append(
+                            {
+                                "kind": "cylinder",
+                                "faces": [r["name"] for r in clipped],
+                                **clip_cyl,
+                            }
+                        )
                 for sub_bb in box_list:
                     contained, clipped, clip_box = _match_contact_box(faces, diag, sub_bb)
                     if contained or clipped:
@@ -1938,6 +2147,17 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
         def pt_in_box(pt, bb):
             return bb[0] <= pt[0] <= bb[3] and bb[1] <= pt[1] <= bb[4] and bb[2] <= pt[2] <= bb[5]
 
+        def pt_in_cyl(pt, cp):
+            ax = int(cp["axis"])
+            t0, t1 = (1, 2) if ax == 0 else ((0, 2) if ax == 1 else (0, 1))
+            w = pt[ax]
+            if w < cp["min"] or w > cp["max"]:
+                return False
+            c = cp["center"]
+            du = pt[t0] - c[t0]
+            dv = pt[t1] - c[t1]
+            return (du * du + dv * dv) <= (cp["radius"] * cp["radius"])
+
         for k, el in enumerate(bnd_els):
             mat = el_mats[k]
             if mat in full_set:
@@ -1958,11 +2178,11 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
             for patch in patches:
                 if mat not in patch["faces"]:
                     continue
-                if patch["kind"] == "box":
-                    bb = patch["bbox"]
+                if patch["kind"] in ("box", "cylinder"):
+                    in_fn = (lambda pt, _p=patch: pt_in_box(pt, _p["bbox"])) if patch["kind"] == "box" else (lambda pt, _p=patch: pt_in_cyl(pt, _p))
                     v_nrs = [v.nr for v in el.vertices]
-                    v_in = [pt_in_box(vert_coords[vn], bb) for vn in v_nrs]
-                    c_in = pt_in_box(el_centers[k], bb)
+                    v_in = [in_fn(vert_coords[vn]) for vn in v_nrs]
+                    c_in = in_fn(el_centers[k])
                     if not (any(v_in) or c_in):
                         continue
                     matched_faces_set.add(mat)
@@ -1977,7 +2197,7 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
                     for e in el.edges:
                         e_vs = [mesh[ev].point for ev in mesh[e].vertices]
                         mid = 0.5 * (np.asarray(e_vs[0]) + np.asarray(e_vs[1]))
-                        if pt_in_box(mid, bb) or c_in:
+                        if in_fn(mid) or c_in:
                             edofs = fes.GetDofNrs(e)
                             for ax in axes:
                                 free[edofs[ax]] = False
@@ -2167,6 +2387,19 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
                     * ngs.IfPos(z - bz0, 1.0, 0.0)
                     * ngs.IfPos(bz1 - z, 1.0, 0.0)
                 )
+            elif patch["kind"] == "cylinder":
+                coords = (x, y, z)
+                ax = int(patch["axis"])
+                t0, t1 = (1, 2) if ax == 0 else ((0, 2) if ax == 1 else (0, 1))
+                u_c, v_c, w_c = coords[t0], coords[t1], coords[ax]
+                cu, cv = float(patch["center"][t0]), float(patch["center"][t1])
+                r_eff = float(patch["radius"])
+                w_lo, w_hi = float(patch["min"]), float(patch["max"])
+                ind = (
+                    ngs.IfPos(r_eff * r_eff - ((u_c - cu) ** 2 + (v_c - cv) ** 2), 1.0, 0.0)
+                    * ngs.IfPos(w_c - w_lo, 1.0, 0.0)
+                    * ngs.IfPos(w_hi - w_c, 1.0, 0.0)
+                )
             else:
                 px, py, pz = patch["point"]
                 r = patch["radius"]
@@ -2175,7 +2408,7 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
                     nx, ny, nz = patch["normal"]
                     ndot = n_cf[0] * nx + n_cf[1] * ny + n_cf[2] * nz
                     ind = ind * ngs.IfPos(ndot - 0.35, 1.0, 0.0)
-            if patch["kind"] == "box":
+            if patch["kind"] in ("box", "cylinder"):
                 for fn in p_faces:
                     a_fn_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(fn), order=6))
                     if a_fn_p > 1e-3:
@@ -2244,7 +2477,7 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
             {
                 "id": str(fc.get("id", "")),
                 "label": str(fc.get("label", "")),
-                "matchedFaces": len(target["allFaces"]),
+                "matchedFaces": len(full_set | set(per_face_inds.keys())),
                 "matchedAreaMm2": round(area_total, 3),
                 "magnitudeN": round(f_mag, 4),
             }
@@ -2835,10 +3068,11 @@ def solve_request(req: dict) -> dict:
                 m1 = fine_res["metrics"]
                 disp_change = abs(m1["maxDeflectionMm"] - m0["maxDeflectionMm"]) / max(m1["maxDeflectionMm"], 1e-9)
                 p995_change = abs(m1["p995StressMpa"] - m0["p995StressMpa"]) / max(m1["p995StressMpa"], 1e-9)
+                design_change = abs(m1["designStressMpa"] - m0["designStressMpa"]) / max(m1["designStressMpa"], 1e-9)
                 peak_growth = (m1["peakStressMpa"] - m0["peakStressMpa"]) / max(m0["peakStressMpa"], 1e-9)
                 peak_ratio_fine = m1["peakStressMpa"] / max(m1["p995StressMpa"], 1e-6)
                 m0["refinementChecked"] = True
-                if disp_change < 0.05 and p995_change < 0.10 and peak_growth > 0.12 and peak_ratio_fine > 2.2:
+                if disp_change < 0.05 and p995_change < 0.10 and ((peak_growth > 0.12 and peak_ratio_fine > 2.2) or peak_growth > 0.20):
                     m0["singularitySuspected"] = True
                     if m0["hotRegionStressMpa"] > m0["p995StressMpa"] * 1.15:
                         stress_advice = (
@@ -2858,13 +3092,22 @@ def solve_request(req: dict) -> dict:
                     )
                     m0["refinementNote"] = note
                     res["warnings"].append(note)
-                else:
+                elif disp_change < 0.05 and p995_change < 0.10 and design_change < 0.10 and abs(peak_growth) < 0.12:
                     m0["singularitySuspected"] = False
                     m0["refinementNote"] = (
                         f"Mesh refinement check converged (deflection shifted {disp_change * 100.0:.2f}%, "
-                        f"p99.5 shifted {p995_change * 100.0:.2f}%, peak shifted {peak_growth * 100.0:+.1f}%); "
-                        "no singularity confirmed."
+                        f"p99.5 shifted {p995_change * 100.0:.2f}%, design stress shifted {design_change * 100.0:.1f}%, "
+                        f"peak shifted {peak_growth * 100.0:+.1f}%); no singularity confirmed."
                     )
+                else:
+                    m0["singularitySuspected"] = bool(peak_growth > 0.12 and peak_ratio_fine > 2.0)
+                    note = (
+                        f"Mesh refinement check did not converge (deflection shifted {disp_change * 100.0:.2f}%, "
+                        f"p99.5 shifted {p995_change * 100.0:.2f}%, design stress shifted {design_change * 100.0:.1f}%, "
+                        f"peak shifted {peak_growth * 100.0:+.1f}%); rerun at higher quality or add a fillet."
+                    )
+                    m0["refinementNote"] = note
+                    res["warnings"].append(note)
             except FeaRefusal as ref_exc:
                 m0["refinementChecked"] = False
                 m0["refinementSkippedReason"] = ref_exc.message

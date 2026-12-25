@@ -119,8 +119,38 @@ export_step(Box(15, 15, 20, align=(Align.CENTER, Align.CENTER, Align.MIN)), os.p
 export_step(Box(60, 10, 10, align=(Align.MIN, Align.MIN, Align.MIN)), os.path.join(out, "beam60.step"))
 export_step(Box(80, 10, 10, align=(Align.MIN, Align.MIN, Align.MIN)), os.path.join(out, "beam80.step"))
 
-# Dump exact build123d face descriptors for tube, plate_bore, plate_m5, and wall bracket screw bboxes
+# 10. Round 3 regression geometries: chamfers, fillets, narrow lip, sharp 90-deg L-brackets
+bar_base = Box(100, 20, 10, align=(Align.MIN, Align.CENTER, Align.MIN))
+export_step(chamfer(bar_base.edges().filter_by(Axis.X).sort_by(Axis.Z)[-1], 1.0), os.path.join(out, "bar_chamfer.step"))
+export_step(fillet(bar_base.edges().filter_by(Axis.X), 1.0), os.path.join(out, "bar_fillet.step"))
+plate80 = Box(80, 60, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+export_step(fillet(plate80.edges().filter_by(Axis.X) + plate80.edges().filter_by(Axis.Y), 1.0), os.path.join(out, "plate_fillet.step"))
+shelf200 = Box(200, 60, 8, align=(Align.MIN, Align.CENTER, Align.MIN))
+export_step(chamfer(shelf200.edges().filter_by(Axis.X).sort_by(Axis.Z)[-1], 1.0), os.path.join(out, "shelf_chamfer.step"))
+lip120 = Box(120, 30, 6, align=(Align.MIN, Align.MIN, Align.MIN)) + Pos(0, 28.5, 6) * Box(120, 1.5, 6, align=(Align.MIN, Align.MIN, Align.MIN))
+export_step(lip120, os.path.join(out, "lip_120.step"))
+
+lb_60_30 = Box(5, 30, 60, align=(Align.MIN, Align.CENTER, Align.MIN)) + Box(60, 30, 5, align=(Align.MIN, Align.CENTER, Align.MIN))
+export_step(lb_60_30, os.path.join(out, "l_bracket_60x30.step"))
+lb_50_40 = Box(5, 40, 50, align=(Align.MIN, Align.CENTER, Align.MIN)) + Box(50, 40, 5, align=(Align.MIN, Align.CENTER, Align.MIN))
+export_step(lb_50_40, os.path.join(out, "l_bracket_50x40.step"))
+
+# Dump exact build123d face descriptors for tube, plate_bore, plate_m5, wall bracket screws, and bd_warehouse M4x12 screws
 import json as _json
+sys.path.insert(0, sys.argv[2])
+import loads as _loads
+from bd_warehouse.fastener import SocketHeadCapScrew, PanHeadScrew, HexHeadScrew
+
+m4_fastener_contacts = {}
+for _cls, _ft in (
+    (SocketHeadCapScrew, "iso4762"),
+    (PanHeadScrew, "iso14583"),
+    (HexHeadScrew, "iso4017"),
+):
+    _scr = Pos(15, 20, 6) * _cls(size="M4-0.7", length=12, fastener_type=_ft, simple=True)
+    _loads.begin()
+    _loads.clamp(_scr, label=_ft)
+    m4_fastener_contacts[_ft] = _loads._declared[0]["regions"][0]
 def _dump_faces(shape):
     out_f = []
     for f in shape.faces():
@@ -163,6 +193,7 @@ meta = {
         for sf_name, sf_shape, tip_x, force_n in small_feat_specs
     },
     "screw_contacts": [_contact_reg(screw_left), _contact_reg(screw_right)],
+    "m4_fastener_contacts": m4_fastener_contacts,
 }
 with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as mf:
     _json.dump(meta, mf)
@@ -207,7 +238,7 @@ class TestFeaValidation(unittest.TestCase):
         cls._tmpdir = tempfile.TemporaryDirectory(prefix="fea_val_")
         cls.step_dir = cls._tmpdir.name
         subprocess.run(
-            [BUILD123D_PY, "-I", "-c", _GEN_TEST_STEPS, cls.step_dir],
+            [BUILD123D_PY, "-I", "-c", _GEN_TEST_STEPS, cls.step_dir, os.path.join(REPO_ROOT, "build123d")],
             check=True,
             capture_output=True,
             text=True,
@@ -224,6 +255,13 @@ class TestFeaValidation(unittest.TestCase):
         cls.patch_block_step = os.path.join(cls.step_dir, "patch_block.step")
         cls.beam60_step = os.path.join(cls.step_dir, "beam60.step")
         cls.beam80_step = os.path.join(cls.step_dir, "beam80.step")
+        cls.bar_chamfer_step = os.path.join(cls.step_dir, "bar_chamfer.step")
+        cls.bar_fillet_step = os.path.join(cls.step_dir, "bar_fillet.step")
+        cls.plate_fillet_step = os.path.join(cls.step_dir, "plate_fillet.step")
+        cls.shelf_chamfer_step = os.path.join(cls.step_dir, "shelf_chamfer.step")
+        cls.lip_120_step = os.path.join(cls.step_dir, "lip_120.step")
+        cls.lb_60_30_step = os.path.join(cls.step_dir, "l_bracket_60x30.step")
+        cls.lb_50_40_step = os.path.join(cls.step_dir, "l_bracket_50x40.step")
         with open(os.path.join(cls.step_dir, "meta.json"), "r", encoding="utf-8") as mf:
             cls.meta = json.load(mf)
 
@@ -1202,6 +1240,175 @@ class TestFeaValidation(unittest.TestCase):
         rss_delta_mb = (rss_after_kb - rss_before_kb) / 1024.0
         self.assertLess(rss_delta_mb, 80.0, f"RSS grew by {rss_delta_mb:.1f} MB across 6 factor switches")
         print(f"\n  [factor cache] 6 E switches = 6 factorHits; 6 nu switches cache_len={len(fea_worker._FACTOR_CACHE)}, rss_delta={rss_delta_mb:.1f} MB")
+
+    # -----------------------------------------------------------------------
+    # 16. Round 3 Finding 1: Chamfers, fillets & long narrow lips stay well within DOF budget
+    # -----------------------------------------------------------------------
+    def test_16_chamfer_fillet_lip_dof_budget(self):
+        def _x0_face(step_path):
+            s = fea_worker.load_step_solid(step_path, 0, None)
+            return [f for f in s["faces"] if abs(f["bbox"][0]) < 1e-2 and abs(f["bbox"][3]) < 1e-2][0]["name"], s
+
+        def _chamfer_face(solid_info):
+            return [
+                f for f in solid_info["faces"]
+                if abs((f["bbox"][4] - f["bbox"][1]) - 1.0) < 0.05 and abs((f["bbox"][5] - f["bbox"][2]) - 1.0) < 0.05
+            ][0]["name"]
+
+        bar_ch_root, bar_ch_s = _x0_face(self.bar_chamfer_step)
+        bar_fil_root, _ = _x0_face(self.bar_fillet_step)
+        plate_fil_root, _ = _x0_face(self.plate_fillet_step)
+        shelf_ch_root, shelf_ch_s = _x0_face(self.shelf_chamfer_step)
+        lip_root, lip_s = _x0_face(self.lip_120_step)
+        lip_top = [f for f in lip_s["faces"] if abs(f["bbox"][2] - 12.0) < 1e-2 and abs(f["bbox"][5] - 12.0) < 1e-2][0]["name"]
+
+        cases = [
+            ("bar_chamfer_on", self.bar_chamfer_step, bar_ch_root, {"faceIds": [_chamfer_face(bar_ch_s)], "vector": [0.0, 0.0, -20.0]}, ("fast", "standard"), 80_000),
+            ("bar_chamfer_near", self.bar_chamfer_step, bar_ch_root, {"point": [80.0, 7.5, 10.0], "normal": [0.0, 0.0, 1.0], "vector": [0.0, 0.0, -20.0]}, ("fast", "standard"), 80_000),
+            ("bar_fillet_near", self.bar_fillet_step, bar_fil_root, {"point": [80.0, 8.5, 10.0], "normal": [0.0, 0.0, 1.0], "vector": [0.0, 0.0, -20.0]}, ("fast", "standard"), 200_000),
+            ("plate_fillet_near", self.plate_fillet_step, plate_fil_root, {"point": [77.5, 0.0, 6.0], "normal": [0.0, 0.0, 1.0], "vector": [0.0, 0.0, -20.0]}, ("fast", "standard"), 200_000),
+            ("shelf_chamfer_on", self.shelf_chamfer_step, shelf_ch_root, {"faceIds": [_chamfer_face(shelf_ch_s)], "vector": [0.0, 0.0, -20.0]}, ("fast", "standard"), 80_000),
+            ("lip_120_top", self.lip_120_step, lip_root, {"faceIds": [lip_top], "vector": [0.0, -10.0, 0.0]}, ("fast", "standard"), 100_000),
+        ]
+
+        observed = []
+        req_id = 1600
+        for name, step_path, clamp_fid, force_spec, quals, dof_cap in cases:
+            for qual in quals:
+                req_id += 1
+                res = fea_worker.solve_request({
+                    "id": req_id,
+                    "stepFile": step_path,
+                    "body": 0,
+                    "clamps": [{"id": "c1", "label": "root", "faceIds": [clamp_fid]}],
+                    "forces": [{"id": "f1", "label": name, **force_spec}],
+                    "material": "PETG",
+                    "quality": qual,
+                    "includeFields": False,
+                })
+                self.assertTrue(res["ok"], f"{name} ({qual}) failed: {res}")
+                self.assertTrue(res["reactionBalance"]["balanced"], f"{name} ({qual}) unbalanced")
+                dofs = res["meshStats"]["dofs"]
+                observed.append((name, qual, dofs))
+                self.assertLess(dofs, dof_cap, f"{name} ({qual}) DOFs={dofs} exceeded cap {dof_cap}")
+        print(f"\n  [chamfer/fillet/lip DOFs] {observed}")
+
+    # -----------------------------------------------------------------------
+    # 17. Round 3 Finding 2: Honest 3-way refinement classification on sharp 90-deg L-brackets
+    # -----------------------------------------------------------------------
+    def test_17_refinement_three_way_classification(self):
+        def _solve_lb(step_path, arm_len, qual, req_id):
+            s = fea_worker.load_step_solid(step_path, 0, None)
+            c_fid = [f for f in s["faces"] if abs(f["bbox"][0]) < 1e-3 and abs(f["bbox"][3]) < 1e-3][0]["name"]
+            f_fid = [f for f in s["faces"] if abs(f["bbox"][0] - arm_len) < 1e-3 and abs(f["bbox"][3] - arm_len) < 1e-3][0]["name"]
+            return fea_worker.solve_request({
+                "id": req_id,
+                "stepFile": step_path,
+                "body": 0,
+                "clamps": [{"id": "c_back", "label": "back", "faceIds": [c_fid]}],
+                "forces": [{"id": "f_tip", "label": "tip", "faceIds": [f_fid], "vector": [0.0, 0.0, -30.0]}],
+                "material": "PLA",
+                "quality": qual,
+                "includeFields": False,
+                "checkRefinement": True,
+            })
+
+        # Sharp 90-deg L-bracket (60x30x60, 5 mm walls, 30 N, PLA):
+        # At fast (peak jumps +22.0% while peak_ratio_fine < 2.2) -> confirmed singularity;
+        # At standard (design stress shifts +15.8%, peak +18.7%) -> did NOT converge (warning emitted).
+        # Neither quality may EVER falsely report "converged"!
+        notes = []
+        for idx, (lbl, step_path, arm_len, qual) in enumerate((
+            ("lb_60x30_fast", self.lb_60_30_step, 60.0, "fast"),
+            ("lb_60x30_std", self.lb_60_30_step, 60.0, "standard"),
+            ("lb_50x40_std", self.lb_50_40_step, 50.0, "standard"),
+        )):
+            res = _solve_lb(step_path, arm_len, qual, 1700 + idx)
+            self.assertTrue(res["ok"], f"{lbl} failed: {res}")
+            m = res["metrics"]
+            note = m.get("refinementNote", "")
+            notes.append((lbl, m["singularitySuspected"], note))
+            self.assertTrue(m["refinementChecked"], f"{lbl} refinement was not checked")
+            self.assertNotIn("converged", note.lower(), f"{lbl} falsely claimed converged: {note}")
+            self.assertTrue(
+                ("confirmed a stress singularity" in note.lower()) or ("did not converge" in note.lower()),
+                f"{lbl} unexpected refinementNote: {note}",
+            )
+            self.assertTrue(any(note in w for w in res["warnings"]), f"{lbl} missing refinement warning: {res['warnings']}")
+
+        # Verify specific expected classifications: fast confirms singularity (>20% peak jump), standard flags non-convergence.
+        self.assertIn("confirmed a stress singularity", notes[0][2].lower())
+        self.assertTrue(notes[0][1])
+        self.assertIn("did not converge", notes[1][2].lower())
+        self.assertIn("confirmed a stress singularity", notes[2][2].lower())
+        self.assertTrue(notes[2][1])
+        print(f"\n  [L-bracket refinement] {[(lbl, sing, n.split(';')[0]) for lbl, sing, n in notes]}")
+
+    # -----------------------------------------------------------------------
+    # 18. Round 3 Finding 7: Real bd_warehouse M4x12 screws (Ø3.24 shank in Ø4.2 hole)
+    # -----------------------------------------------------------------------
+    def test_18_bd_warehouse_m4_screw_cylindrical_contact(self):
+        m4_faces = self.meta["plate_m4"]
+        m4_end = [f for f in m4_faces if abs(f["bbox"][0] - 60.0) < 0.01 and abs(f["bbox"][3] - 60.0) < 0.01][0]
+
+        # Identify the underside planar face (z == 0) in OCC to verify ZERO underside clamping.
+        s_plate = fea_worker.load_step_solid(self.plate_m4_step, 0, None)
+        underside_fid = [f["name"] for f in s_plate["faces"] if abs(f["bbox"][2]) < 1e-3 and abs(f["bbox"][5]) < 1e-3][0]
+        me_plate, _, _, _ = fea_worker.build_or_get_mesh(self.plate_m4_step, 0, None, "standard", [], 250_000)
+
+        fastener_contacts = self.meta["m4_fastener_contacts"]
+        iso4762_full = fastener_contacts["iso4762"]
+        # Also test boxes-only fallback (no cylinders) for the Ø3.24 shank / Ø7.22 head screw.
+        iso4762_boxes_only = {k: v for k, v in iso4762_full.items() if k != "cylinders"}
+
+        results = {}
+        for idx, (lbl, reg) in enumerate((
+            ("iso4762_cyls_and_boxes", iso4762_full),
+            ("iso4762_boxes_only", iso4762_boxes_only),
+            ("iso14583_pan_stepped", fastener_contacts["iso14583"]),
+            ("iso4017_hex_mixed", fastener_contacts["iso4017"]),
+        )):
+            # Direct target resolution check: underside z=0 face must NEVER be matched.
+            tgt = fea_worker.resolve_bc_target({"id": "c_chk", "label": lbl, "regions": [reg]}, me_plate, {}, is_clamp=True)
+            self.assertNotIn(underside_fid, tgt["allFaces"], f"{lbl} leaked onto plate underside {underside_fid}: {tgt}")
+
+            r_cl = fea_worker.solve_request({
+                "id": 1800 + idx * 2,
+                "stepFile": self.plate_m4_step,
+                "body": 0,
+                "clamps": [{"id": "c_scr", "label": lbl, "regions": [reg]}],
+                "forces": [{"id": "f_end", "label": "far_end", "regions": [m4_end], "vector": [0.0, 0.0, -20.0]}],
+                "material": "PETG",
+                "quality": "standard",
+                "includeFields": False,
+            })
+            self.assertTrue(r_cl["ok"], f"{lbl} clamp failed: {r_cl}")
+            self.assertTrue(r_cl["reactionBalance"]["balanced"])
+            cl_s = r_cl["clamps"][0]
+            self.assertEqual(cl_s["matchedFaces"], 2, f"{lbl} clamp matched unexpected faces: {cl_s}")
+            # Exact Ø4.2x6 bore (79.2 mm^2) + head bearing seat (27-50 mm^2) = 106-135 mm^2.
+            self.assertGreater(cl_s["matchedAreaMm2"], 100.0, f"{lbl} clamp missed bore wall: {cl_s}")
+            self.assertLess(cl_s["matchedAreaMm2"], 145.0, f"{lbl} clamp over-matched area: {cl_s}")
+
+            r_ld = fea_worker.solve_request({
+                "id": 1801 + idx * 2,
+                "stepFile": self.plate_m4_step,
+                "body": 0,
+                "clamps": [{"id": "c_end", "label": "far_end", "regions": [m4_end]}],
+                "forces": [{"id": "f_scr", "label": lbl, "regions": [reg], "vector": [0.0, 0.0, -20.0]}],
+                "material": "PETG",
+                "quality": "standard",
+                "includeFields": False,
+            })
+            self.assertTrue(r_ld["ok"], f"{lbl} load failed: {r_ld}")
+            self.assertTrue(r_ld["reactionBalance"]["balanced"])
+            ld_s = r_ld["forces"][0]
+            self.assertEqual(ld_s["matchedFaces"], 2, f"{lbl} load matched unexpected faces: {ld_s}")
+            self.assertGreater(ld_s["matchedAreaMm2"], 100.0, f"{lbl} load missed bore wall: {ld_s}")
+            self.assertLess(ld_s["matchedAreaMm2"], 145.0, f"{lbl} load over-matched area: {ld_s}")
+            results[lbl] = (cl_s["matchedAreaMm2"], ld_s["matchedAreaMm2"])
+
+        print(f"\n  [bd_warehouse M4x12 contact] (clamp_A, load_A) = {results}")
 
 
 if __name__ == "__main__":

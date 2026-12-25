@@ -79,6 +79,7 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
   const [roughPreview, setRoughPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const clientIdRef = useRef(`sim-${randomUuid().slice(0, 12)}`);
   const declaredRef = useRef<SimScenario[]>([]);
   const solveReqId = useRef(0);
   const draggingMoveRef = useRef(false);
@@ -217,9 +218,13 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
       setRoughPreview(isRough);
       setError(null);
       try {
-        const res = await sendJson(
-          `/api/session/${encodeURIComponent(sessionId)}/sim`,
-          {
+        const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}/sim`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-sim-client": clientIdRef.current,
+          },
+          body: JSON.stringify({
             body: sc.body,
             clamps: sc.clamps,
             forces: sc.forces,
@@ -228,9 +233,9 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
             limits: sc.limits,
             quality,
             includeFields: true,
-          },
-          { signal: ac.signal },
-        );
+          }),
+          signal: ac.signal,
+        });
         const body = (await res.json()) as { ok: boolean; result?: SimResult; error?: string };
         if (ac.signal.aborted || solveReqId.current !== reqId) return;
         if (!body.ok || !body.result) {
@@ -434,9 +439,13 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
         setRoughPreview(true);
         setError(null);
         try {
-          const res = await sendJson(
-            `/api/session/${encodeURIComponent(sessionId)}/sim`,
-            {
+          const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}/sim`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-sim-client": clientIdRef.current,
+            },
+            body: JSON.stringify({
               body: nextSc.body,
               clamps: nextSc.clamps,
               forces: nextSc.forces,
@@ -445,9 +454,9 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
               limits: nextSc.limits,
               quality: "fast",
               includeFields: true,
-            },
-            { signal: ac.signal },
-          );
+            }),
+            signal: ac.signal,
+          });
           const body = (await res.json()) as { ok: boolean; result?: SimResult; error?: string };
           if (ac.signal.aborted || !draggingMoveRef.current || solveReqId.current !== dragEpoch) break;
           if (body.ok && body.result) {

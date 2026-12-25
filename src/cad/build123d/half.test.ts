@@ -1011,7 +1011,7 @@ st_sq = layer_statics(
 assert st_sq.determinate is True and st_sq.weakest is not None
 assert abs(st_sq.weakest["torsion_shear_mpa"] - 14.41) / 14.41 < 0.02, st_sq.weakest
 
-# Open C-channel (20x15 outer, 2 mm wall, T = 1000 N*mm): open thin-wall Prandtl torsion (> 10 MPa, not circular 1.37 MPa).
+# Open C-channel (20x15 outer, 2 mm wall, T = 1000 N*mm): open thin-wall Prandtl torsion (within 5% of 16.30 MPa).
 c_channel = (
     Box(20, 15, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
     - Pos(0, 1, -5) * Box(16, 13, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -1025,7 +1025,43 @@ st_c = layer_statics(
     material="PLA",
 )
 assert st_c.determinate is True and st_c.weakest is not None
-assert st_c.weakest["torsion_shear_mpa"] > 10.0, st_c.weakest
+assert abs(st_c.weakest["torsion_shear_mpa"] - 16.3043) / 16.3043 < 0.05, st_c.weakest
+
+# Slender thin-walled closed box (200x150x0.8 mm, T = 100000 N*mm): Bredt-Batho analytical branch (~2.10 MPa within 3%).
+thin_closed_box = (
+    Box(200, 150, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 0, -5) * Box(198.4, 148.4, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_thin_box = layer_statics(
+    thin_closed_box,
+    loads=[((0, 10, 50), (5000, 0, 0)), ((0, -10, 50), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=4,
+    material="PLA",
+)
+exact_bredt_200 = 100000.0 / (2.0 * 199.2 * 149.2 * 0.8)
+assert st_thin_box.determinate is True and st_thin_box.weakest is not None
+assert abs(st_thin_box.weakest["torsion_shear_mpa"] - exact_bredt_200) / exact_bredt_200 < 0.03, st_thin_box.weakest
+
+# Slender thin-walled open C-channels (120x80x1.2, 200x100x1.6, 60x40x1.2): Saint-Venant thin-wall theory within 5%.
+for cw, ch, ct in ((120.0, 80.0, 1.2), (200.0, 100.0, 1.6), (60.0, 40.0, 1.2)):
+    open_c = (
+        Box(cw, ch, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        - Pos(0, ct / 2.0 + 0.5, -5) * Box(cw - 2.0 * ct, ch - ct + 1.0, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    )
+    st_oc = layer_statics(
+        open_c,
+        loads=[((0, 10, 50), (50, 0, 0)), ((0, -10, 50), (-50, 0, 0))],
+        clamp_point=(0, 0, 0),
+        axis="z",
+        samples=4,
+        material="PLA",
+    )
+    l_mid_c = cw + 2.0 * ch - 2.0 * ct
+    tau_sv_c = 1000.0 * ct / ((1.0 / 3.0) * l_mid_c * (ct ** 3))
+    assert st_oc.determinate is True and st_oc.weakest is not None
+    assert abs(st_oc.weakest["torsion_shear_mpa"] - tau_sv_c) / tau_sv_c < 0.05, ((cw, ch, ct), st_oc.weakest, tau_sv_c)
 
 # Hollow closed square box (20x20 outer, 2 mm wall, T = 1000 N*mm): Bredt closed-section torsion (~0.75-1.1 MPa, not open ~15 MPa).
 hollow_box = (
@@ -1042,6 +1078,26 @@ st_box = layer_statics(
 )
 assert st_box.determinate is True and st_box.weakest is not None
 assert 0.75 <= st_box.weakest["torsion_shear_mpa"] <= 1.1, st_box.weakest
+
+# Two-prong fork loaded on ONE prong (base 20x30x6 clamped at x=0, two 6x6x60 prongs, 10 N on prong 1):
+# isolates the loaded prong's own 6x6 section (~15.87 MPa, zero fake torsion) instead of splitting across both prongs (7.93 MPa).
+fork = (
+    Box(20, 30, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+    + Pos(20, 9, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+    + Pos(20, -9, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+)
+st_fork = layer_statics(fork, load_point=(80, 9, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+assert st_fork.determinate is True and st_fork.weakest is not None
+wf = st_fork.weakest
+exact_fork_sigma = 10.0 * (80.0 - wf["offset"]) / 36.0
+assert abs(wf["tension_mpa"] - exact_fork_sigma) / exact_fork_sigma < 0.02, wf
+assert abs(wf["tension_mpa"] - 15.87) / 15.87 < 0.02, wf
+assert abs(wf["torsion_nmm"]) < 1e-3, wf
+
+# Plate with a central bolt hole bent about its thickness axis rejoins past the cut and stays determinate.
+hole_plate = Box(100, 30, 6, align=(Align.MIN, Align.CENTER, Align.CENTER)) - Pos(50, 0, 0) * Cylinder(8, 20)
+st_hp = layer_statics(hole_plate, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+assert st_hp.determinate is True and st_hp.weakest is not None and abs(st_hp.weakest["tension_mpa"] - 500.0 / 84.0) < 0.05, st_hp.weakest
 
 # 4. Portal frame: two clamped feet at z=0, top crossbar, 100 N sideways -> statically indeterminate on ALL 3 axes (x, y, z).
 portal = (
@@ -1106,12 +1162,16 @@ screw2.label = "m4_b"
 clamp([screw1, screw2], label="Screws", case="Contact", part="beam")
 load(tip_face, 25.0, label="Inward push", case="Contact", part="beam")
 
-# Stepped socket-head screw emits compact axial contact sub-boxes separating wide head (8.5 mm) from shank (4.0 mm).
+# Stepped socket-head screw emits compact axial contact sub-boxes and cylinder descriptors separating head from shank.
+from bd_warehouse.fastener import SocketHeadCapScrew
+
 socket_screw = (
     Cylinder(2.0, 12, align=(Align.CENTER, Align.CENTER, Align.MIN))
     + Pos(0, 0, 12) * Cylinder(4.25, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
 )
-clamp(socket_screw, label="M4 socket screw", case="SocketScrew", part="beam")
+shcs_simple = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=True)
+shcs_threaded = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=False)
+clamp([socket_screw, shcs_simple, shcs_threaded], label="M4 socket screws", case="SocketScrew", part="beam")
 load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
 
 # Empty targets warn cleanly without failing the build.
@@ -1123,7 +1183,7 @@ echo(statics=st_x)
 # Show bought screws BEFORE the printed beam so stepOrder proves printed-first -> STEP-index remapping.
 show(screw1, screw2, beam)
 `;
-    const ran = await build(code, { timeout: 30_000 });
+    const ran = await build(code, { timeout: 60_000 });
     expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
 
     const { kept } = madeSaid(ran.stderr);
@@ -1168,15 +1228,29 @@ show(screw1, screw2, beam)
     expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
 
     const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
-    const screwReg = socketCase.clamps[0]!.regions[0]!;
-    expect(screwReg.kind).toBe("contact");
-    expect(screwReg.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
-    expect(screwReg.boxes).toHaveLength(2);
-    const bandSizes = screwReg.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
+    const [screwReg, shcsSimpleReg, shcsThreadedReg] = socketCase.clamps[0]!.regions;
+    expect(screwReg!.kind).toBe("contact");
+    expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
+    expect(screwReg!.boxes).toHaveLength(2);
+    const bandSizes = screwReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
     expect(bandSizes).toEqual([
       [4, 4, 12],
       [8.5, 8.5, 4],
     ]);
+    expect(screwReg!.cylinders).toEqual([
+      { center: [0, 0, 6], axis: 2, radius: 2, min: 0, max: 12 },
+      { center: [0, 0, 14], axis: 2, radius: 4.25, min: 12, max: 16 },
+    ]);
+
+    expect(shcsSimpleReg!.cylinders).toHaveLength(2);
+    expect(shcsSimpleReg!.cylinders![0]!.axis).toBe(2);
+    expect(shcsSimpleReg!.cylinders![0]!.radius).toBeCloseTo(1.6211, 2);
+    expect(shcsSimpleReg!.cylinders![1]!.radius).toBeCloseTo(3.61, 2);
+
+    expect(shcsThreadedReg!.cylinders).toHaveLength(2);
+    expect(shcsThreadedReg!.cylinders![0]!.axis).toBe(2);
+    expect(shcsThreadedReg!.cylinders![0]!.radius).toBeCloseTo(2.0, 2);
+    expect(shcsThreadedReg!.cylinders![1]!.radius).toBeCloseTo(3.61, 2);
 
     const warnings = ran.stderr
       .split("\n")

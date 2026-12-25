@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "2026.12.7",
+  "version": "2026.12.8",
   "description": "The product's desktop app: what it tells @platform/desktop of itself (shell.ts) and the measuring sheet a phone opens through its door (phone.ts); its version is the desktop release's",
   "license": "AGPL-3.0-only",
   "private": true,

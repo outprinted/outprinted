@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "outprinted@2026.12.7",
+        "outprinted@2026.12.8",
         "mcp",
         "--plugin"
       ],

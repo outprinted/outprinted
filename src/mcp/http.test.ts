@@ -268,33 +268,39 @@ describe("a client over HTTP", () => {
     expect(opened).toMatch(/\\"url\\":\\"https:\/\/app\.localhost\/\?session=/);
   });
 
-  it("hides beta simulation and FEA tools until Labs is turned on in setup", async () => {
-    const names = async () => {
+  it("hides beta simulation and FEA tools and guide topics until Labs is turned on in setup", async () => {
+    const inspect = async () => {
       const { client } = await connected();
       try {
-        return (await client.listTools()).tools.map((t) => t.name);
+        const tools = (await client.listTools()).tools.map((t) => t.name);
+        const text = (r: { content: unknown }) => (r.content as Array<{ text: string }>)[0].text;
+        const core = text(await client.callTool({ name: "read_guide", arguments: { topic: "core" } }));
+        const motion = text(await client.callTool({ name: "read_guide", arguments: { topic: "motion" } }));
+        const physics = await client.callTool({ name: "read_guide", arguments: { topic: "physics" } });
+        return { tools, core, motion, physicsError: !!physics.isError, physicsText: text(physics) };
       } finally {
         await client.close();
       }
     };
-    changeSetup((s) => {
-      const { labs: _, ...rest } = s;
-      return rest;
-    });
+    changeSetup((s) => ({ ...s, labs: false }));
     try {
-      const off = await names();
-      expect(off).not.toContain("check_physics");
-      expect(off).not.toContain("check_load");
+      const off = await inspect();
+      expect(off.tools).not.toContain("check_physics");
+      expect(off.tools).not.toContain("check_load");
+      expect(off.core).not.toContain("- physics:");
+      expect(off.motion).not.toContain("check_physics");
+      expect(off.physicsError).toBe(true);
 
       changeSetup((s) => ({ ...s, labs: true }));
-      const on = await names();
-      expect(on).toContain("check_physics");
-      expect(on).toContain("check_load");
+      const on = await inspect();
+      expect(on.tools).toContain("check_physics");
+      expect(on.tools).toContain("check_load");
+      expect(on.core).toContain("- physics:");
+      expect(on.motion).toContain("check_physics");
+      expect(on.physicsError).toBe(false);
+      expect(on.physicsText).toContain("## Physics simulation");
     } finally {
-      changeSetup((s) => {
-        const { labs: _, ...rest } = s;
-        return rest;
-      });
+      changeSetup((s) => ({ ...s, labs: false }));
     }
   });
 });

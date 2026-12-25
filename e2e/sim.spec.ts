@@ -135,4 +135,13 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   await expect(page.getByTestId("sim-edit-force-footprint")).toContainText("Footprint:");
   await page.getByRole("button", { name: "Flip ±" }).click();
   await expect(page.getByTestId("sim-equilibrium-badge")).toContainText("Equilibrium:", { timeout: 35_000 });
+
+  // Turning Labs back off while Stress test is active cleanly exits Stress test and hides both lenses.
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  await settings.getByRole("tab", { name: "Labs" }).click();
+  await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByTestId("lens-try-it")).toHaveCount(0);
+  await expect(page.getByTestId("lens-stress-test")).toHaveCount(0);
 });

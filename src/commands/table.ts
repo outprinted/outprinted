@@ -57,8 +57,12 @@ export function allCommands(): Record<string, Command> {
   return table;
 }
 
-/** Names of all offered commands. */
-export function commandNames(): ReadonlySet<string> {
-  return new Set(Object.keys(allCommands()));
+/** Beta commands kept hidden until Labs is turned on in Settings. */
+export const LABS_COMMANDS = ["check_physics", "check_load"] as const;
+
+/** Names of all offered commands, minus any disabled in `off`. */
+export function commandNames(off?: Iterable<string>): ReadonlySet<string> {
+  const excluded = off ? new Set(off) : undefined;
+  return new Set(Object.keys(allCommands()).filter((name) => !excluded?.has(name)));
 }
 

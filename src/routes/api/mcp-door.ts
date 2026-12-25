@@ -8,11 +8,12 @@ import { changeSetup, connections, setup } from "../../store/setup";
 import { handled } from "./-guard";
 
 /**
- * Desktop setup and MCP door endpoint (`/api/mcp-door`): reports whether
- * external coding agents may reach `/api/mcp` (`outside`), and on the desktop
- * app (`isDesktop`) manages the first-run setup switches, one-click coding
- * agent config connection, Windows/WSL backend switching (`runs`), and what
- * the desktop app sends of its use (`reports`, `telemetry`).
+ * Desktop setup, Labs opt-in, and MCP door endpoint (`/api/mcp-door`): reports
+ * whether external coding agents may reach `/api/mcp` (`outside`) and whether
+ * beta Labs features are enabled (`labs`), and on the desktop app (`isDesktop`)
+ * manages the first-run setup switches, one-click coding agent config
+ * connection, Windows/WSL backend switching (`runs`), and what the desktop app
+ * sends of its use (`reports`, `telemetry`).
  */
 async function answer(request: Request): Promise<DoorAnswer> {
   if (!isDesktop()) {
@@ -46,6 +47,13 @@ type Asked = { do?: unknown; tool?: unknown; command?: unknown; asked?: unknown;
 
 /** A version of the app's command, as npm has one. */
 const VERSION = /^\d+\.\d+\.\d+$/;
+
+async function toggleLabs(body: Asked, request: Request): Promise<Response> {
+  if (typeof body.on !== "boolean") return json({ error: "labs expects on: true or false" }, 400);
+  const on = body.on;
+  changeSetup((s) => ({ ...s, labs: on }));
+  return json(await answer(request));
+}
 
 async function act(body: Asked, request: Request): Promise<Response> {
   const off = async () => json({ ...(await answer(request)), error: 'Turn on "My own coding agents over MCP" first.' }, 409);
@@ -89,15 +97,8 @@ async function act(body: Asked, request: Request): Promise<Response> {
       await askDesktopTelemetry(said);
       return json(await answer(request));
     }
-    case "labs": {
-      if (typeof body.on !== "boolean") break;
-      const on = body.on;
-      changeSetup((s) => {
-        const { labs: _, ...rest } = s;
-        return on ? { ...rest, labs: true } : rest;
-      });
-      return json(await answer(request));
-    }
+    case "labs":
+      return toggleLabs(body, request);
   }
   return json({ error: "do is setup with asked, agent, tools or starAsked; connect or disconnect with a tool, to connect it by the app's command its version too; runs on a place; reports on true or false; telemetry on true or false, or told; or labs on true or false" }, 400);
 }
@@ -111,15 +112,7 @@ export const HANDLERS = handled({
         changeSetup((s) => ({ ...s, agent: body.agent as boolean }));
         return json(await answer(request));
       }
-      if (body?.do === "labs") {
-        if (typeof body.on !== "boolean") return json({ error: "labs expects on: true or false" }, 400);
-        const on = body.on;
-        changeSetup((s) => {
-          const { labs: _, ...rest } = s;
-          return on ? { ...rest, labs: true } : rest;
-        });
-        return json(await answer(request));
-      }
+      if (body?.do === "labs") return toggleLabs(body, request);
       return json({ error: "nothing is set up here" }, 404);
     }
     try {

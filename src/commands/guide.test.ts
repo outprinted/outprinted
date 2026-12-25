@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LABS_COMMANDS } from "../commands/table";
 import { external as externalSections, guide, guideTopic, type Guide } from "./guide";
 
 // The guide as the doors have it, the app's language's sections in it: build123d's among them.
@@ -125,6 +126,17 @@ describe("the guide for clients outside the app", () => {
       expect(core.text).toContain("- physics:");
       expect(core.text).not.toContain("## Physics simulation");
       expect(core.text.length).toBeLessThan(21_000);
+    }
+
+    for (const sections of [guide(LABS_COMMANDS), externalSections(LABS_COMMANDS)]) {
+      expect(sections.physics).toBeUndefined();
+      expect(sections.motion).not.toContain("check_physics");
+      expect(sections.motion).not.toContain('topic: "physics"');
+      const core = guideTopic(sections, "core");
+      expect("text" in core).toBe(true);
+      if (!("text" in core)) return;
+      expect(core.text).not.toContain("- physics:");
+      expect("error" in guideTopic(sections, "physics")).toBe(true);
     }
   });
 });

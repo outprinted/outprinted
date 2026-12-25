@@ -15,7 +15,7 @@ import { programResource } from "./instructions";
 
 export function registerPrompts(server: McpServer, ctx: McpContext, opts: McpServerOptions): void {
   const { bound, current, onNamedDocument } = ctx;
-  const served = opts.inApp ? guide() : external();
+  const served = opts.inApp ? guide(opts.off) : external(opts.off);
 
   const said = (text: string) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text } }] });
   server.registerPrompt("modeling-guide", { description: CAD_WORDS.guidePrompt }, () => {

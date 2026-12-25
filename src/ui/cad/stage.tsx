@@ -552,7 +552,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   ];
 
   const printedParts = useMemo(() => parts.filter((p) => p.kind === "printed"), [parts]);
-  const labsOn = useDoor().data?.labs === true;
+  const door = useDoor().data;
+  const labsOn = door?.labs === true;
 
   const physics = usePhysics({
     sessionId,
@@ -571,10 +572,11 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   });
 
   useEffect(() => {
-    if (labsOn) return;
+    // Only close active modes on a known server state with Labs off, not a transient null refetch.
+    if (door == null || door.labs === true) return;
     if (physics.active) physics.close();
     if (simOn) setSimOn(false);
-  }, [labsOn, physics.active, physics.close, simOn]);
+  }, [door, physics.active, physics.close, simOn]);
 
   const switchTryIt = () => {
     if (!physics.active) {

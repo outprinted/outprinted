@@ -30,8 +30,8 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
  * section waits on the person. The core's two: General, and MCP
  * (Connect.tsx); the others between and after them, each where its
  * group puts it (`SETTINGS_SECTIONS`): the coding agents and the
- * model key, the agent's tools, the account at the site that publishing
- * takes (SiteAccount.tsx), About. A dialog and not a page, since it is
+ * model key, the agent's tools, Labs (Labs.tsx), the account at the site that
+ * publishing takes (SiteAccount.tsx), About. A dialog and not a page, since it is
  * opened from inside the workbench — the model picker, the note of nothing
  * to build with — and closed, leaves the part, the conversation and the
  * message being written as they were. Which section is open is in the

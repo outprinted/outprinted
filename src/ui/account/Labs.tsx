@@ -22,8 +22,9 @@ export default function LabsSection() {
       <div className="mt-2">
         <SwitchRow
           label="Simulations & FEA"
-          hint="Enables Try it rigid-body physics simulation and Stress test structural FEA in the viewport, along with their agent checks."
+          hint="Adds Try it (physics) and Stress test (strength analysis) to the viewport, and lets agents run the same checks in new conversations."
           on={on}
+          disabled={door === undefined}
           onChange={(next) => void toggle(next)}
         />
       </div>

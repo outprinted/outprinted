@@ -48,6 +48,8 @@ struct PrintObject {
     std::vector<PrintBlank> blanks = {};
     /// Of a blank itself: it is done before what it is laid into prints.
     bool before = false;
+    /// The mesh it is of, by its place among those of the print, which may come apart into several.
+    std::size_t mesh = 0;
 };
 
 struct PrintMesh {

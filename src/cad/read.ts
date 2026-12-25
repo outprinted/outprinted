@@ -17,6 +17,7 @@ import { objects } from "./mesh/names";
 import { exactMesh, pieceNames } from "./ops";
 import { BOUGHT_NOTES } from "./print/bom/declared";
 import { printSettings } from "./print/group";
+import type { PrintedAs } from "./print/settings";
 import { SECTION_PLANE } from "./section";
 import { type CadReport, type CadView, MESH_FORMAT } from "./shared";
 import { type SheetOptions, viewSheet } from "./sheet";
@@ -65,10 +66,10 @@ export const meshName = (key: string): string => `${key}.${MESH_FORMAT}.mesh`;
 export const buildMesh = (b: Build): Promise<string> => keptOnce(meshName(b.output), () => exactMesh(objects(b.output)));
 
 /** Box jobs run side by side after a build exits: measure, viewport mesh, and what its poses leave behind, where one may. */
-export const afterBuild = (key: string, build: string, kept?: Readonly<Record<string, unknown>>) => {
+export const afterBuild = (key: string, build: string, as: PrintedAs, kept?: Readonly<Record<string, unknown>>) => {
   const left = leftAsk(kept);
   return [
-    after("measureBuild", objects(key), build, kept ? saidSolids(kept) : undefined, laidPieces(key, kept)),
+    after("measureBuild", objects(key), build, kept ? saidSolids(kept) : undefined, laidPieces(key, kept), as),
     after("exactMesh", objects(key)),
     ...(left ? [after("leftBehind", objects(key, true), left)] : []),
   ];

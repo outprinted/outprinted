@@ -6,6 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "cad/printability.hpp"
 #include "print.hpp"
 
 namespace print {
@@ -167,22 +168,7 @@ Purges purges_between(Job& job, const Printer& printer, const Presets* process, 
     return out;
 }
 
-struct MaterialSupport {
-    double angle, cantilever, warn;
-};
-
-MaterialSupport support_for(const std::optional<std::string>& material) {
-    if (!material) return {ANGLE, 3.0, 6.0};
-    std::string m = *material;
-    for (char& c : m) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    if (m.starts_with("TPU")) return {45.0, 1.5, 3.0};
-    if (m.starts_with("PA") || m == "PC") return {38.0, 2.0, 4.0};
-    if (m == "PETG" || m == "ABS" || m == "ASA") return {35.0, 2.5, 5.0};
-    return {ANGLE, 3.0, 6.0};
-}
-
-std::vector<Json> supports_off(Job& job, const std::vector<Hung>& pieces, const std::optional<std::string>& material, std::optional<double> layer_height) {
-    const MaterialSupport rule = support_for(material);
+std::vector<Json> supports_off(Job& job, const std::vector<Hung>& pieces) {
     Meshes meshes;
     const auto added = [&](const std::vector<MeshP>& each) {
         Json::Array of;
@@ -191,10 +177,10 @@ std::vector<Json> supports_off(Job& job, const std::vector<Hung>& pieces, const 
     };
     Json::Array asked;
     for (const Hung& p : pieces) {
-        Json::Object req{{"meshes", added(p.meshes)}, {"angle", rule.angle}, {"cantilever", rule.cantilever}, {"warn", rule.warn}};
+        const cad::Unheld rule = cad::unheld_in(p.material);
+        Json::Object req{{"meshes", added(p.meshes)}, {"angle", rule.angle}, {"cantilever", rule.ledge}, {"warn", rule.warn}, {"layer", p.layer}};
         if (!p.supports.empty()) req.emplace_back("props", added(p.supports));
         if (!p.blanks.empty()) req.emplace_back("blanks", added(p.blanks));
-        if (layer_height && *layer_height > 0) req.emplace_back("layer", *layer_height);
         asked.emplace_back(std::move(req));
     }
     const Json answer = ask(job, {{"supports", std::move(asked)}}, meshes);

@@ -153,6 +153,8 @@ interface PlannedPrint {
   asked: Changed;
   filaments: PrintFilament[];
   pieces: PrintPiece[];
+  /** Of each mesh of the input, the plates it prints on, from 0, none where it is left off, and the thickest layer any of it is cut into, mm: the print's, one set of a piece alone, or one a settings file varies it to. */
+  meshes: Array<{ plates: number[]; layer: number }>;
   plates: PlannedPlate[];
   loose: LoosePart[];
   unpaused: number[];

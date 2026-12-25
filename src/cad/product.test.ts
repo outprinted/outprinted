@@ -663,9 +663,9 @@ describe.skipIf(!locatePython())("the app over MCP", () => {
 
     // A cup shown upside down is advised on as printed() stands it on its foot, where nothing overhangs; built as it is shown, its floor does.
     writeMain(CUP(false));
-    expect(await call("build_project")).toMatch(/printing advice:\n {2}- 14% of the surface overhangs more than 45° and would need support/);
+    expect(await call("build_project")).toMatch(/printing advice:\n {2}- 14% of the surface slopes less than 31° from the horizontal and would need support in PLA/);
     writeMain(CUP(true));
-    expect(await call("build_project")).not.toMatch(/overhangs|stand on/);
+    expect(await call("build_project")).not.toMatch(/slopes less|stand on/);
 
     // Pieces of an exact build that share space are found as it stands, by name; two that share a curved face, each meshed by itself, do not, at rest or turning.
     writeMain(DOME(3));

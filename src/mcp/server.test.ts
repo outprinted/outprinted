@@ -981,7 +981,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     const { other, call: on } = await connect();
     await on("open_document", {});
     writeWs(on.workspace(), "main.py", py("show(Sphere(size))", "size = 10  # [5:1:20]"));
-    const advice = /\nprinting advice:\n {2}- \d+% of the surface overhangs more than 45°/;
+    const advice = /\nprinting advice:\n {2}- no flat downward face to stand on/;
     expect(words(await on("build_project", { views: [] }))).toMatch(advice);
     expect(words(await on("set_param", { name: "size", value: 12, views: [] }))).toMatch(advice);
     await other.close();

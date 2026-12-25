@@ -49,8 +49,9 @@ export interface Printability {
   /** Edges with three or more triangles — self-touching surfaces. */
   nonManifoldEdges: number;
   /**
-   * Surface area, mm², whose normal points more than 45° below horizontal,
-   * excluding the bottom plane, as the part lies to print: laid out where
+   * Surface area, mm², facing down at less of a slope than the print's
+   * material holds up with nothing under it (engine/cad/printability.hpp
+   * Unheld), excluding the bottom plane, as the part lies to print: laid out where
    * its program's `printed()` lays the build out (build123d/tree.ts `laid`).
    */
   overhangArea: number;
@@ -67,7 +68,7 @@ export interface Printability {
    * geometry ("geometry"), and solids touching along an edge or a face an
    * observation of it; overhangs, a missing base, a narrow wall and a knife
    * edge are advice for printing ("printing", information). A wall under
-   * PRINT_WALL's line or layer is "thin-wall", a printing warning that fails
+   * PRINT_WALL's line, or the print's layer, is "thin-wall", a printing warning that fails
    * the printable check (verify.ts).
    */
   diagnostics: Diagnostic[];
@@ -110,11 +111,11 @@ export interface MeasuredPart extends Measures {
  * which the engine measures walls against (engine/cad/printability.cpp), the checks word
  * and the guide tells the model.
  * A wall with parallel faces thinner than one extrusion line (sideways) or
- * one layer (up and down) is left out by the slicer: that fails the printable
- * check. Anything under `advice` — a thin wall, or a tooth tip, a serif or an
+ * one layer (up and down, the print's own: group.ts printedAs) is left out by
+ * the slicer: that fails the printable check. Anything under `advice` — a thin wall, or a tooth tip, a serif or an
  * edge tapering to a point — prints, but poorly: advice.
  */
-export const PRINT_WALL = { line: 0.4, layer: 0.2, advice: 0.8 } as const;
+export const PRINT_WALL = { line: 0.4, advice: 0.8 } as const;
 
 /**
  * The form the viewport's mesh is written in (mesh/meshbin.ts), which
@@ -181,7 +182,7 @@ export interface Measured {
   /** Triangles: a rounded corner adds these before it adds measurable volume. */
   triangles?: number;
   manifold?: boolean;
-  /** A wall a slicer would leave out (PRINT_WALL), mm, a stroke of letters among them; none where there is none. */
+  /** A wall a slicer would leave out (PRINT_WALL and the print's layer), mm, a stroke of letters among them; none where there is none. */
   tooThin?: number;
   /** The distinct colors painted, sorted, so a parameter that only changes color is not called dead. */
   colors?: string[];
@@ -197,6 +198,12 @@ export interface Measured {
 
 /** Each piece of an assembly whose surface is open or whose walls are thin, with its own diagnostics, named for it. */
 export type PieceFaults = Array<{ name: string; manifold: boolean; openEdges?: number; nonManifoldEdges?: number; minWall: number | null; minWallAt?: Vec3; diagnostics: Diagnostic[] }>;
+
+/** What a report says of the whole as it lies to print, which no piece's own faults say (engine/cad/printability.cpp `own`). */
+const OF_THE_WHOLE: ReadonlySet<string> = new Set(["empty-geometry", "overhang", "no-base", "letters-on-bed"]);
+
+/** What a report found of the part as it prints, each piece's own faults taken from `faults` rather than from it. */
+export const foundIn = <D extends { code: string }>(said: readonly D[], faults: PieceFaults): Array<D | Diagnostic> => [...said.filter((d) => OF_THE_WHOLE.has(d.code)), ...faults.flatMap((f) => f.diagnostics)];
 
 /** A picture of the part. */
 export interface Snapshot {

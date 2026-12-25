@@ -57,6 +57,12 @@ export interface PrintSettings {
   overrides?: Record<string, PieceOverride>;
 }
 
+/** What of its print a part is measured by: the layer its walls are held to, mm, and the material its overhangs are. */
+export interface PrintedAs {
+  layer: number;
+  material: Material;
+}
+
 /** What print's jobs are asked for: what the program asks of the print, and over it what the person set on the Print tab (choices.ts PrintChoices), which the engine lays over it (engine/print/printing.cpp). */
 export interface AskedSettings extends PrintSettings {
   process?: string;

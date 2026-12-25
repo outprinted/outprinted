@@ -13,16 +13,19 @@ import { ROOT } from "../../shared/env";
 import type { Sent } from "../../engine/build/held";
 import { madeOf } from "../build123d/poses";
 import { readPython } from "../build123d/program";
-import { treeHardware } from "../build123d/tree";
-import { printLayout, printMeshes } from "../explode";
+import { isAssembly, treeHardware } from "../build123d/tree";
+import { explodeView, partOf, printLayout, printedTogether, printMeshes } from "../explode";
+import { pieceFaults } from "../ops";
 import { cadExported } from "../read";
+import type { CadReport } from "../shared";
+import type { PieceFaults } from "../shapes";
 import { laidOutBy, type PrintChoices, type PrintDoc, withChoices } from "./choices";
 import { SLICER_HINT, slicerUnder } from "./orca";
 import { BAMBU_EXPORT } from "./formats";
 import type { Region } from "./region";
 import { type LoosePart, type ObjectSupport, type PresetKind, type PresetsFor, type PrintFilament, type PrintInput, printJobs, type PrintPiece, type PrintProcess, type SettingsFrom, type Tipping, type Turn } from "./jobs";
 import { type Changed, optionOf, PRINTER } from "./options";
-import { printSettings } from "./group";
+import { printedAs, printSettings } from "./group";
 import { filamentProfileNow, isOwn, OWN_UNSLICED, printerNow, readPrinterStatus } from "./chosen";
 import { BAMBU_FILAMENTS, BAMBU_LAB, filamentPresetsFor, LAYERS, layersOf, type OwnPrinter, type Printer, PRINTERS } from "./printers";
 import { BAMBU_PRINTER } from "./bambu/printer";
@@ -339,7 +342,9 @@ export const planHere = (s: PrintDoc): PrintPlan | { refused: string } | null | 
  * the program asks of the whole print, its filaments and its pieces, as the
  * person sets each (jobs.ts PlannedPrint); the plates; the bought parts
  * nothing pauses for, and the heights the program asks to pause at that
- * pass through no piece; and the pieces larger than the bed, a sentence each.
+ * pass through no piece; the pieces larger than the bed, a sentence each; and
+ * the faults of the pieces it prints, where the build's report does not say
+ * them all (faultsOf).
  */
 export type PrintPlan = {
   printer: string | null;
@@ -357,7 +362,38 @@ export type PrintPlan = {
   loose: LoosePart[];
   unpaused: number[];
   oversize: string[];
+  faults?: FaultsOn[];
 };
+
+/** A printed piece's faults, and the plates it stands on, from 0. */
+type FaultsOn = PieceFaults[number] & { plates: number[] };
+
+/**
+ * What is wrong with each piece that prints, in the layers it prints in, by
+ * what the plan has of each mesh it was sent (jobs.ts `meshes`), or with
+ * `variable_layers` the `thickest` its printer lays. Measured again where
+ * those are not the program's, which the build was measured by (group.ts
+ * printedAs). None where the build's report says it all: of a part of one
+ * piece in the program's layers; nor of a build the program has moved on from,
+ * whose pieces are not told apart.
+ */
+async function faultsOf(s: PrintDoc, meshes: Array<{ plates: number[]; layer: number }>, thickest: number): Promise<FaultsOn[] | undefined> {
+  if (isStale(s)) return undefined;
+  const read = await readPython(s.code);
+  const view = isAssembly(s.report as CadReport) ? await explodeView(s) : null;
+  const whole = partOf(s);
+  // Solid by solid, as a one_piece part's color seams would read as holes in one mesh of them all.
+  const pieces = view
+    ? printedTogether(s, view.pieces).flatMap((of, i) => of.pieces.map((p) => ({ name: p.name, solids: p.statements.map((k) => view.solids[k]!), in: meshes[i]! })))
+    : whole ? [{ name: "", solids: [whole], in: meshes[0]! }] : [];
+  const sent = pieces.map(({ name, solids, in: { layer } }) => ({ name, solids, as: printedAs(read, { height: layer, thickest }) }));
+  const { layer } = printedAs(read);
+  const asBuilt = sent.every(({ as }) => as.layer === layer);
+  if (asBuilt && pieces.length < 2) return undefined;
+  const faults = asBuilt ? view!.faults : await pieceFaults(sent);
+  // One left off the print stands on no plate.
+  return faults.map((f) => ({ ...f, plates: pieces.find((p) => p.name === f.name)!.in.plates })).filter((f) => f.plates.length);
+}
 
 /** The plan worked out (printPlan): its plates by print's half of the engine (`print.printPlanOf`), its warnings in words here. */
 async function planOf(s: PrintDoc, region?: Region): Promise<PrintPlan | { refused: string; unfinished?: true } | null> {
@@ -366,6 +402,8 @@ async function planOf(s: PrintDoc, region?: Region): Promise<PrintPlan | { refus
   if ("refused" in project) return project;
   const plan = await printJobs.inBox("printPlanOf", project.input);
   if (!plan || "refused" in plan) return plan;
+  // A test print is of a box of the part, which the part's walls are not measured in.
+  const faults = region ? undefined : await faultsOf(s, plan.meshes, project.input.layers.max);
   const named = plan.printer !== null ? printerNow() : undefined;
   const own = !!named && isOwn(named.printer);
   // Printed as it is built, its pieces lie as the viewport shows them.
@@ -396,6 +434,7 @@ async function planOf(s: PrintDoc, region?: Region): Promise<PrintPlan | { refus
     loose: plan.loose,
     unpaused: plan.unpaused,
     oversize: plan.oversize.map(({ piece, size }) => `${piece}, ${mm(size)}, is larger than ${own ? "your printer" : `the ${plan.printer}`} prints (${mm(plan.bed!)}), so no plate holds it — split it, or turn it to fit`),
+    ...(faults ? { faults } : {}),
   };
 }
 

@@ -15,6 +15,7 @@ void register_jobs(cadeng::Registry& registry) {
     registry.pool("overlapsAt", ::cad::overlaps_at);
     registry.pool("boughtOverlaps", ::cad::bought_overlaps);
     registry.pool("measureBuild", ::cad::measure_build);
+    registry.pool("pieceFaults", ::cad::piece_faults);
     registry.pool("measureSetting", ::cad::measure_setting);
     registry.pool("leftBehind", ::cad::left_behind);
     registry.pool("nearestOf", ::cad::nearest_of);

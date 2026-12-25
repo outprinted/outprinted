@@ -3,11 +3,9 @@ import type { Check } from "../../engine/checks/check";
 import { faultOf } from "../../engine/checks/intended";
 import { fail } from "../../engine/checks/verify";
 import type { CheckItem, CheckResult, Diagnostic } from "../../shared/types";
-import { isAssembly } from "../build123d/tree";
-import { explodeView } from "../explode";
 import { unconfirmedOn } from "../measure/measurements";
 import { fitNotTested, type Size } from "../measure/sizes";
-import type { CadReport } from "../shared";
+import { foundIn } from "../shapes";
 import { hurriedOf, type PlateSaid, shortHere } from "./bill";
 import { planHere, printPlan, type Tip, tipsOf } from "./file";
 import type { PrintDoc } from "./choices";
@@ -58,19 +56,8 @@ async function quickChecks(s: PrintDoc, strict: boolean, plate?: number): Promis
   const plan = await printPlan(s);
   const planned = plan && "plates" in plan ? plan : undefined;
   const plates = planned?.plates.filter((_, at) => plate === undefined || at === plate - 1) ?? [];
-  const elsewhere = new Set(plate === undefined ? [] : planned?.pieces.filter((p) => !p.plates.includes(plate - 1)).map((p) => p.name));
-  const own = report.diagnostics.filter((d) => PRINT_FAILS.has(d.code));
-  let diagnostics: Diagnostic[] = own.map((d) => ({ ...d, severity: "error" }));
-  if (isAssembly(s.report as CadReport)) {
-    const view = await explodeView(s);
-    if (view && view.pieces.length > 1) {
-      // What a piece stands on is said of the whole as it is laid out, not of a piece's faults.
-      diagnostics = [
-        ...own.filter((d) => d.code === "empty-geometry" || d.code === "letters-on-bed"),
-        ...view.faults.flatMap((f) => (elsewhere.has(f.name) ? [] : f.diagnostics.filter((d) => PRINT_FAILS.has(d.code)))),
-      ].map((d) => ({ ...d, severity: "error" }));
-    }
-  }
+  const found = planned?.faults ? foundIn(report.diagnostics, planned.faults.filter((f) => plate === undefined || f.plates.includes(plate - 1))) : report.diagnostics;
+  const diagnostics: Diagnostic[] = found.filter((d) => PRINT_FAILS.has(d.code)).map((d) => ({ ...d, severity: "error" }));
   // What the slicer will want supports for, laid out as the export has it (agpl/support.cpp).
   const support = !plan || "refused" in plan ? plan : plates.flatMap((p) => p.support.map(({ said }) => said));
   if (Array.isArray(support)) {

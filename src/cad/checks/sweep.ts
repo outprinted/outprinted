@@ -16,6 +16,7 @@ import type { ParamValue } from "../../shared/types";
 import { refOf, withProject } from "../../store/project";
 import { firstActive, inactivePython, readPython, setPython } from "../build123d/program";
 import * as cadOps from "../ops";
+import { printedAs } from "../print/group";
 import {
   alternatives,
   byMachine,
@@ -54,8 +55,8 @@ const MAX_FIRST_ROUND_MS = 120_000;
 /** TTL for caching an unfinished sweep in memory so page polls do not re-trigger immediately. */
 const UNFINISHED_FOR = 60_000;
 
-/** Sidecar cache version (`<key>.sweep7.json`); bump when report semantics change. */
-const KEPT_AS = "sweep7";
+/** Sidecar cache version (`<key>.sweep8.json`); bump when report semantics change. */
+const KEPT_AS = "sweep8";
 
 /** Per-document sweep promise, latest panel verdict, and last `check_params` answer key. */
 export const sweepState = keptBeside<{
@@ -89,7 +90,9 @@ export async function sweepProgram(code: string, options: SweepOptions = {}, sho
 
   const defaults: ParamValue = { kind: "string", value: "default" };
   const deadline = t0 + (options.timeBudgetMs ?? Infinity);
-  const baseline: Sample = shown ? await measuredBuild(shown, defaults, "the defaults") : await measure(code, defaults, "the defaults");
+  // The same at every setting: none of the print is swept (sweepJudge.ts candidates).
+  const as = printedAs(read);
+  const baseline: Sample = shown ? await measuredBuild(shown, defaults, "the defaults", as) : await measure(code, defaults, "the defaults", as);
   let renders = shown ? 0 : 1;
 
   if (!baseline.ok) {
@@ -119,7 +122,7 @@ export async function sweepProgram(code: string, options: SweepOptions = {}, sho
     if (prev) await untilCut(prev);
     const stop = stopSignal();
     if (exhausted() && !stop?.aborted) return undefined;
-    const run = measure(src, value, literal, against, stop ? AbortSignal.any([stop, left.signal]) : left.signal);
+    const run = measure(src, value, literal, as, against, stop ? AbortSignal.any([stop, left.signal]) : left.signal);
     const done = run.then(
       () => undefined,
       () => undefined,

@@ -25,9 +25,6 @@ namespace print {
 using cadeng::Json;
 using cadeng::MeshP;
 
-/// support_threshold_angle 30°, plus the 1° detect_overhangs adds: a face sloping less than this from the horizontal, facing down, needs holding up, degrees.
-constexpr double ANGLE = 31;
-
 /// A process's layer height and first layer, mm.
 struct Layers {
     double height, first;
@@ -163,8 +160,8 @@ struct Found {
 };
 Found captive_in(const std::vector<MeshP>& pieces, const cadeng::Mesh& hardware);
 
-/// Each object's better way down, null for one that has none.
-std::vector<Json> turns_of(const std::vector<std::pair<std::string, MeshP>>& objects);
+/// Each object's better way down, by what hangs in its own of `materials`, null for one that has none.
+std::vector<Json> turns_of(const std::vector<std::pair<std::string, MeshP>>& objects, const std::vector<std::string>& materials);
 
 /// Each object where it may tip over as it prints, standing as laid out, null where it stands firm or has no flat footing to
 /// measure: `{name, height, base}`, mm, its height and the narrowest width of what it stands on, and `past`, how far its center
@@ -188,12 +185,14 @@ struct Counted {
 };
 Counted counted(const std::vector<Object>& objects, const Counts& counts);
 
-/// A piece as it is laid out to print: its own meshes, those of the supports made with it, which print beside it and hold up what is over them, and the blanks laid into it at a pause, which hold that up and do not print.
+/// A piece as it is laid out to print: its own meshes, those of the supports made with it, which print beside it and hold up what is over them, and the blanks laid into it at a pause, which hold that up and do not print; the material it prints in, and its layer height, mm.
 struct Hung {
     std::vector<MeshP> meshes, supports, blanks;
+    std::string material;
+    double layer;
 };
 /// What a print asks of the code ported from OrcaSlicer (ported.cpp), each ask one run of it, all it is asked at once: what OrcaSlicer says of each piece with supports off, its meshes joined, using material- and layer-aware overhang rules: `{warning, spots}` each, or `{warning: null, spots: [], unread: true}` for one that is not a closed solid.
-std::vector<Json> supports_off(cadeng::Job& job, const std::vector<Hung>& pieces, const std::optional<std::string>& material = std::nullopt, std::optional<double> layer_height = std::nullopt);
+std::vector<Json> supports_off(cadeng::Job& job, const std::vector<Hung>& pieces);
 /// A plate's layers as asked: the variable profile of its pieces, each mesh raised by its height, where it is asked for one, each of `points` added to it; and the layers the slicer cuts of that, or where it has none of `profile`, or of the process's own where that is none.
 struct PlateLayers {
     double top;
@@ -268,6 +267,10 @@ struct Bambu3MF {
     std::vector<cadeng::ZipFile> entries;
     Json project;
 };
+/// Whether a layer height, mm, is one a printer lays: what print-agpl takes (agpl/main.cpp).
+bool lays(double height);
+/// An object's layer height where it stands, mm: the person's of it, its settings file's, or the print's, `height`.
+double layer_of(const PlatePlan::Placed& p, const Settings& print, const Presets* process, const std::vector<PieceOverride>& overrides, double height);
 Bambu3MF write_bambu_3mf(const std::vector<Object>& objects, const std::string& maker, const Printer* printer, const Settings& print, const Presets* process, const PlatePlan& plan, const Nozzle& nozzle, const std::vector<Slot>& slots, const Purges& purges, const std::vector<PieceOverride>& overrides = {}, const cadeng::CoverThumbnails& thumbs = {});
 
 /// The slicer's presets (presets.cpp): the box's slicer's release, none where it has none; a preset's family; a filament or a process for a printer.

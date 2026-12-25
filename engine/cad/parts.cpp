@@ -290,6 +290,7 @@ std::vector<PrintObject> print_objects(const std::vector<PrintMesh>& meshes, con
         print_parts(*meshes[i].mesh, all_shells[i], meshes[i].name, slots, out, meshes[i].together);
         // Release each mesh's shells as soon as its objects are built so peak memory stays bounded to one mesh at a time.
         all_shells[i] = Shells{};
+        for (std::size_t k = first; k < out.size(); ++k) out[k].mesh = i;
         if (first == out.size()) continue;
         for (const MeshP& support : meshes[i].supports) {
             if (!support->count) continue;
@@ -310,7 +311,7 @@ std::vector<PrintObject> print_objects(const std::vector<PrintMesh>& meshes, con
 void add_blanks(std::vector<PrintObject>& objects) {
     std::vector<PrintObject> each;
     for (const PrintObject& o : objects)
-        for (const PrintBlank& b : o.blanks) each.push_back({b.part.name, {b.part}, false, {}, true});
+        for (const PrintBlank& b : o.blanks) each.push_back({b.part.name, {b.part}, false, {}, true, o.mesh});
     std::move(each.begin(), each.end(), std::back_inserter(objects));
 }
 

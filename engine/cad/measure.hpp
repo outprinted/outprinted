@@ -60,7 +60,8 @@ std::vector<std::size_t> printed_in(const std::optional<std::vector<int>>& hosts
 std::vector<bool> set_in_piece(const std::vector<double>& volumes, const std::vector<std::size_t>& in);
 
 /// Each solid's name: its label, and where solids of two pieces share one, the label numbered by its piece (`own`, the
-/// solid it is set in or itself), the pieces counted in the order their solids come.
+/// solid it is set in or itself), the pieces counted in the order their solids come, past a number that would make it
+/// another's name: a piece is known by its own.
 std::vector<std::string> names_of(const std::vector<std::string>& labels, const std::function<std::size_t(std::size_t)>& own);
 
 /// Whether a point lies inside a closed mesh via watertight BVH ray-parity.
@@ -80,6 +81,9 @@ Json measure_mesh(const Mesh& m, const std::vector<BodyInfo>* bodies);
 
 /// Jobs.
 cadeng::Out measure_build(cadeng::Job& job);
+
+/// Sent a part's printed pieces, each its name, its solids and how it prints: the faults of each (printability.hpp piece_faults_of), as `assembly` finds them, for a print that is not as the program asks.
+cadeng::Out piece_faults(cadeng::Job& job);
 cadeng::Out measure_setting(cadeng::Job& job);
 cadeng::Out nearest_of(cadeng::Job& job);
 /// An exact build's solids by name, in the file's order.

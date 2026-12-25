@@ -370,7 +370,7 @@ describe.skipIf(cannotRender())("parameter sweep", () => {
     }
     expect(first.swept.flatMap((p) => p.faults.map((f) => f.kind))).toEqual(["broke"]);
     // After a restart it is read back, with no render.
-    await vi.waitFor(async () => expect(await readBeside((await cadOps.keyOf(restarted()))!, "sweep7")).not.toBeNull());
+    await vi.waitFor(async () => expect(await readBeside((await cadOps.keyOf(restarted()))!, "sweep8")).not.toBeNull());
     const renders2 = vi.spyOn(box, "run");
     try {
       expect(await sweepOf(restarted())).toEqual(first);

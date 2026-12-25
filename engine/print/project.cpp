@@ -1014,6 +1014,16 @@ PlatePlan plate_plan(Job& job, const std::vector<Object>& objects, const Printer
     return plan;
 }
 
+bool lays(double height) { return height >= 0.01 && height <= 10; }
+
+double layer_of(const PlatePlan::Placed& p, const Settings& print, const Presets* process, const std::vector<PieceOverride>& overrides, double height) {
+    if (const auto of = static_cast<std::size_t>(p.object); of < overrides.size())
+        for (const auto& [k, v] : overrides[of].changed)
+            if (k == "layer_height" && lays(number_of(v))) return number_of(v);
+    const double filed = p.file && process && process->layout ? setting_number(print.left_of(process->layout->objects.at(static_cast<std::size_t>(*p.file)).settings)["layer_height"]) : NAN;
+    return lays(filed) ? filed : height;
+}
+
 Bambu3MF write_bambu_3mf(const std::vector<Object>& objects, const std::string& maker, const Printer* printer, const Settings& print, const Presets* process, const PlatePlan& plan, const Nozzle& nozzle, const std::vector<Slot>& slots, const Purges& purges, const std::vector<PieceOverride>& overrides, const CoverThumbnails& thumbs) {
     Palette palette;
     std::string meshes, wrappers, items;
@@ -1032,9 +1042,10 @@ Bambu3MF write_bambu_3mf(const std::vector<Object>& objects, const std::string& 
         if (plan.placed[n].profile) return true;
         const auto* ranges = ranges_of(plan.placed[n]);
         if (!ranges) return false;
+        const double own = layer_of(plan.placed[n], print, process, overrides, height);
         for (const auto& r : *ranges)
             for (const auto& [k, v] : r.options)
-                if (k == "layer_height" && std::abs(number_of(v) - height) > 1e-6) return true;
+                if (k == "layer_height" && std::abs(number_of(v) - own) > 1e-6) return true;
         return false;
     };
 
@@ -1226,9 +1237,10 @@ Bambu3MF write_bambu_3mf(const std::vector<Object>& objects, const std::string& 
         gcode_plates += "<mode value=\"" + escape_xml(own_mode.empty() ? std::string(slots.size() > 1 ? "MultiExtruder" : "SingleExtruder") : own_mode) + "\"/></plate>";
     }
 
-    const auto range_options = [&](const std::vector<std::pair<std::string, std::string>>& options) {
+    // The slicer cuts a range by its own layer height, which one that sets something else has of its piece.
+    const auto range_options = [&](const PlatePlan::Placed& p, const std::vector<std::pair<std::string, std::string>>& options) {
         std::vector<std::pair<std::string, std::string>> out;
-        if (std::none_of(options.begin(), options.end(), [](const auto& o) { return o.first == "layer_height"; })) out.emplace_back("layer_height", number_text(process ? process->layers.height : nozzle.height));
+        if (std::none_of(options.begin(), options.end(), [](const auto& o) { return o.first == "layer_height"; })) out.emplace_back("layer_height", number_text(layer_of(p, print, process, overrides, height)));
         for (const auto& [k, v] : options) {
             if (k != "extruder") out.emplace_back(k, v);
             else if (!single_color)
@@ -1243,7 +1255,7 @@ Bambu3MF write_bambu_3mf(const std::vector<Object>& objects, const std::string& 
         ranges += "<object id=\"" + std::to_string(n + 1) + "\">";
         for (const auto& r : *of) {
             ranges += "<range min_z=\"" + number_text(r.min) + "\" max_z=\"" + number_text(r.max) + "\">";
-            for (const auto& [k, v] : range_options(r.options)) ranges += "<option opt_key=\"" + escape_xml(k) + "\">" + escape_xml(v) + "</option>";
+            for (const auto& [k, v] : range_options(plan.placed[n], r.options)) ranges += "<option opt_key=\"" + escape_xml(k) + "\">" + escape_xml(v) + "</option>";
             ranges += "</range>";
         }
         ranges += "</object>";

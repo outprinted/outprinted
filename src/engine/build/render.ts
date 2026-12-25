@@ -1,3 +1,5 @@
+import { readPython } from "../../cad/build123d/program";
+import { printedAs } from "../../cad/print/group";
 import { afterBuild, meshName, readBuild } from "../../cad/read";
 import type { BuildReport, Diagnostic } from "../../shared/types";
 import { buildIdOf } from "../../store/files";
@@ -15,8 +17,9 @@ import type { Build } from "./state";
  */
 export async function renderProject({ code, filesId, linked, from }: { code: string; filesId?: string; linked?: Linked; from?: Pick<Build, "ms"> }, signal?: AbortSignal): Promise<{ report: BuildReport; build?: Build; unfinished?: true }> {
   const build = buildIdOf(code, filesId, linked?.key);
+  const as = printedAs(await readPython(code));
   const ran = await withProject(refOf({ filesId, linked }), () =>
-    keptRender(code, { format: "objects", timeoutMs: timeoutFrom(from?.ms), signal, now: true, after: (key: string, kept?: Readonly<Record<string, unknown>>) => afterBuild(key, build, kept) }),
+    keptRender(code, { format: "objects", timeoutMs: timeoutFrom(from?.ms), signal, now: true, after: (key: string, kept?: Readonly<Record<string, unknown>>) => afterBuild(key, build, as, kept) }),
   ).catch(unreadBy(build));
   if ("report" in ran) return ran;
   const { run: r, key } = ran;

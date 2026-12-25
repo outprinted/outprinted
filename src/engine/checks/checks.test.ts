@@ -14,6 +14,9 @@ const report = (p: Partial<NonNullable<CadReport["printability"]>>, diagnostics:
   printability: { manifold: true, openEdges: 0, nonManifoldEdges: 0, overhangArea: 0, overhangFraction: 0, base: { area: 3200, z: 0 }, minWall: 10, diagnostics: [], ...p },
 });
 
+/** The engine's own note of what overhangs (engine/cad/printability.cpp `standing`). */
+const OVERHANG: CadReport["diagnostics"][number] = { code: "overhang", category: "printing", severity: "info", message: "30% of the surface slopes less than 31° from the horizontal and would need support in PLA" };
+
 describe("surface classification", () => {
   it("never counts non-manifold edges as open edges", () => {
     const s = surfaceCheck({ openEdges: 0, nonManifoldEdges: 4 })!;
@@ -92,8 +95,9 @@ describe("surface classification", () => {
   });
 
   it("keeps printing advice apart from faults", () => {
-    const items = buildChecks(report({ minWall: 0.5, overhangFraction: 0.3, base: null }));
+    const items = buildChecks(report({ minWall: 0.5, base: null }, [OVERHANG]));
     expect(items.filter((i) => i.advice).map((i) => i.id)).toEqual(["wall", "overhang", "base"]);
+    expect(items.find((i) => i.id === "overhang")?.title).toBe(OVERHANG.message);
     expect(worst(items)).toBe("info");
   });
 
@@ -106,7 +110,7 @@ describe("the Fix request", () => {
   it("sends the faults and warnings the status bar counts, each said once, and no advice", () => {
     const diagnostics: CadReport["diagnostics"] = [{ code: "off-panel", category: "parameters", severity: "warning", message: "a color literal in the geometry. The panel cannot show it", line: 12 }];
     const items = [
-      ...buildChecks(report({ nonManifoldEdges: 4, overhangFraction: 0.4 }, diagnostics)),
+      ...buildChecks(report({ nonManifoldEdges: 4 }, [...diagnostics, OVERHANG])),
       ...sweepChecks({
         baseline: { value: { kind: "string", value: "default" }, literal: "the defaults", ok: true, faults: [], ms: 1 },
         renders: 2,

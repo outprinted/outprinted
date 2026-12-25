@@ -1,6 +1,7 @@
 import { listed } from "@platform/shared/fmt.ts";
 import type { PlacedSection } from "../commands/guide";
 import { FINISHES } from "./mesh/triangles";
+import { LAYERS } from "./print/printers";
 import { MATERIALS } from "./print/settings";
 import { PRINT_WALL } from "./shapes";
 
@@ -192,7 +193,7 @@ Apply real practice unless told otherwise:
 ${parts.hardware()}
 ${parts.printLayout()}
 - Cut all the way through by making the cutter longer than the material.
-- Walls at least ${PRINT_WALL.advice} mm. A wall with parallel faces thinner than one extrusion line (${PRINT_WALL.line} mm) sideways or one layer (${PRINT_WALL.layer} mm) up and down does not print at all; a tooth tip or a serif that tapers is fine.
+- Walls at least ${PRINT_WALL.advice} mm. A wall with parallel faces thinner than one extrusion line (${PRINT_WALL.line} mm) sideways or one layer (${LAYERS.height} mm, or its own \`layer_height\`) up and down does not print at all; a tooth tip or a serif that tapers is fine.
 - Break sharp outer corners with a small round when the part is handled.` },
   {
     id: "bought",

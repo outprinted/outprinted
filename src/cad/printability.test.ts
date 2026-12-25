@@ -1,16 +1,35 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import type { ParsedMesh } from "./mesh/triangles";
 import { describe, expect, it } from "vitest";
+import { locatePython } from "./build123d/run";
 import { cadJob } from "./jobs.testing";
 import { box, boxFaces, mesh } from "./mesh/mesh.testing";
+import type { Material, PrintedAs } from "./print/settings";
 import { type Printability, PRINT_WALL } from "./shapes";
+import { ROOT } from "../testing/source";
 
 type V = [number, number, number];
 
 /** Measure a single mesh's printability via native `measureBuild`. */
-const assessPrintability = async (m: ParsedMesh): Promise<Printability> => (await cadJob("measureBuild", [m], "k")).printability!;
+const assessPrintability = async (m: ParsedMesh, as?: PrintedAs): Promise<Printability> => (await cadJob("measureBuild", [m], "k", undefined, null, as)).printability!;
 
 /** How an assembly's pieces print, each beside the others, said as one. */
 const assessPieces = async (pieces: Array<{ name: string; mesh: ParsedMesh }>): Promise<Printability> => (await cadJob("measureBuild", pieces.map(({ name, mesh }) => ({ ...mesh, name })), "k")).printability!;
+
+/** A wedge standing on the edge where its underside meets the ground, 10 mm out and `degrees` from the horizontal: a right-triangle prism, mirrored so the hypotenuse faces down. */
+const wedge = (degrees: number): ParsedMesh => {
+  const dz = 10 * Math.tan((degrees * Math.PI) / 180);
+  const a: V = [0, 0, 0], b: V = [10, 0, 0], c: V = [10, 0, dz], d: V = [0, 10, 0], e: V = [10, 10, 0], f: V = [10, 10, dz];
+  const up: V[][] = [
+    [a, d, e], [a, e, b], // bottom -z
+    [b, e, f], [b, f, c], // right +x
+    [a, b, c], // front -y
+    [d, f, e], // back +y
+    [a, c, f], [a, f, d], // hypotenuse, faces up and -x
+  ];
+  return mesh(up.map((t) => [t[0], t[2], t[1]].map(([x, y, z]) => [x, y, -z] as V)));
+};
 
 describe("printability", () => {
   it("a closed cube is manifold, stands on its bottom, and is as thick as its side", async () => {
@@ -44,7 +63,7 @@ describe("printability", () => {
     expect(p.overhangArea).toBe(300);
     const total = 600 + (2 * 300 + 2 * 150 + 2 * 50);
     expect(p.overhangFraction).toBeCloseTo(300 / total, 6);
-    expect(p.diagnostics.find((d) => d.code === "overhang")).toMatchObject({ category: "printing", severity: "info", message: expect.stringMatching(/overhangs more than 45°/) });
+    expect(p.diagnostics.find((d) => d.code === "overhang")).toMatchObject({ category: "printing", severity: "info", message: expect.stringMatching(/slopes less than 31° from the horizontal and would need support in PLA$/) });
   });
 
   it("a thin plate's wall is its height: advice, with where it is", async () => {
@@ -64,6 +83,36 @@ describe("printability", () => {
     expect(fin.diagnostics.find((d) => d.code === "thin-wall")?.message).toMatch(/0\.3 mm thick.*thinner than one 0\.4 mm extrusion line/);
     // The same 0.3 mm vertically is a layer and a half: it prints.
     expect((await assessPrintability(mesh(boxFaces([0, 0, 0], [40, 40, 0.3])))).diagnostics.some((d) => d.code === "thin-wall")).toBe(false);
+  });
+
+  it("holds a flat wall to the layers it prints in, not to a standard one", async () => {
+    const thin = async (thick: number, layer: number) => (await assessPrintability(mesh(boxFaces([0, 0, 5], [40, 40, 5 + thick])), { layer, material: "PLA" })).diagnostics.find((d) => d.code === "thin-wall")?.message;
+    // Two 0.08 mm layers: it prints. Under one of 0.28 mm: it prints or not by where it falls.
+    expect(await thin(0.15, 0.08)).toBeUndefined();
+    expect(await thin(0.25, 0.28)).toMatch(/0\.25 mm thick.*thinner than one 0\.28 mm layer: a slicer leaves it out where it falls between two layers — make it at least 0\.28 mm$/);
+    // One as thick as its layer is a layer, of a height said to the thousandth too.
+    for (const layer of [0.28, 0.084, 0.124, 0.125, 0.224]) expect(await thin(layer, layer), `${layer}`).toBeUndefined();
+    expect(await thin(0.112, 0.124)).toMatch(/0\.11 mm thick.*thinner than one 0\.124 mm layer/);
+    // A line is as wide whatever the layer.
+    const fin = await assessPrintability(mesh(boxFaces([0, 0, 0], [0.3, 40, 20])), { layer: 0.08, material: "PLA" });
+    expect(fin.diagnostics.find((d) => d.code === "thin-wall")?.message).toMatch(/thinner than one 0\.4 mm extrusion line: a slicer leaves it out — make it at least 0\.4 mm$/);
+    // A setting of the sweep, by the same.
+    const setting = async (layer: number) => (await cadJob("measureSetting", [mesh(boxFaces([0, 0, 5], [40, 40, 5.25]))], "a setting", null, undefined, undefined, { layer, material: "PLA" })).tooThin;
+    expect([await setting(0.2), await setting(0.28)]).toEqual([undefined, 0.25]);
+  });
+
+  it.skipIf(!locatePython())("calls an overhang what the print's material does not hold up, by the angles library_docs gives the agent", async () => {
+    // Every material the agent has rules for, and what slicers call those with something mixed in.
+    const asked = "import json, sys; sys.path.insert(0, sys.argv[1]); import supports; print(json.dumps({m: supports.material_rules(m)['overhang_deg'] for m in [*supports.MATERIAL_RULES, *sys.argv[2:]]}))";
+    const mixed = { "PLA-CF": 31, "PETG-CF": 35, "ASA-AERO": 35, "ABS-GF": 35, "PC-CF": 38, "PA6-CF": 38, "TPU-AMS": 45, "TPU for AMS": 45, " petg ": 35, PCTG: 31 };
+    const rules = JSON.parse(execFileSync(locatePython()!.bin, ["-I", "-B", "-c", asked, join(ROOT, "build123d"), ...Object.keys(mixed)], { encoding: "utf8" })) as Record<string, number>;
+    expect(rules).toMatchObject(mixed);
+    for (const [material, degrees] of Object.entries(rules)) {
+      const at = async (slope: number) => (await assessPrintability(wedge(slope), { layer: 0.2, material: material as Material })).diagnostics.find((d) => d.code === "overhang")?.message;
+      // One drawn at the very angle the rules give holds itself up.
+      expect(await at(degrees), material).toBeUndefined();
+      expect(await at(degrees - 1), material).toContain(`slopes less than ${degrees}° from the horizontal and would need support in ${material}`);
+    }
   });
 
   it("says where a finding is as a point too, for the screen to turn to: a 0.3 mm fin's at its wall, a hole's at its edges, a stray body's at its middle", async () => {
@@ -142,26 +191,13 @@ describe("printability", () => {
   });
 
   it("a shallow underside is an overhang, a steep one is not, and neither is a base", async () => {
-    // A wedge standing on the edge where its underside meets the ground:
-    // right-triangle prism, mirrored so the hypotenuse faces down.
-    const wedge = (dz: number): V[][] => {
-      const a: V = [0, 0, 0], b: V = [10, 0, 0], c: V = [10, 0, dz], d: V = [0, 10, 0], e: V = [10, 10, 0], f: V = [10, 10, dz];
-      const up: V[][] = [
-        [a, d, e], [a, e, b], // bottom -z
-        [b, e, f], [b, f, c], // right +x
-        [a, b, c], // front -y
-        [d, f, e], // back +y
-        [a, c, f], [a, f, d], // hypotenuse, faces up and -x
-      ];
-      return up.map((t) => [t[0], t[2], t[1]].map(([x, y, z]) => [x, y, -z] as V));
-    };
     // Underside 30° from horizontal: normal 60° below, an overhang.
-    const shallow = await assessPrintability(mesh(wedge(10 * Math.tan(Math.PI / 6))));
+    const shallow = await assessPrintability(wedge(30));
     expect(shallow.overhangArea).toBeCloseTo(10 * 10 / Math.cos(Math.PI / 6), 3);
     expect(shallow.base).toBeNull();
     expect(shallow.diagnostics.some((d) => d.code === "no-base" && d.category === "printing")).toBe(true);
     // Underside 60° from horizontal: normal 30° below, printable.
-    const steep = await assessPrintability(mesh(wedge(10 * Math.tan(Math.PI / 3))));
+    const steep = await assessPrintability(wedge(60));
     expect(steep.overhangArea).toBe(0);
     expect(steep.base).toBeNull();
   });

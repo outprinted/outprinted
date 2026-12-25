@@ -6,7 +6,7 @@ words outcome.incomplete("the latest build has no geometry") sha256:54a8830cd0aa
 words outcome.unchecked sha256:02f70ff6261df690dbea9c91064569cb22e0dd003b803d1aeb3923c32dd7c0e4 41 chars
 acp server {brand}_app
 acp opening sha256:215c9ffc07292b74d406c46e6bc4e14ece4978f74d4fdd7721e00c80aab51352 282 chars
-acp guide sha256:2e092f2201dc57fd23c2914d3c63ca05c6cd61185fefff917da03be227876e80 20259 chars
+acp guide sha256:1433264bb597f0f4cf165979c25dec5ade4f07c7aaab00b9d1392c5b0c9d58ff 20200 chars
 
 # part
 > step: write_file main.py

@@ -18,6 +18,7 @@ import { isQuiet } from "@platform/desktop/update.ts";
 process.env.APP_DOCS = mkdtempSync(join(tmpdir(), "cad-mcp-http-test-"));
 const { handleMcpRequest } = await import("./http");
 const { createMcpServer } = await import("./server");
+const { changeSetup } = await import("../store/setup");
 
 afterEach(() => void vi.unstubAllEnvs());
 
@@ -265,5 +266,41 @@ describe("a client over HTTP", () => {
     expect([init.includes("https://app.localhost"), init.includes("http://app.localhost")]).toEqual([true, false]);
     const opened = await read(await through({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "open_document", arguments: {} } }), 5000);
     expect(opened).toMatch(/\\"url\\":\\"https:\/\/app\.localhost\/\?session=/);
+  });
+
+  it("hides beta simulation and FEA tools and guide topics until Labs is turned on in setup", async () => {
+    const inspect = async () => {
+      const { client } = await connected();
+      try {
+        const tools = (await client.listTools()).tools.map((t) => t.name);
+        const text = (r: { content: unknown }) => (r.content as Array<{ text: string }>)[0].text;
+        const core = text(await client.callTool({ name: "read_guide", arguments: { topic: "core" } }));
+        const motion = text(await client.callTool({ name: "read_guide", arguments: { topic: "motion" } }));
+        const physics = await client.callTool({ name: "read_guide", arguments: { topic: "physics" } });
+        return { tools, core, motion, physicsError: !!physics.isError, physicsText: text(physics) };
+      } finally {
+        await client.close();
+      }
+    };
+    changeSetup((s) => ({ ...s, labs: false }));
+    try {
+      const off = await inspect();
+      expect(off.tools).not.toContain("check_physics");
+      expect(off.tools).not.toContain("check_load");
+      expect(off.core).not.toContain("- physics:");
+      expect(off.motion).not.toContain("check_physics");
+      expect(off.physicsError).toBe(true);
+
+      changeSetup((s) => ({ ...s, labs: true }));
+      const on = await inspect();
+      expect(on.tools).toContain("check_physics");
+      expect(on.tools).toContain("check_load");
+      expect(on.core).toContain("- physics:");
+      expect(on.motion).toContain("check_physics");
+      expect(on.physicsError).toBe(false);
+      expect(on.physicsText).toContain("## Physics simulation");
+    } finally {
+      changeSetup((s) => ({ ...s, labs: false }));
+    }
   });
 });

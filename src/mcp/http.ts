@@ -1,6 +1,8 @@
 import { createMcpHandler, type Implementation } from "@modelcontextprotocol/server";
 import { answeredHosts, hostAnswered } from "@platform/shared/hosts.ts";
 import { perProcess } from "@platform/shared/process.ts";
+import { LABS_COMMANDS } from "../commands/table";
+import { setup } from "../store/setup";
 import { createMcpServer, type McpServerOptions } from "./server";
 
 /**
@@ -46,7 +48,8 @@ function linksAt(reached: string): string {
 function served(request: Request, agent: ForAgent = {}): Promise<Response> {
   const reached = reachedAt(request);
   const appUrl = agent.appUrl ?? linksAt(reached);
-  return createMcpHandler(() => createMcpServer({ appUrl, ...(appUrl === reached ? {} : { ownUrl: reached }), client: namedBy(request), off: agent.off, toolMeta: agent.toolMeta, answered: agent.answered, ...(agent.docId ? { docId: agent.docId } : {}), ...(agent.reader ? { reader: agent.reader } : {}), ...(agent.inApp ? { inApp: true as const } : {}) })).fetch(request);
+  const off = [...(agent.off ?? []), ...(setup().labs ? [] : LABS_COMMANDS)];
+  return createMcpHandler(() => createMcpServer({ appUrl, ...(appUrl === reached ? {} : { ownUrl: reached }), client: namedBy(request), off, toolMeta: agent.toolMeta, answered: agent.answered, ...(agent.docId ? { docId: agent.docId } : {}), ...(agent.reader ? { reader: agent.reader } : {}), ...(agent.inApp ? { inApp: true as const } : {}) })).fetch(request);
 }
 
 /** What a coding agent's request brings from the turn it acts for. */

@@ -39,9 +39,38 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   test.setTimeout(90_000);
   const id = await seed(page, CANTILEVER_CODE, "sim");
 
+  let labs = false;
+  await page.route("**/api/mcp-door", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { do?: string; on?: boolean } | null;
+      if (body?.do === "labs" && typeof body.on === "boolean") {
+        labs = body.on;
+        await route.fulfill({ json: { outside: false, ...(labs ? { labs: true } : {}) } });
+        return;
+      }
+    }
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { outside: false, ...(labs ? { labs: true } : {}) } });
+      return;
+    }
+    await route.fallback();
+  });
+
   await page.goto(`/?session=${encodeURIComponent(id)}`);
+  await expect(page.getByTestId("viewport-lens-bar")).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByTestId("lens-try-it")).toHaveCount(0);
+  await expect(page.getByTestId("lens-stress-test")).toHaveCount(0);
+
+  // Enable Labs with one click in Settings -> Labs so Try it and Stress test appear.
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Labs" }).click();
+  await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByTestId("lens-try-it")).toBeVisible();
   const simBtn = page.getByTestId("lens-stress-test");
-  await expect(simBtn).toBeVisible({ timeout: 25_000 });
+  await expect(simBtn).toBeVisible();
   await simBtn.click();
 
   const panel = page.getByTestId("sim-results-panel");
@@ -106,4 +135,13 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   await expect(page.getByTestId("sim-edit-force-footprint")).toContainText("Footprint:");
   await page.getByRole("button", { name: "Flip ±" }).click();
   await expect(page.getByTestId("sim-equilibrium-badge")).toContainText("Equilibrium:", { timeout: 35_000 });
+
+  // Turning Labs back off while Stress test is active cleanly exits Stress test and hides both lenses.
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  await settings.getByRole("tab", { name: "Labs" }).click();
+  await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByTestId("lens-try-it")).toHaveCount(0);
+  await expect(page.getByTestId("lens-stress-test")).toHaveCount(0);
 });

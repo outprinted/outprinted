@@ -41,6 +41,8 @@ export interface Setup extends SetupState {
   activeBambuPrinter?: string;
   /** Optional FULU BambuNetwork bridge host configuration. */
   bambuBridge?: BambuBridgeSettings;
+  /** Opt-in beta Labs features (Try it physics and Stress test FEA). */
+  labs?: boolean;
 }
 
 const KEY = "setup";
@@ -93,6 +95,7 @@ function parseSetup(raw: string): Setup {
     ...(savedPrintersOf(s.bambuPrinters) ?? {}),
     ...(active ? { activeBambuPrinter: active } : {}),
     ...(bridgeOf(s.bambuBridge) ?? {}),
+    ...(s.labs === true ? { labs: true } : {}),
   };
 }
 

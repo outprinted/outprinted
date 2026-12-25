@@ -102,7 +102,7 @@ async function build(s: Session, a: BuildArgs, outside: () => Outside, inApp: bo
 export function registerTools(server: McpServer, ctx: McpContext, opts: McpServerOptions): void {
   const { base, openedFrom, named, linkTo, open, bound, current, reader, onDoc, authored, onDocument } = ctx;
   const commands = allCommands();
-  const served = opts.inApp ? guide() : external();
+  const served = opts.inApp ? guide(opts.off) : external(opts.off);
 
   const answered = (r: Result): CallToolResult => {
     const out = answer(r);

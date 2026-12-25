@@ -1,4 +1,4 @@
-import { InfoIcon, PlugIcon, SettingsIcon, SlidersHorizontalIcon, UserRoundIcon } from "lucide-react";
+import { FlaskConicalIcon, InfoIcon, PlugIcon, SettingsIcon, SlidersHorizontalIcon, UserRoundIcon } from "lucide-react";
 import { type ComponentType, lazy, Suspense, useEffect, useId, useState } from "react";
 import { Button } from "@platform/ui/button.tsx";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@platform/ui/dialog.tsx";
@@ -19,6 +19,7 @@ import { closeSettings, openSettings, openSetup, type SettingsSection, useSettin
 /** Static Settings sections across build and end groups. */
 const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   ...AGENT_SETTINGS_SECTIONS,
+  { id: "labs", label: "Labs", icon: FlaskConicalIcon, group: "end", Section: lazy(() => import("./Labs")) },
   { id: "site", label: `${brand().domain} account`, icon: UserRoundIcon, group: "end", Section: lazy(() => import("../workbench/SiteAccount")), useShown: () => !!brand().domain },
   { id: "about", label: "About", icon: InfoIcon, group: "end", Section: lazy(() => import("./About")) },
 ];
@@ -29,8 +30,8 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
  * section waits on the person. The core's two: General, and MCP
  * (Connect.tsx); the others between and after them, each where its
  * group puts it (`SETTINGS_SECTIONS`): the coding agents and the
- * model key, the agent's tools, the account at the site that publishing
- * takes (SiteAccount.tsx), About. A dialog and not a page, since it is
+ * model key, the agent's tools, Labs (Labs.tsx), the account at the site that
+ * publishing takes (SiteAccount.tsx), About. A dialog and not a page, since it is
  * opened from inside the workbench — the model picker, the note of nothing
  * to build with — and closed, leaves the part, the conversation and the
  * message being written as they were. Which section is open is in the

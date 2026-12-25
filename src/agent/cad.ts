@@ -7,11 +7,13 @@ import { openWorkspace, workspaceDir } from "../commands/draft";
 import { guide, guideTopic, reviewRequest } from "../commands/guide";
 import { projectNote } from "../commands/project";
 import { requests, type Worded } from "../commands/requests";
+import { LABS_COMMANDS } from "../commands/table";
 import { type Session, standingOf, withDocument } from "../document/session";
 import { adviceAsked } from "../engine/output/advice";
 import { brand } from "../shared/built";
 import { json } from "@platform/shared/response.ts";
 import { getBlob, putBlob } from "../store/blobs";
+import { setup } from "../store/setup";
 import { type ChatBody, type ChatMessage, messageText, withoutLabels } from "@platform/agent/protocol.ts";
 import type { Blobs } from "@platform/agent/media.ts";
 import type { AgentDoc } from "./document";
@@ -109,7 +111,7 @@ export const acpConfig = {
   opening: (_doc: string, server = acpConfig.server().name) =>
     `You are building a part in ${brand().name}, inside its own app: the person sees the part beside this chat, and every version you build shows there at once. Its workspace is your working directory, and ${server} tools act on this document automatically. Reply to the person in plain words.`,
   guide: () => {
-    const core = guideTopic(guide(), "core");
+    const core = guideTopic(guide(setup().labs ? undefined : LABS_COMMANDS), "core");
     return "text" in core ? core.text : "";
   },
 };

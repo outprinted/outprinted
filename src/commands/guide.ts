@@ -92,10 +92,10 @@ export function reviewRequest(version: number, focus: string): string {
 /** The guide's sections by id, in the order it reads: the core's, the library's, CAD's (cad/guide.ts) and each tool's own. */
 const ORDER = ["building", "document", "work", "units", BUILD123D.id, "parameters", "assembly", "projects", "motion", "physics", "checks", "libraries", "photo", "drawings", "models", "fitting", "measuring", "defaults", "bought", "print", "inventory", "talking", "reporting"];
 
-function buildGuide(door: Door): Guide {
+function buildGuide(door: Door, off?: Iterable<string>): Guide {
   const sections: PlacedSection[] = [...Object.entries(CORE).map(([id, text]) => ({ id, text })), { id: BUILD123D.id, text: writing }, ...CAD_GUIDE, INVENTORY_SECTION, PROJECT_SECTION];
   const byId = new Map(sections.map((s) => [s.id, s]));
-  const inputs = { said: checksSaid(checks()), commands: commandNames(), door };
+  const inputs = { said: checksSaid(checks()), commands: commandNames(off), door };
   return Object.fromEntries(
     ORDER.flatMap((id) => {
       const text = byId.get(id)!.text(inputs);
@@ -104,9 +104,9 @@ function buildGuide(door: Door): Guide {
   );
 }
 
-export const guide = (): Guide => buildGuide("app");
+export const guide = (off?: Iterable<string>): Guide => buildGuide("app", off);
 
-export const external = (): Guide => buildGuide("mcp");
+export const external = (off?: Iterable<string>): Guide => buildGuide("mcp", off);
 
 const guideText = (g: Guide): string => Object.values(g).join("\n\n");
 

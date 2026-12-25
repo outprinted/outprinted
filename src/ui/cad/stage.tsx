@@ -13,6 +13,7 @@ import { computeReadiness, ghostIdsFor, readinessColorMap, readinessSummaryText,
 import type { CadView, FitMapStats, PartEntry } from "../../cad/shared";
 import { brand } from "../../shared/built";
 import type { DocumentView, Spot } from "../../shared/types";
+import { useDoor } from "../account/door";
 import type { Shown } from "../state/document";
 import type { Ask, Commands } from "../workbench/rail";
 import { DrawPanel, type LabelDraft, postedTo, useDrawings, usePen } from "./Draw";
@@ -551,6 +552,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   ];
 
   const printedParts = useMemo(() => parts.filter((p) => p.kind === "printed"), [parts]);
+  const door = useDoor().data;
+  const labsOn = door?.labs === true;
 
   const physics = usePhysics({
     sessionId,
@@ -563,10 +566,17 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const sim = useSimulation({
     sessionId,
     build: view?.build,
-    active: simOn && !refused && !onStage,
+    active: labsOn && simOn && !refused && !onStage,
     viewport,
     onAsk: (words) => ask({ words }),
   });
+
+  useEffect(() => {
+    // Only close active modes on a known server state with Labs off, not a transient null refetch.
+    if (door == null || door.labs === true) return;
+    if (physics.active) physics.close();
+    if (simOn) setSimOn(false);
+  }, [door, physics.active, physics.close, simOn]);
 
   const switchTryIt = () => {
     if (!physics.active) {
@@ -787,46 +797,50 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       {fitMapLoading ? "Fit map…" : "Fit map"}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={physics.active}
-                    data-testid="lens-try-it"
-                    onClick={switchTryIt}
-                    title="Test gravity, tipping, contact, and articulated joints live in MuJoCo physics"
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                      physics.active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                    )}
-                  >
-                    <HandIcon className="size-3.5" />
-                    Try it
-                    {view?.physicsTrials ? (
-                      <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
-                        {view.physicsTrials}
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={simOn}
-                    data-testid="lens-stress-test"
-                    onClick={switchStressTest}
-                    title="Run interactive quadratic-tet linear-elastic FEA stress and deflection analysis"
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                      simOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                    )}
-                  >
-                    <ActivityIcon className="size-3.5" />
-                    Stress test
-                    {view?.loadCases ? (
-                      <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
-                        {view.loadCases}
-                      </span>
-                    ) : null}
-                  </button>
+                  {labsOn && (
+                    <>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={physics.active}
+                        data-testid="lens-try-it"
+                        onClick={switchTryIt}
+                        title="Test gravity, tipping, contact, and articulated joints live in MuJoCo physics"
+                        className={cn(
+                          "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
+                          physics.active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
+                        )}
+                      >
+                        <HandIcon className="size-3.5" />
+                        Try it
+                        {view?.physicsTrials ? (
+                          <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
+                            {view.physicsTrials}
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={simOn}
+                        data-testid="lens-stress-test"
+                        onClick={switchStressTest}
+                        title="Run interactive quadratic-tet linear-elastic FEA stress and deflection analysis"
+                        className={cn(
+                          "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
+                          simOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
+                        )}
+                      >
+                        <ActivityIcon className="size-3.5" />
+                        Stress test
+                        {view?.loadCases ? (
+                          <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
+                            {view.loadCases}
+                          </span>
+                        ) : null}
+                      </button>
+                    </>
+                  )}
                 </div>
                 {view?.hasPrintedPose && !physics.active && !simOn && (
                   <>

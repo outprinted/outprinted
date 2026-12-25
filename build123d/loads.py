@@ -150,10 +150,14 @@ def _contact_bands(shape, overall_bbox):
         return [list(overall_bbox)], []
 
     def is_convex_rev_face(face, surf, stype):
-        # Exterior shanks/heads have outward normals away from the revolution axis; internal bores/cross-holes point inward.
+        # Only exterior shafts/heads that wrap at least 135 deg (>= 0.75*pi) vote for a revolution axis;
+        # internal bores/cross-holes point inward and corner fillets / 90-deg sheet-metal bends sweep <= 0.5*pi.
         try:
-            um = 0.5 * (surf.FirstUParameter() + surf.LastUParameter())
-            vm = 0.5 * (surf.FirstVParameter() + surf.LastVParameter())
+            u0, u1 = float(surf.FirstUParameter()), float(surf.LastUParameter())
+            if abs(u1 - u0) < 0.75 * math.pi:
+                return False
+            um = 0.5 * (u0 + u1)
+            vm = 0.5 * (float(surf.FirstVParameter()) + float(surf.LastVParameter()))
             p = gp_Pnt()
             n = gp_Vec()
             BRepGProp_Face(face).Normal(um, vm, p, n)
@@ -168,10 +172,10 @@ def _contact_bands(shape, overall_bbox):
                 + n.Z() * (rz - proj * d.Z())
             ) > 0.0
         except Exception:
-            return True
+            return False
 
     # First collect faces and detect any dominant exterior axis of revolution (e.g. short button-head or
-    # square-head bolts whose head width exceeds total length, while ignoring concave internal cross-holes).
+    # square-head bolts whose head width exceeds total length, while ignoring concave bores and corner fillets).
     raw_faces = []
     cyl_votes = [0.0, 0.0, 0.0]
     exp = TopExp_Explorer(raw, TopAbs_FACE)
@@ -185,7 +189,8 @@ def _contact_bands(shape, overall_bbox):
             continue
         p0, p1 = fb.CornerMin(), fb.CornerMax()
         f_bb = (float(p0.X()), float(p0.Y()), float(p0.Z()), float(p1.X()), float(p1.Y()), float(p1.Z()))
-        surf = BRepAdaptor_Surface(f, False)
+        # Use trimmed UV bounds so FirstUParameter/LastUParameter report the face's actual angular sweep.
+        surf = BRepAdaptor_Surface(f, True)
         stype = surf.GetType()
         span_w = max(math.hypot(f_bb[3] - f_bb[0], f_bb[4] - f_bb[1], f_bb[5] - f_bb[2]), 1e-3)
         if stype == GeomAbs_Cylinder and is_convex_rev_face(f, surf, stype):

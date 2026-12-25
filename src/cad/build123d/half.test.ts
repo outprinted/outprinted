@@ -1334,7 +1334,19 @@ sq_bolt = (
     Box(14, 14, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
     + Pos(0, 0, 4) * Cylinder(2.0, 6, align=(Align.CENTER, Align.CENTER, Align.MIN))
 )
-clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin, sq_bolt], label="M4 socket screws", case="SocketScrew", part="beam")
+# Bent steel angle bracket (30x30x20x2 with 3 mm bend radius) and filleted stepped key must NOT flip to their bend/fillet axis.
+l_raw = (
+    Box(30, 20, 2, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Box(2, 20, 30, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+outer_bend_edge = [e for e in l_raw.edges().filter_by(Axis.Y) if abs(e.center().X) < 0.1 and abs(e.center().Z) < 0.1]
+bent_bracket = fillet(outer_bend_edge, 3.0)
+key_raw = (
+    Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 10) * Box(4, 4, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+filleted_key = fillet(key_raw.edges().filter_by(Axis.X).sort_by(Axis.Z)[:2], 1.0)
+clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin, sq_bolt, bent_bracket, filleted_key], label="M4 socket screws", case="SocketScrew", part="beam")
 load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
 
 # Empty targets warn cleanly without failing the build.
@@ -1391,7 +1403,7 @@ show(screw1, screw2, beam)
     expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
 
     const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
-    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg, sqBoltReg] = socketCase.clamps[0]!.regions;
+    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg, sqBoltReg, bentBracketReg, filletedKeyReg] = socketCase.clamps[0]!.regions;
     expect(screwReg!.kind).toBe("contact");
     expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
     expect(screwReg!.boxes).toHaveLength(2);
@@ -1433,6 +1445,15 @@ show(screw1, screw2, beam)
     // Short square-head bolt (14x14x4 head + Ø4x6 exterior shank) splits along its convex Z shank axis.
     expect(sqBoltReg!.boxes).toHaveLength(2);
     expect(sqBoltReg!.cylinders).toEqual([{ center: [0, 0, 7], axis: 2, radius: 2, min: 4, max: 10 }]);
+
+    // Bent steel L-bracket (R3 bend) and filleted stepped key stay split along their L/step axis, not the 90-deg bend/fillet axis.
+    expect(bentBracketReg!.boxes!.length).toBeGreaterThanOrEqual(2);
+    expect(bentBracketReg!.boxes!.some((b) => b[3] - b[0] < 10 || b[5] - b[2] < 10)).toBe(true);
+    expect(filletedKeyReg!.boxes).toHaveLength(2);
+    expect(filletedKeyReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]])).toEqual([
+      [10, 10, 10],
+      [4, 4, 8],
+    ]);
 
     const warnings = ran.stderr
       .split("\n")

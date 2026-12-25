@@ -100,8 +100,10 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   await expect(panel).toContainText("Print orientation interlayer ranking", { timeout: 35_000 });
   await panel.getByRole("button", { name: "Solver details" }).click();
   await expect(panel).toContainText("Netgen + NGSolve P2");
+  await expect(panel).toContainText("Footprint:");
 
   await page.locator('[data-testid^="sim-force-pill-"]').first().click();
+  await expect(page.getByTestId("sim-edit-force-footprint")).toContainText("Footprint:");
   await page.getByRole("button", { name: "Flip ±" }).click();
   await expect(page.getByTestId("sim-equilibrium-badge")).toContainText("Equilibrium:", { timeout: 35_000 });
 });

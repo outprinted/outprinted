@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { SimForce, SimResult, SimScenario } from "../../../cad/sim/types";
 import type { State } from "../viewportState";
 import {
+  commitForceScale,
   decodeSimFields,
   defaultForceVector,
+  describeForceFootprint,
   effectiveStress,
   evaluateLiveMetrics,
   formatSimPrompt,
@@ -252,10 +254,10 @@ describe("simMath", () => {
     expect(live.peakDisp).toEqual([0, 0, -0.5]);
   });
 
-  it("uses physical 2 mm³ hot-region cutoff so small pegs on large plates are not diluted by p99.5 or flagged as singularities", () => {
-    // Large base plate (5000 mm³ at 2 MPa) + small peg root (10 mm³ at 35 MPa) + local peak (0.5 mm³ at 45 MPa).
-    // 0.5% of 5010.5 mm³ is 25.05 mm³ -> p99.5 lands in the 2 MPa base plate.
-    // Physical 2 mm³ hot-region lands in the 10 mm³ peg root (35 MPa), governing designStressMpa and avoiding a false singularity flag (45/35 = 1.29 <= 2.2).
+  it("uses physical 0.15 mm³ hot-region cutoff so small pegs on large plates are not diluted by p99.5 or flagged as singularities", () => {
+    // Large base plate (5000 mm³ at 2 MPa) + small peg root (1.2 mm³ at 35 MPa) + local peak (0.05 mm³ at 45 MPa).
+    // 0.5% of 5001.25 mm³ is ~25 mm³ -> p99.5 lands in the 2 MPa base plate.
+    // Physical 0.15 mm³ hot-region lands in the 1.2 mm³ peg root (35 MPa), governing designStressMpa and avoiding a false singularity flag (45/35 = 1.29 <= 2.2).
     const G = 12;
     const gpCoords = new Float32Array(G * 3);
     const gpWeights = new Float32Array(G);
@@ -269,16 +271,16 @@ describe("simMath", () => {
       gpStresses[i * 6] = 2;
       gpDisplacements.set([0, 0, -0.01], i * 3);
     }
-    // 6 peg-root GPs (total 10 mm³) at sxx = 35 MPa
+    // 6 peg-root GPs (total 1.2 mm³) at sxx = 35 MPa
     for (let i = 5; i < 11; i++) {
       gpCoords.set([20, 0, 5], i * 3);
-      gpWeights[i] = 10 / 6;
+      gpWeights[i] = 0.2;
       gpStresses[i * 6] = 35;
       gpDisplacements.set([0, 0, -0.4], i * 3);
     }
-    // 1 local peg peak GP (0.5 mm³) at sxx = 45 MPa
+    // 1 local peg peak GP (0.05 mm³ < 0.8 * 0.15) at sxx = 45 MPa
     gpCoords.set([20, 0, 6], 11 * 3);
-    gpWeights[11] = 0.5;
+    gpWeights[11] = 0.05;
     gpStresses[11 * 6] = 45;
     gpDisplacements.set([0, 0, -0.45], 11 * 3);
 
@@ -308,6 +310,90 @@ describe("simMath", () => {
     // Orientation ranking also uses qDesign so X-up captures the 35 MPa peg interlayer tension instead of 2 MPa bulk.
     const xUp = live.orientations.find((o) => o.label === "X-up")!;
     expect(xUp.interlayerTensionMpa).toBeCloseTo(35, 4);
+  });
+
+  it("matches worker.py single-pass singularity formula (coarse peak GP fallback, noise floor, and refinementChecked override)", () => {
+    // 1 coarse peak GP (weight 0.25 >= 0.8 * 0.15) at 40 MPa over 10 bulk GPs (100 mm³ each) at 5 MPa:
+    // hotRegion lands on the 40 MPa peak GP itself, so spikeBase must fall back to p99.5 (5 MPa) -> 40/5 = 8 > 2.2.
+    const G = 11;
+    const gpCoords = new Float32Array(G * 3);
+    const gpWeights = new Float32Array(G);
+    const gpStresses = new Float32Array(G * 6);
+    const gpDisplacements = new Float32Array(G * 3);
+    for (let i = 0; i < 10; i++) {
+      gpWeights[i] = 100;
+      gpStresses[i * 6] = 5;
+    }
+    gpWeights[10] = 0.25;
+    gpStresses[10 * 6] = 40;
+    const decoded = decodeSimFields({
+      vertexCount: 0,
+      triangleCount: 0,
+      forceCount: 1,
+      positionsB64: "",
+      normalsB64: "",
+      indicesB64: "",
+      displacementsB64: "",
+      stressesB64: "",
+      gpCount: G,
+      gpCoordsB64: toB64(gpCoords),
+      gpWeightsB64: toB64(gpWeights),
+      gpStressesB64: toB64(gpStresses),
+      gpDisplacementsB64: toB64(gpDisplacements),
+      gpElementH: 2.0,
+    });
+
+    const singlePass = evaluateLiveMetrics(makeMockResult(), [1], decoded);
+    expect(singlePass.hotRegionStressMpa).toBeCloseTo(40, 4);
+    expect(singlePass.p995StressMpa).toBeCloseTo(5, 4);
+    expect(singlePass.singularitySuspected).toBe(true);
+
+    // Below noise floor (0.12 * 50 = 6 MPa): scaling by 0.1 gives peak 4 MPa -> must NOT flag singularity.
+    const lowStress = evaluateLiveMetrics(makeMockResult(), [0.1], decoded);
+    expect(lowStress.peakStressMpa).toBeCloseTo(4, 4);
+    expect(lowStress.singularitySuspected).toBe(false);
+
+    // When mesh refinement already checked the unit-scale load and cleared the singularity, respect it at scale ~1.
+    const checkedClear = makeMockResult({
+      metrics: { ...makeMockResult().metrics, refinementChecked: true, singularitySuspected: false },
+    });
+    expect(evaluateLiveMetrics(checkedClear, [1], decoded).singularitySuspected).toBe(false);
+    // Scaling away from unit load falls back to the single-pass heuristic.
+    expect(evaluateLiveMetrics(checkedClear, [1.5], decoded).singularitySuspected).toBe(true);
+  });
+
+  it("preserves reversed force sign in commitForceScale during mid-solve Flip ± clicks and formats force footprints", () => {
+    expect(commitForceScale(1, [0, 0, -100], 50)).toBeCloseTo(2, 6);
+    expect(commitForceScale(-1, [0, 0, 50], 50)).toBeCloseTo(-1, 6);
+    expect(commitForceScale(-1.5, [0, 0, 80], 40)).toBeCloseTo(-2, 6);
+
+    const localForce: SimForce = { id: "f1", label: "Click", point: [12, 0, 5], normal: [0, 0, 1], vector: [0, 0, -50] };
+    const faceForce: SimForce = { id: "f2", label: "Face", faceIds: ["m0@0,0,0"], vector: [0, 0, -50] };
+    const declaredFace: SimForce = {
+      id: "f3",
+      label: "Declared",
+      regions: [{ kind: "face", center: [0, 0, 0] }],
+      point: [0, 0, 0],
+      vector: [0, 0, -50],
+    };
+    const contactForce: SimForce = {
+      id: "f4",
+      label: "Contact",
+      regions: [{ kind: "contact", center: [0, 0, 0] }],
+      vector: [0, 0, -50],
+    };
+    expect(describeForceFootprint(localForce, { id: "f1", label: "Click", matchedFaces: 1, matchedAreaMm2: 75.2, magnitudeN: 50 })).toBe(
+      "75 mm² (localized patch)",
+    );
+    expect(describeForceFootprint(faceForce, { id: "f2", label: "Face", matchedFaces: 1, matchedAreaMm2: 1000, magnitudeN: 50 })).toBe(
+      "1000 mm² (whole face)",
+    );
+    expect(describeForceFootprint(declaredFace, { id: "f3", label: "Declared", matchedFaces: 1, matchedAreaMm2: 50, magnitudeN: 50 })).toBe(
+      "50 mm² (whole face)",
+    );
+    expect(describeForceFootprint(contactForce, { id: "f4", label: "Contact", matchedFaces: 1, matchedAreaMm2: 4.5, magnitudeN: 50 })).toBe(
+      "4.5 mm² (contact patch)",
+    );
   });
 
   it("resolves solved force magnitude from current result to prevent mid-solve handle load doubling", () => {
@@ -588,7 +674,7 @@ describe("simMath", () => {
     const explain = formatSimPrompt("explain", sc, res, live);
     const strengthen = formatSimPrompt("strengthen", sc, res, live);
     expect(explain).toContain("Carry by handle");
-    expect(explain).toContain("Hot-region (2 mm³)");
+    expect(explain).toContain("Hot-region (0.15 mm³)");
     expect(explain).toContain("below advisory target ratio 20x");
     expect(explain).toContain("overloaded vs solid reference by ~");
     expect(explain).toContain("Solver reaction equilibrium: ΔF 0.00%");

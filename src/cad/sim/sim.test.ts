@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { OK } from "../../commands/commands";
 import { getSession, mutateCode } from "../../document/session";
@@ -191,6 +193,347 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       limits: { requiredSafetyFactor: -2 },
     });
     expect(badSafetyFactor.status).toBe(400);
+
+    // REGION.boxes accepts up to 16 6-tuples and rejects oversized arrays.
+    const tooManyBoxes = await post({
+      body: 0,
+      clamps: [
+        {
+          id: "c1",
+          label: "Multi-contact",
+          regions: [{ kind: "contact", center: [0, 0, 0], boxes: Array.from({ length: 17 }, () => [0, 0, 0, 1, 1, 1]) }],
+        },
+      ],
+      forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+    });
+    expect(tooManyBoxes.status).toBe(400);
+
+    let openedWithBoxes = false;
+    const okBoxes = await SIM_ROUTE.POST({
+      request: new Request("http://localhost/api/session/test/sim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          body: 0,
+          clamps: [
+            {
+              id: "c1",
+              label: "Multi-contact",
+              regions: [{ kind: "contact", center: [5, 5, 0], boxes: [[0, 0, 0, 4, 4, 1], [6, 6, 0, 10, 10, 1]] }],
+            },
+          ],
+          forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+        }),
+      }),
+      params: { id: "test" },
+      open: async () => {
+        openedWithBoxes = true;
+        throw new FeaWorkerError("stopped after validation", "test_stop", 418);
+      },
+    }).catch((e) => {
+      if (e instanceof FeaWorkerError) return new Response(JSON.stringify({ code: e.code }), { status: e.status });
+      throw e;
+    });
+    expect(openedWithBoxes).toBe(true);
+    expect(okBoxes.status).toBe(418);
+  });
+
+  it("supersedes queued same-session jobs, drops aborted waiting jobs before Python, and never caches aborted solves", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fea-queue-"));
+    const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
+    const binPath = join(dir, ".cache", "fea", "python", ...binRel);
+    mkdirSync(join(dir, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
+    writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
+    if (process.platform !== "win32") chmodSync(binPath, 0o755);
+    writeFileSync(join(dir, ".cache", "fea", ".installed"), "mock\n");
+
+    const received: Array<{ id: number; forceLabel: string }> = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    let bootSeen = false;
+    let buf = "";
+    stdin.on("data", (chunk) => {
+      buf += String(chunk);
+      for (;;) {
+        const nl = buf.indexOf("\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!bootSeen) {
+          bootSeen = true;
+          continue;
+        }
+        const msg = JSON.parse(line) as { id: number; forces: Array<{ label: string }> };
+        received.push({ id: msg.id, forceLabel: msg.forces[0]?.label ?? "" });
+      }
+    });
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      killed: false,
+      exitCode: null as number | null,
+      unref() {},
+      kill() {
+        this.killed = true;
+        this.exitCode = 0;
+        return true;
+      },
+    });
+    const respond = (id: number, label: string) => {
+      stdout.write(`${JSON.stringify({ id, ok: true, tag: label, metrics: { maxDeflectionMm: id } })}\n`);
+    };
+
+    const g = globalThis as Record<symbol, unknown>;
+    const workerSym = Symbol.for("process.cad-fea-worker-v3");
+    const cacheSym = Symbol.for("process.cad-fea-results-v3");
+    const stagedSym = Symbol.for("process.cad-fea-staged-meta");
+    const prevWorker = g[workerSym];
+    const prevCache = g[cacheSym];
+    const prevStaged = g[stagedSym];
+    delete g[workerSym];
+    delete g[cacheSym];
+    delete g[stagedSym];
+
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({ spawn: () => fakeChild }));
+    vi.doMock("../../shared/env", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../shared/env")>()),
+      ROOT: dir,
+    }));
+    vi.doMock("../state", () => ({
+      onScreen: () => ({ shown: { output: `mock-build-${dir}` } }),
+    }));
+    vi.doMock("../build123d/poses", () => ({ madeOf: () => undefined }));
+    vi.doMock("../build123d/tree", () => ({ treePrintedPose: () => undefined }));
+    vi.doMock("../../engine/output/export", () => ({
+      exportFile: async () => ({ body: new Uint8Array([1, 2, 3]) }),
+    }));
+    vi.doMock("../read", () => ({ buildMesh: async () => "mesh-key" }));
+    vi.doMock("../../engine/build/outputs", () => ({
+      streamMade: async () => new Uint8Array([4, 5, 6]),
+    }));
+    vi.doMock("../mesh/meshbin", () => ({
+      readMesh: () => ({ mesh: { positions: new Float32Array(0), index: new Uint32Array(0), groups: [] } }),
+    }));
+
+    try {
+      const { solveLoadSimulation: isolatedSolve } = await import("./worker");
+      const doc = { id: "sess-1", code: "", title: "", history: [], report: null } as unknown as Parameters<typeof solveLoadSimulation>[0];
+      const mkReq = (label: string) => ({
+        body: 0,
+        clamps: [{ id: "c1", label: "Root", point: [0, 0, 0] as [number, number, number] }],
+        forces: [{ id: "f1", label, point: [10, 0, 0] as [number, number, number], vector: [0, 0, -25] as [number, number, number] }],
+        material: "PLA",
+        printSettings: { mode: "solid" as const },
+        quality: "fast" as const,
+        includeFields: false,
+      });
+
+      const p1 = isolatedSolve(doc, mkReq("first"), { sessionKey: "sess-1" });
+      // Wait for async staging so job 1 reaches the fake Python worker and occupies the active slot.
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      expect(received[0]!.forceLabel).toBe("first");
+
+      const p2 = isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" });
+      await new Promise((r) => setTimeout(r, 15));
+      // Same session queues a newer drag position -> stale-middle must reject immediately without running.
+      const p3 = isolatedSolve(doc, mkReq("latest"), { sessionKey: "sess-1" });
+      await expect(p2).rejects.toMatchObject({ code: "aborted", status: 499 });
+
+      // Another session queues a waiting job and aborts it before Python becomes free -> never sent to Python.
+      const ac4 = new AbortController();
+      const p4 = isolatedSolve(doc, mkReq("aborted-other"), { sessionKey: "sess-2", signal: ac4.signal });
+      await new Promise((r) => setTimeout(r, 15));
+      ac4.abort();
+      await expect(p4).rejects.toMatchObject({ code: "aborted", status: 499 });
+
+      // Finish job 1 -> Python must receive ONLY "latest" (skipping both "stale-middle" and "aborted-other").
+      respond(received[0]!.id, "first");
+      await expect(p1).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(received[1]!.forceLabel).toBe("latest");
+
+      respond(received[1]!.id, "latest");
+      await expect(p3).resolves.toMatchObject({ ok: true });
+
+      // The previously superseded "stale-middle" request must not have poisoned solveCache.
+      const pRetry = isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" });
+      await vi.waitFor(() => expect(received).toHaveLength(3));
+      expect(received[2]!.forceLabel).toBe("stale-middle");
+      respond(received[2]!.id, "stale-middle");
+      await expect(pRetry).resolves.toMatchObject({ ok: true });
+
+      // Now that "stale-middle" succeeded, repeating it hits solveCache without spawning another Python call.
+      await expect(isolatedSolve(doc, mkReq("stale-middle"), { sessionKey: "sess-1" })).resolves.toMatchObject({ ok: true });
+      expect(received).toHaveLength(3);
+    } finally {
+      (g[workerSym] as { dispose?: () => void } | undefined)?.dispose?.();
+      if (prevWorker === undefined) delete g[workerSym];
+      else g[workerSym] = prevWorker;
+      if (prevCache === undefined) delete g[cacheSym];
+      else g[cacheSym] = prevCache;
+      if (prevStaged === undefined) delete g[stagedSym];
+      else g[stagedSym] = prevStaged;
+      vi.doUnmock("node:child_process");
+      vi.doUnmock("../../shared/env");
+      vi.doUnmock("../state");
+      vi.doUnmock("../build123d/poses");
+      vi.doUnmock("../build123d/tree");
+      vi.doUnmock("../../engine/output/export");
+      vi.doUnmock("../read");
+      vi.doUnmock("../../engine/build/outputs");
+      vi.doUnmock("../mesh/meshbin");
+      vi.resetModules();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports refinement check confirmed, converged, and skipped states plus 0.15 mm³ hot-region in check_load", async () => {
+    vi.resetModules();
+    const baseResult = {
+      ok: true as const,
+      build: "b1",
+      body: 0,
+      quality: "standard" as const,
+      modelAssumption: { mode: "homogeneous_solid" as const, validated: false as const, note: "solid" },
+      reactionBalance: {
+        appliedForceN: [0, 0, -50] as [number, number, number],
+        reactionForceN: [0, 0, 50] as [number, number, number],
+        forceErrorPct: 0.001,
+        momentErrorPct: 0.002,
+        balanced: true,
+      },
+      material: {
+        id: "PLA",
+        name: "PLA",
+        E_mpa: 3300,
+        nu: 0.36,
+        yieldXyMpa: 50,
+        yieldZMpa: 26,
+        shearZMpa: 18,
+        limitMpa: 50,
+        brittle: true,
+        printed: true,
+        sustained: false,
+        notes: "",
+      },
+      metrics: {
+        maxDeflectionMm: 0.4,
+        maxDeflectionAt: [40, 0, 5] as [number, number, number],
+        p995StressMpa: 2.0,
+        hotRegionStressMpa: 36.0,
+        p95StressMpa: 1.5,
+        peakStressMpa: 92.0,
+        designStressMpa: 36.0,
+        peakAt: [5, 0, 5] as [number, number, number],
+        peakDisp: [0, 0, -0.02] as [number, number, number],
+        singularitySuspected: true,
+        refinementChecked: true,
+        referenceRatio: 1.39,
+        referenceRatioXy: 1.39,
+        limitingMode: "in_plane_tension",
+        overloadedPct: 0,
+        yieldsAtScale: 1.39,
+        maxDeflectionLimitMm: 1.0,
+        deflectionWithinTarget: true,
+        autoExaggerate: 10,
+      },
+      orientations: [],
+      bestOrientation: null,
+      clamps: [{ id: "c1", label: "Root", matchedFaces: 1, matchedAreaMm2: 100, matchedDofs: 90 }],
+      forces: [{ id: "f1", label: "Push", matchedFaces: 1, matchedAreaMm2: 50, magnitudeN: 50 }],
+      warnings: [],
+      meshStats: {
+        engine: "Netgen + NGSolve P2",
+        tets: 500,
+        nodes: 1000,
+        dofs: 3000,
+        gpCount: 2000,
+        hMm: 2.5,
+        diagMm: 80,
+        displayVertices: 600,
+        meshHit: false,
+        factorHit: false,
+        meshMs: 50,
+        assembleMs: 30,
+        factorMs: 40,
+        solveMs: 10,
+        totalMs: 130,
+      },
+    };
+    const nextMetrics = { current: { ...baseResult.metrics } as Record<string, unknown> };
+    vi.doMock("../../commands/commands", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../commands/commands")>()),
+      builtDoc: async () => ({ id: "mock-doc" }),
+    }));
+    vi.doMock("./worker", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./worker")>()),
+      simInit: async () => ({
+        ok: true,
+        build: "b1",
+        feaAvailable: true,
+        scenarios: [
+          {
+            id: "declared-1",
+            name: "Peg bend",
+            body: 0,
+            material: "PLA",
+            printSettings: { mode: "solid" as const },
+            clamps: [{ id: "c1", label: "Root", point: [0, 0, 0] }],
+            forces: [{ id: "f1", label: "Push", point: [40, 0, 5], vector: [0, 0, -50] }],
+            limits: {},
+          },
+        ],
+        printDefaults: { material: "PLA", mode: "solid" as const },
+        materials: SIM_MATERIALS,
+      }),
+      solveLoadSimulation: async () => ({ ...baseResult, metrics: { ...baseResult.metrics, ...nextMetrics.current } }),
+    }));
+
+    try {
+      const { CHECK_LOAD: mockedCheckLoad } = await import("../checks/load");
+      const docArg = {
+        current: async () => ({ id: "mock-doc" }),
+        id: () => "mock-doc",
+        link: (p: string) => p,
+        asked: new Set<string>(),
+        reader: () => ({}),
+        bring: async () => ({ error: "unused" }),
+      } as unknown as Parameters<typeof CHECK_LOAD.run>[0];
+
+      // 1. Confirmed singularity cites design stress (36.00 MPa), never misleading smaller p99.5 (2.00 MPa).
+      const confirmed = await mockedCheckLoad.run(docArg, { check_refinement: true });
+      const confirmedText = confirmed.lines.join("\n");
+      expect(confirmedText).toContain("hot-region (0.15 mm³)");
+      expect(confirmedText).toContain("mesh refinement confirmed a stress singularity");
+      expect(confirmedText).toContain("design stress (36.00 MPa)");
+
+      // 2. Converged refinement prints refinementNote.
+      nextMetrics.current = {
+        singularitySuspected: false,
+        refinementChecked: true,
+        refinementNote: "Refinement converged: peak changed 2.1% while deflection changed 0.3%.",
+      };
+      const converged = await mockedCheckLoad.run(docArg, { check_refinement: true });
+      expect(converged.lines.join("\n")).toContain("Refinement check: Refinement converged: peak changed 2.1% while deflection changed 0.3%.");
+
+      // 3. Skipped refinement prints explicit reason.
+      nextMetrics.current = {
+        singularitySuspected: false,
+        refinementChecked: false,
+        refinementNote: undefined,
+        refinementSkippedReason: "refined mesh exceeded 250000 DOF limit",
+      };
+      const skipped = await mockedCheckLoad.run(docArg, { check_refinement: true });
+      expect(skipped.lines.join("\n")).toContain("Refinement check skipped: refined mesh exceeded 250000 DOF limit");
+    } finally {
+      vi.doUnmock("../../commands/commands");
+      vi.doUnmock("./worker");
+      vi.resetModules();
+    }
   });
 
   it("keeps SIM_MATERIALS in exact field-for-field parity with build123d/supports.py MATERIAL_MECHANICAL", () => {

@@ -87,15 +87,28 @@ export_step(bracket, os.path.join(out, "wall_bracket.step"))
 tube = Cylinder(20, 80, align=(Align.CENTER, Align.CENTER, Align.MIN)) - Cylinder(15, 80, align=(Align.CENTER, Align.CENTER, Align.MIN))
 export_step(tube, os.path.join(out, "tube.step"))
 
-# 6. Plate 60x40x6 with central 30 mm bore, and plate 60x40x6 with M5 hole
+# 6. Plate 60x40x6 with central 30 mm bore, plate with M5 hole, and plate with M4 clearance hole (dia 4.2)
 plate_bore = Box(60, 40, 6, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(30, 20, -1) * Cylinder(15, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
 export_step(plate_bore, os.path.join(out, "plate_bore30.step"))
 plate_m5 = Box(60, 40, 6, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(15, 20, -1) * Cylinder(2.5, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
 export_step(plate_m5, os.path.join(out, "plate_m5.step"))
+plate_m4 = Box(60, 40, 6, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(15, 20, -1) * Cylinder(2.1, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+export_step(plate_m4, os.path.join(out, "plate_m4.step"))
 
-# 7. Small overloaded peg (dia 4 x 14 mm) on 60x60x20 mm block
+# 7. Small overloaded features: dia 4x14 peg on 60x60x20 block + 5 tiny pegs/hooks on 60x60x60 block
 peg_block = Box(60, 60, 20, align=(Align.MIN, Align.CENTER, Align.MIN)) + Pos(60, 0, 10) * Rot(0, 90, 0) * Cylinder(2.0, 14.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
 export_step(peg_block, os.path.join(out, "peg_block.step"))
+
+block60 = Box(60, 60, 60, align=(Align.MIN, Align.CENTER, Align.CENTER))
+small_feat_specs = [
+    ("peg_1p5x5", block60 + Pos(60, 0, 0) * Rot(0, 90, 0) * Cylinder(0.75, 5.0, align=(Align.CENTER, Align.CENTER, Align.MIN)), 65.0, 5.0),
+    ("peg_2x7", block60 + Pos(60, 0, 0) * Rot(0, 90, 0) * Cylinder(1.0, 7.0, align=(Align.CENTER, Align.CENTER, Align.MIN)), 67.0, 7.5),
+    ("peg_3x10", block60 + Pos(60, 0, 0) * Rot(0, 90, 0) * Cylinder(1.5, 10.0, align=(Align.CENTER, Align.CENTER, Align.MIN)), 70.0, 16.0),
+    ("hook_8x4x1", block60 + Pos(60, 0, 0) * Box(8.0, 4.0, 1.0, align=(Align.MIN, Align.CENTER, Align.CENTER)), 68.0, 4.5),
+    ("hook_10x5x1p5", block60 + Pos(60, 0, 0) * Box(10.0, 5.0, 1.5, align=(Align.MIN, Align.CENTER, Align.CENTER)), 70.0, 11.0),
+]
+for sf_name, sf_shape, _, _ in small_feat_specs:
+    export_step(sf_shape, os.path.join(out, f"{sf_name}.step"))
 
 # 8. Thin cantilevers (100 x 20 x t for t in 1.2, 2, 3, 5, 10 mm) + 100x20x4 point-load beam + 15x15x20 patch-continuity block
 for t in (1.2, 2.0, 3.0, 4.0, 5.0, 10.0):
@@ -143,7 +156,12 @@ meta = {
     "tube": _dump_faces(tube),
     "plate_bore30": _dump_faces(plate_bore),
     "plate_m5": _dump_faces(plate_m5),
+    "plate_m4": _dump_faces(plate_m4),
     "peg_block": _dump_faces(peg_block),
+    "small_features": {
+        sf_name: {"tip_x": tip_x, "force_n": force_n, "faces": _dump_faces(sf_shape)}
+        for sf_name, sf_shape, tip_x, force_n in small_feat_specs
+    },
     "screw_contacts": [_contact_reg(screw_left), _contact_reg(screw_right)],
 }
 with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as mf:
@@ -201,6 +219,7 @@ class TestFeaValidation(unittest.TestCase):
         cls.tube_step = os.path.join(cls.step_dir, "tube.step")
         cls.plate_bore_step = os.path.join(cls.step_dir, "plate_bore30.step")
         cls.plate_m5_step = os.path.join(cls.step_dir, "plate_m5.step")
+        cls.plate_m4_step = os.path.join(cls.step_dir, "plate_m4.step")
         cls.peg_step = os.path.join(cls.step_dir, "peg_block.step")
         cls.patch_block_step = os.path.join(cls.step_dir, "patch_block.step")
         cls.beam60_step = os.path.join(cls.step_dir, "beam60.step")
@@ -759,6 +778,30 @@ class TestFeaValidation(unittest.TestCase):
         self.assertLess(x_orient["referenceRatio"], 0.30)
         self.assertFalse(m["singularitySuspected"], "Peg bending must not be mislabeled as a corner singularity")
 
+        # Five tiny overloaded pegs/snap-hooks on a 60x60x60 PETG block: every one must catch overload cleanly.
+        sf_summary = []
+        for idx, (sf_name, sf_info) in enumerate(self.meta["small_features"].items()):
+            sf_step = os.path.join(self.step_dir, f"{sf_name}.step")
+            sf_faces = sf_info["faces"]
+            sf_root = [f for f in sf_faces if abs(f["bbox"][0]) < 0.01 and abs(f["bbox"][3]) < 0.01][0]
+            sf_tip = [
+                f for f in sf_faces
+                if abs(f["bbox"][0] - sf_info["tip_x"]) < 0.05 and abs(f["bbox"][3] - sf_info["tip_x"]) < 0.05
+            ][0]
+            sf_res = fea_worker.solve_request({
+                "id": 810 + idx, "stepFile": sf_step, "body": 0,
+                "clamps": [{"id": "c_r", "label": "block_back", "regions": [sf_root]}],
+                "forces": [{"id": "f_t", "label": "feat_tip", "regions": [sf_tip], "vector": [0.0, 0.0, -sf_info["force_n"]]}],
+                "material": "PETG", "quality": "standard", "includeFields": False,
+            })
+            self.assertTrue(sf_res["ok"], f"Small feature {sf_name} failed: {sf_res}")
+            self.assertTrue(sf_res["reactionBalance"]["balanced"])
+            sm = sf_res["metrics"]
+            sf_summary.append((sf_name, round(sm["hotRegionStressMpa"], 2), round(sm["peakStressMpa"], 2), round(sm["referenceRatio"], 3), sm["singularitySuspected"], sf_res["meshStats"]["dofs"]))
+            self.assertLess(sm["referenceRatio"], 0.95, f"{sf_name} missed overload: ratio={sm['referenceRatio']:.3f} (hot={sm['hotRegionStressMpa']:.2f}, peak={sm['peakStressMpa']:.2f})")
+            self.assertFalse(sm["singularitySuspected"], f"{sf_name} falsely flagged as corner singularity")
+        print(f"\n  [small features 60mm block] {sf_summary}")
+
     # -----------------------------------------------------------------------
     # 9. Finding #3: Thin cantilevers (1.2, 2, 3, 5, 10 mm) & smooth plate checkRefinement
     # -----------------------------------------------------------------------
@@ -798,6 +841,37 @@ class TestFeaValidation(unittest.TestCase):
         self.assertTrue(res_smooth["ok"], f"Smooth 3mm refinement solve failed: {res_smooth}")
         self.assertTrue(res_smooth["metrics"]["refinementChecked"])
         self.assertFalse(res_smooth["metrics"]["singularitySuspected"], f"Smooth 3 mm plate falsely flagged as singularity: {res_smooth['warnings']}")
+        self.assertIn("converged", res_smooth["metrics"].get("refinementNote", "").lower())
+        self.assertIn("no singularity confirmed", res_smooth["metrics"].get("refinementNote", "").lower())
+        self.assertFalse(any("singularity" in w.lower() for w in res_smooth["warnings"]))
+
+        # 45-deg sharp gusset toe on wall bracket: local peak refinement confirms singularity at BOTH fast and standard,
+        # and the warning cites governing designStressMpa (hot-region stress), never misleadingly telling the user to rely on tiny p99.5.
+        wb_back = _face_region(self.bracket_step, [0.0, 0.0, 35.0], [-1.0, 0.0, 0.0])
+        wb_arm = _face_region(self.bracket_step, [60.0, 0.0, 2.5], [1.0, 0.0, 0.0])
+        wb_req = {
+            "stepFile": self.bracket_step, "body": 0,
+            "clamps": [{"id": "c_back", "label": "wall_back", "regions": [wb_back]}],
+            "forces": [{"id": "f_arm", "label": "arm_end", "regions": [wb_arm], "vector": [0.0, 0.0, -49.0]}],
+            "material": "PLA", "includeFields": False, "checkRefinement": True,
+        }
+        for q_idx, qual in enumerate(("fast", "standard")):
+            r_wb = fea_worker.solve_request({**wb_req, "id": 920 + q_idx, "quality": qual})
+            self.assertTrue(r_wb["ok"], f"Wall bracket refinement ({qual}) failed: {r_wb}")
+            wm = r_wb["metrics"]
+            self.assertTrue(wm["refinementChecked"], f"{qual} refinement was not checked")
+            self.assertTrue(wm["singularitySuspected"], f"{qual} refinement missed sharp 45-deg gusset singularity")
+            design_str = f"{wm['designStressMpa']:.2f} MPa"
+            self.assertIn(design_str, wm.get("refinementNote", ""), f"{qual} refinementNote missing governing design stress {design_str}")
+            self.assertTrue(any(design_str in w for w in r_wb["warnings"]), f"{qual} warning missing governing design stress {design_str}: {r_wb['warnings']}")
+            self.assertFalse(any("Use volume-weighted p99.5" in w for w in r_wb["warnings"]))
+
+        # Skipped refinement (tight maxDofs where primary passes but refined pass exceeds DOF cap): never silently swallowed.
+        r_skip = fea_worker.solve_request({**wb_req, "id": 925, "quality": "fast", "maxDofs": 18000})
+        self.assertTrue(r_skip["ok"], f"Primary solve should still succeed when refinement exceeds cap: {r_skip}")
+        self.assertFalse(r_skip["metrics"]["refinementChecked"])
+        self.assertTrue(bool(r_skip["metrics"].get("refinementSkippedReason")))
+        self.assertTrue(any("Mesh-refinement check was skipped:" in w for w in r_skip["warnings"]))
         print(f"\n  [thin cantilevers] (t, p995, peak, err%, dofs) = {measured}; smooth3_sing={res_smooth['metrics']['singularitySuspected']}")
 
     # -----------------------------------------------------------------------
@@ -963,6 +1037,9 @@ class TestFeaValidation(unittest.TestCase):
         sup_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sup_mod)
 
+        # Fallback material table must stay 100% identical to canonical supports.MATERIAL_MECHANICAL.
+        self.assertEqual(fea_worker._FALLBACK_MATERIAL_MECHANICAL, sup_mod.MATERIAL_MECHANICAL)
+
         for mat_id, expected in sup_mod.MATERIAL_MECHANICAL.items():
             if not expected.get("supported", True):
                 with self.assertRaises(fea_worker.FeaRefusal) as ctx:
@@ -1023,7 +1100,57 @@ class TestFeaValidation(unittest.TestCase):
         })
         self.assertFalse(res_miss["ok"])
         self.assertEqual(res_miss["code"], "unmatched_clamp")
-        print(f"\n  [contact screw clamp] area={res_contact['clamps'][0]['matchedAreaMm2']:.1f} mm^2, defl_ratio={ratio:.2f}x")
+
+        # Through-screw in 60x40x6 plate (dia 4.2 hole at (15,20)): underside z=0 must NOT be clamped
+        # for either composite head+shank `boxes` or a tight single bbox (bore ~79 mm^2 + head seat ~60 mm^2).
+        m4_faces = self.meta["plate_m4"]
+        m4_end = [f for f in m4_faces if abs(f["bbox"][0] - 60.0) < 0.01 and abs(f["bbox"][3] - 60.0) < 0.01][0]
+        head_bb = [10.75, 15.75, 6.0, 19.25, 24.25, 10.0]
+        shank_bb = [13.0, 18.0, -4.0, 17.0, 22.0, 6.0]
+        flush_bb = [10.75, 15.75, 0.0, 19.25, 24.25, 10.0]
+        short_bb = [10.75, 15.75, 0.5, 19.25, 24.25, 10.0]
+        plate_areas = {}
+        for p_idx, (lbl, reg) in enumerate((
+            ("composite", {"kind": "contact", "center": [15.0, 20.0, 3.0], "bbox": [10.75, 15.75, -4.0, 19.25, 24.25, 10.0], "boxes": [head_bb, shank_bb]}),
+            ("composite_extra_miss", {"kind": "contact", "center": [15.0, 20.0, 3.0], "boxes": [head_bb, shank_bb, [13.0, 18.0, -20.0, 17.0, 22.0, -10.0]]}),
+            ("single_flush", {"kind": "contact", "center": [15.0, 20.0, 5.0], "bbox": flush_bb}),
+            ("single_short", {"kind": "contact", "center": [15.0, 20.0, 5.0], "bbox": short_bb}),
+        )):
+            rp = fea_worker.solve_request({
+                "id": 1410 + p_idx, "stepFile": self.plate_m4_step, "body": 0,
+                "clamps": [{"id": "c_scr", "label": lbl, "regions": [reg]}],
+                "forces": [{"id": "f_end", "label": "far_end", "regions": [m4_end], "vector": [0.0, 0.0, -20.0]}],
+                "material": "PETG", "quality": "standard", "includeFields": False,
+            })
+            self.assertTrue(rp["ok"], f"Plate screw clamp ({lbl}) failed: {rp}")
+            self.assertTrue(rp["reactionBalance"]["balanced"])
+            cl_sum = rp["clamps"][0]
+            plate_areas[lbl] = cl_sum["matchedAreaMm2"]
+            # Exactly 2 faces (bore + top head seat) — underside face z=0 is excluded.
+            self.assertEqual(cl_sum["matchedFaces"], 2, f"{lbl} clamped unexpected faces: {cl_sum}")
+            self.assertGreater(cl_sum["matchedAreaMm2"], 100.0)
+            self.assertLess(cl_sum["matchedAreaMm2"], 185.0)
+
+        # Composite contact load also succeeds and skips any grazing contact cleanly; all-miss composite refuses.
+        rp_load = fea_worker.solve_request({
+            "id": 1420, "stepFile": self.plate_m4_step, "body": 0,
+            "clamps": [{"id": "c_end", "label": "far_end", "regions": [m4_end]}],
+            "forces": [{"id": "f_scr", "label": "screw_load", "regions": [{"kind": "contact", "center": [15.0, 20.0, 3.0], "boxes": [head_bb, shank_bb]}], "vector": [0.0, 0.0, -20.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(rp_load["ok"], f"Composite screw load failed: {rp_load}")
+        self.assertTrue(rp_load["reactionBalance"]["balanced"])
+        self.assertEqual(rp_load["forces"][0]["matchedFaces"], 2)
+
+        rp_miss = fea_worker.solve_request({
+            "id": 1421, "stepFile": self.plate_m4_step, "body": 0,
+            "clamps": [{"id": "c_miss", "label": "all_miss", "regions": [{"kind": "contact", "center": [500, 500, 500], "boxes": [[495, 495, 495, 505, 505, 505], [498, 498, 480, 502, 502, 495]]}]}],
+            "forces": [{"id": "f_end", "label": "far_end", "regions": [m4_end], "vector": [0.0, 0.0, -20.0]}],
+            "material": "PETG", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(rp_miss["ok"])
+        self.assertEqual(rp_miss["code"], "unmatched_clamp")
+        print(f"\n  [contact screw clamp] bracket_area={res_contact['clamps'][0]['matchedAreaMm2']:.1f} mm^2, defl_ratio={ratio:.2f}x, plate_m4={plate_areas}")
 
     # -----------------------------------------------------------------------
     # 15. Finding #17: E-independent factorization & bounded factor cache RSS

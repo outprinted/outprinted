@@ -53,15 +53,29 @@ function summarizeResult(name: string, r: SimResult, limits?: SimScenario["limit
   const lines: string[] = [
     `[${name}] ${r.material.name} · homogeneous solid${r.material.sustained ? " · sustained creep derating" : ""}`,
     `- Deflection: ${m.maxDeflectionMm.toFixed(3)} mm at ${formatPoint(m.maxDeflectionAt)} (${defNote})`,
-    `- Stress (vol-weighted p99.5): ${m.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · hot-region (2 mm³): ${hotRegion.toFixed(2)} MPa` : ""} · peak: ${m.peakStressMpa.toFixed(2)} MPa at ${formatPoint(m.peakAt)} (solid ref ${r.material.limitMpa} MPa — ${ratioNote}${targetNote})`,
+    `- Stress (vol-weighted p99.5): ${m.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · hot-region (0.15 mm³): ${hotRegion.toFixed(2)} MPa` : ""} · peak: ${m.peakStressMpa.toFixed(2)} MPa at ${formatPoint(m.peakAt)} (solid ref ${r.material.limitMpa} MPa — ${ratioNote}${targetNote})`,
     `- Reaction equilibrium: ΔF ${rb.forceErrorPct.toFixed(3)}%, ΔM ${rb.momentErrorPct.toFixed(3)}% (${rb.balanced ? "balanced" : "drift > 0.1%"})`,
   ];
-  if (m.singularitySuspected) {
-    const spikeBase = showHotRegion ? hotRegion : m.p995StressMpa;
-    const spikeLabel = showHotRegion ? "hot-region" : "p99.5";
+  const useHotRegionRatio = showHotRegion && m.peakStressMpa / Math.max(hotRegion, 0.01) > 1.5;
+  const spikeBase = useHotRegionRatio ? hotRegion : m.p995StressMpa;
+  const spikeLabel = useHotRegionRatio ? "hot-region" : "p99.5";
+  if (m.refinementChecked) {
+    if (m.singularitySuspected) {
+      lines.push(
+        `- Sharp corner advisory: mesh refinement confirmed a stress singularity — raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}x ${spikeLabel}; use design stress (${m.designStressMpa.toFixed(2)} MPa) and add a fillet near ${formatPoint(m.peakAt)}.${m.refinementNote ? ` ${m.refinementNote}` : ""}`,
+      );
+    } else {
+      lines.push(
+        `- Refinement check: ${m.refinementNote ?? `converged (no mesh singularity confirmed; design stress ${m.designStressMpa.toFixed(2)} MPa).`}`,
+      );
+    }
+  } else if (m.singularitySuspected) {
     lines.push(
-      `- Sharp corner advisory: raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}x ${spikeLabel}${m.refinementChecked ? " (confirmed by mesh refinement)" : ""} — add a fillet near ${formatPoint(m.peakAt)} rather than chasing corner mesh stress.`,
+      `- Sharp corner advisory: raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}x ${spikeLabel} — add a fillet near ${formatPoint(m.peakAt)} rather than chasing corner mesh stress.`,
     );
+  }
+  if (m.refinementSkippedReason) {
+    lines.push(`- Refinement check skipped: ${m.refinementSkippedReason}`);
   }
   if (r.orientations.length) {
     const ranked = r.orientations.map(

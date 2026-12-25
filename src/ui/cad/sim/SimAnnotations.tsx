@@ -3,7 +3,7 @@ import { type PointerEvent, type RefObject, useEffect, useRef, useState } from "
 import { cn } from "@platform/ui/utils.ts";
 import type { SimClamp, SimForce, SimResult, SimScenario, Vec3 } from "../../../cad/sim/types";
 import type { Place } from "../Handles";
-import { scaleVec, solvedForceMagnitude, vecLength, type LiveMetrics } from "./simMath";
+import { describeForceFootprint, scaleVec, solvedForceMagnitude, vecLength, type LiveMetrics } from "./simMath";
 import type { SimViewportHandle, SurfaceHit } from "./simView";
 
 /**
@@ -67,6 +67,7 @@ interface MoveDrag {
 
 const ARROW_MIN_PX = 56;
 const ARROW_MAX_PX = 128;
+const MOVE_PREVIEW_THROTTLE_MS = 90;
 
 function clampAnchor(c: SimClamp): Vec3 | null {
   return c.point ?? c.regions?.[0]?.center ?? null;
@@ -380,7 +381,7 @@ export function SimAnnotations({
     if (!hit) return;
     d.lastHit = hit;
     const now = performance.now();
-    if (now - d.lastPreviewAt > 180) {
+    if (now - d.lastPreviewAt >= MOVE_PREVIEW_THROTTLE_MS) {
       d.lastPreviewAt = now;
       onMoveForcePreview(fc.id, hit);
     }
@@ -395,7 +396,12 @@ export function SimAnnotations({
     if (d.lastHit) onMoveForceCommit(fc.id, d.lastHit);
   };
 
-  const editingForce = editingForceId ? scenario.forces.find((f) => f.id === editingForceId) ?? null : null;
+  const editingForceIdx = editingForceId ? scenario.forces.findIndex((f) => f.id === editingForceId) : -1;
+  const editingForce = editingForceIdx >= 0 ? scenario.forces[editingForceIdx]! : null;
+  const editingSolvedForce = editingForce
+    ? result?.forces.find((rf) => rf.id === editingForce.id) ?? result?.forces[editingForceIdx]
+    : undefined;
+  const editingFootprint = editingForce ? describeForceFootprint(editingForce, editingSolvedForce) : null;
   const overloaded = !!live && live.referenceRatio < 1;
 
   return (
@@ -634,6 +640,11 @@ export function SimAnnotations({
               Flip ±
             </button>
           </div>
+          {editingFootprint && (
+            <div className="font-mono text-[10.5px] text-dim" data-testid="sim-edit-force-footprint">
+              Footprint: {editingFootprint}
+            </div>
+          )}
           <div className="flex flex-wrap gap-1">
             {AXES.map((ax) => (
               <button

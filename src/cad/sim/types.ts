@@ -12,6 +12,7 @@ export interface SimRegion {
   normal?: Vec3;
   area?: number;
   bbox?: [number, number, number, number, number, number];
+  boxes?: [number, number, number, number, number, number][];
 }
 
 export interface SimClamp {
@@ -163,6 +164,8 @@ export interface SimResult {
     peakDisp: Vec3;
     singularitySuspected: boolean;
     refinementChecked: boolean;
+    refinementNote?: string;
+    refinementSkippedReason?: string;
     referenceRatio: number;
     referenceRatioXy: number;
     requiredSafetyFactor?: number;

@@ -102,6 +102,9 @@ export function decodeSimFields(fields: SimResultFields): DecodedSimFields {
   };
 }
 
+/** Physical hot-region integration volume cutoff (mm³); matches `build123d/fea/worker.py`. */
+const HOT_REGION_VOL_MM3 = 0.15;
+
 /**
  * 256-entry RGB colormap (linear [0..1] for Three.js vertex colors) designed
  * for dark studio viewports: cobalt blue -> cyan -> emerald -> gold -> crimson.
@@ -386,13 +389,13 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       peakStressMpa = 0;
     }
 
-    // 3. Volume-weighted p99.5, physical 2 mm³ hot-region stress, and p95 across integration points.
+    // 3. Volume-weighted p99.5, physical 0.15 mm³ hot-region stress, and p95 across integration points.
     let totalVol = 0;
     for (let q = 0; q < G; q++) {
       const w = gpWeights[q]!;
       if (w > 0) totalVol += w;
     }
-    const qDesign = 1 - Math.min(0.005, 2.0 / Math.max(totalVol, 1e-6));
+    const qDesign = 1 - Math.min(0.005, HOT_REGION_VOL_MM3 / Math.max(totalVol, 1e-6));
     const p995StressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, 0.995) : 0;
     const hotRegionStressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, qDesign) : 0;
     const p95StressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, 0.95) : 0;
@@ -534,6 +537,14 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
         ? Math.round(firstMag * curScale0 * referenceRatio)
         : null;
 
+    const peakGpWeight = peakIdx >= 0 ? (gpWeights[peakIdx] ?? 0) : 0;
+    const spikeBase = peakGpWeight >= 0.8 * HOT_REGION_VOL_MM3 ? p995StressMpa : hotRegionStressMpa;
+    const yieldXy = result.material.yieldXyMpa ?? result.material.limitMpa;
+    const singlePassSingularity =
+      peakStressMpa > Math.max(3.0, 0.12 * yieldXy) && peakStressMpa / Math.max(spikeBase, 1e-6) > 2.2;
+    const scalesUnit = forceScales.every((s) => Math.abs(s - 1) < 1e-4);
+    const singularitySuspected = m.refinementChecked && scalesUnit ? m.singularitySuspected : singlePassSingularity;
+
     return {
       maxDeflectionMm,
       maxDeflectionAt,
@@ -552,7 +563,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       yieldsAtScale: referenceRatio,
       yieldsAtLoadN,
       deflectionWithinTarget: maxDeflectionMm <= m.maxDeflectionLimitMm,
-      singularitySuspected: peakStressMpa > 1e-6 && peakStressMpa / Math.max(hotRegionStressMpa, 1e-6) > 2.2,
+      singularitySuspected,
       orientations,
       bestOrientation,
     };
@@ -672,6 +683,39 @@ export function solvedForceMagnitude(force: SimForce, idx: number, result: SimRe
   return matched && matched.magnitudeN > 0 ? matched.magnitudeN : vecLength(force.vector);
 }
 
+/** Signed live scale for `newVector` against `solvedMag`, preserving sign across mid-solve reversals (e.g. Flip ±). */
+export function commitForceScale(currentScale: number, newVector: Vec3, solvedMag: number): number {
+  const curSign = currentScale < 0 ? -1 : 1;
+  return curSign * (vecLength(newVector) / solvedMag);
+}
+
+/** Format a solved force's actual loaded footprint area and distribution mode for HUD and popover transparency. */
+export function describeForceFootprint(
+  force: SimForce | undefined,
+  solved: SimResult["forces"][number] | undefined,
+): string | null {
+  if (!solved || !Number.isFinite(solved.matchedAreaMm2) || solved.matchedAreaMm2 <= 0) return null;
+  const area = solved.matchedAreaMm2;
+  const areaStr = area >= 10 ? `${Math.round(area)} mm²` : `${area.toFixed(1)} mm²`;
+  let mode: string;
+  if (force?.faceIds?.length) {
+    mode = solved.matchedFaces > 1 ? `${solved.matchedFaces} whole faces` : "whole face";
+  } else if (force?.regions?.length) {
+    if (force.regions.every((r) => r.kind === "face")) {
+      mode = solved.matchedFaces > 1 ? `${solved.matchedFaces} whole faces` : "whole face";
+    } else if (force.regions.some((r) => r.kind === "contact")) {
+      mode = "contact patch";
+    } else if (force.regions.some((r) => r.kind === "face")) {
+      mode = "face + patch";
+    } else {
+      mode = "localized patch";
+    }
+  } else {
+    mode = "localized patch";
+  }
+  return `${areaStr} (${mode})`;
+}
+
 /** Move a force anchor onto `(point, normal)`, preserving its existing vector while nudged on the same/parallel face. */
 export function moveForceAnchor(force: SimForce, point: Vec3, normal: Vec3): SimForce {
   const mag = vecLength(force.vector) || 50;
@@ -713,7 +757,7 @@ export function formatSimPrompt(kind: "explain" | "strengthen", scenario: SimSce
     `Stress estimate "${scenario.name}" (${result.material.name}, ${result.modelAssumption.note}):`,
     `- Clamps: ${clamps || "none"} · Forces: ${forces || "none"}`,
     `- Max deflection: ${live.maxDeflectionMm.toFixed(3)} mm (advisory target ${result.metrics.maxDeflectionLimitMm} mm)`,
-    `- Volume-weighted p99.5 stress: ${live.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · Hot-region (2 mm³): ${live.hotRegionStressMpa.toFixed(2)} MPa` : ""} · Peak: ${live.peakStressMpa.toFixed(2)} MPa at (${pt}) mm (solid reference ${result.material.limitMpa} MPa, ${live.limitingMode})`,
+    `- Volume-weighted p99.5 stress: ${live.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · Hot-region (0.15 mm³): ${live.hotRegionStressMpa.toFixed(2)} MPa` : ""} · Peak: ${live.peakStressMpa.toFixed(2)} MPa at (${pt}) mm (solid reference ${result.material.limitMpa} MPa, ${live.limitingMode})`,
     `- Solid reference ratio: ${live.referenceRatio.toFixed(2)}x${live.referenceRatio < 1 ? ` (overloaded vs solid reference by ~${live.overloadLoadPct}%)` : ""}${targetSuffix}`,
     `- Solver reaction equilibrium: ΔF ${rb.forceErrorPct.toFixed(2)}%, ΔM ${rb.momentErrorPct.toFixed(2)}%`,
     ...(best ? [`- Strongest print axis: ${best.label} (interlayer ref ratio ${best.referenceRatio.toFixed(2)}x, tension ${best.interlayerTensionMpa.toFixed(1)} MPa, shear ${best.interlayerShearMpa.toFixed(1)} MPa)`] : []),

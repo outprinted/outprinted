@@ -170,11 +170,26 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface RequestOptions {
+  signal?: AbortSignal;
+  sessionKey?: string;
+}
+
+interface QueuedJob {
+  payload: Record<string, unknown>;
+  sessionKey?: string;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  resolve: (v: Record<string, unknown>) => void;
+  reject: (e: Error) => void;
+}
+
 class FeaWorker {
   private proc: ChildProcess | null = null;
   private nextId = 1;
   private pending = new Map<number, Pending>();
-  private queue: Promise<void> = Promise.resolve();
+  private activeJob: QueuedJob | null = null;
+  private waiting: QueuedJob[] = [];
 
   private start(): ChildProcess {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.proc;
@@ -230,11 +245,43 @@ class FeaWorker {
     return child;
   }
 
-  request(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const run = async () => {
+  private pump(): void {
+    if (this.activeJob) return;
+    while (this.waiting.length > 0) {
+      const job = this.waiting.shift()!;
+      if (job.signal && job.onAbort) {
+        job.signal.removeEventListener("abort", job.onAbort);
+        job.onAbort = undefined;
+      }
+      if (job.signal?.aborted) {
+        job.reject(new FeaWorkerError("Simulation request aborted", "aborted", 499));
+        continue;
+      }
+      this.activeJob = job;
+      void this.runJob(job);
+      return;
+    }
+  }
+
+  private async runJob(job: QueuedJob): Promise<void> {
+    let settled = false;
+    const settleResolve = (v: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      job.resolve(v);
+    };
+    const settleReject = (e: Error) => {
+      if (settled) return;
+      settled = true;
+      job.reject(e);
+    };
+    // Detach the caller immediately on abort while letting Python finish its active solve so warm mesh/LU caches stay intact.
+    const onActiveAbort = () => settleReject(new FeaWorkerError("Simulation request aborted", "aborted", 499));
+    job.signal?.addEventListener("abort", onActiveAbort, { once: true });
+    try {
       const child = this.start();
       const id = this.nextId++;
-      return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const msg = await new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
           try {
@@ -246,20 +293,69 @@ class FeaWorker {
           reject(new FeaWorkerError("simulation timed out — try a simpler geometry or Fast quality", "solver_limit", 400));
         }, WORKER_TIMEOUT_MS);
         this.pending.set(id, { resolve, reject, timer });
-        child.stdin!.write(`${JSON.stringify({ ...payload, id })}\n`);
+        child.stdin!.write(`${JSON.stringify({ ...job.payload, id })}\n`);
       });
-    };
-    const next = this.queue.then(run, run);
-    this.queue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+      settleResolve(msg);
+    } catch (e) {
+      settleReject(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      job.signal?.removeEventListener("abort", onActiveAbort);
+      if (this.activeJob === job) {
+        this.activeJob = null;
+        this.pump();
+      }
+    }
+  }
+
+  request(payload: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>> {
+    const signal = opts?.signal;
+    const sessionKey = opts?.sessionKey;
+    if (signal?.aborted) {
+      return Promise.reject(new FeaWorkerError("Simulation request aborted", "aborted", 499));
+    }
+    if (sessionKey) {
+      for (let i = this.waiting.length - 1; i >= 0; i--) {
+        const queued = this.waiting[i]!;
+        if (queued.sessionKey !== sessionKey) continue;
+        this.waiting.splice(i, 1);
+        if (queued.signal && queued.onAbort) {
+          queued.signal.removeEventListener("abort", queued.onAbort);
+          queued.onAbort = undefined;
+        }
+        queued.reject(new FeaWorkerError("Superseded by a newer simulation request", "aborted", 499));
+      }
+    }
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const job: QueuedJob = { payload, sessionKey, signal, resolve, reject };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.waiting.indexOf(job);
+          if (idx >= 0) {
+            this.waiting.splice(idx, 1);
+            job.onAbort = undefined;
+            job.reject(new FeaWorkerError("Simulation request aborted", "aborted", 499));
+          }
+        };
+        job.onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.waiting.push(job);
+      this.pump();
+    });
   }
 
   dispose(): void {
     const child = this.proc;
     this.proc = null;
+    this.activeJob = null;
+    const queued = this.waiting.splice(0, this.waiting.length);
+    for (const job of queued) {
+      if (job.signal && job.onAbort) {
+        job.signal.removeEventListener("abort", job.onAbort);
+        job.onAbort = undefined;
+      }
+      job.reject(new FeaWorkerError("FEA worker disposed", "worker_exit", 500));
+    }
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
       p.reject(new FeaWorkerError("FEA worker disposed", "worker_exit", 500));
@@ -276,13 +372,13 @@ class FeaWorker {
   }
 }
 
-const worker = perProcess("cad-fea-worker-v2", () => {
+const worker = perProcess("cad-fea-worker-v3", () => {
   const w = new FeaWorker();
   onStop(() => w.dispose());
   process.once("exit", () => w.dispose());
   return w;
 });
-const solveCache = perProcess("cad-fea-results-v2", () => memo<string, Promise<SimResult>>({ most: 32 }));
+const solveCache = perProcess("cad-fea-results-v3", () => memo<string, SimResult>({ most: 32 }));
 
 async function collectBytes(body: Uint8Array | string | ReadableStream<Uint8Array>): Promise<Uint8Array> {
   if (body instanceof Uint8Array) return body;
@@ -604,7 +700,10 @@ export async function simInit(doc: BuildState): Promise<SimInitResponse> {
 }
 
 /** Solve one load simulation on `doc`'s built B-rep STEP solid using the isolated Netgen/NGSolve worker. */
-export async function solveLoadSimulation(doc: BuildState, req: SimSolveRequest): Promise<SimResult> {
+export async function solveLoadSimulation(doc: BuildState, req: SimSolveRequest, opts?: RequestOptions): Promise<SimResult> {
+  if (opts?.signal?.aborted) {
+    throw new FeaWorkerError("Simulation request aborted", "aborted", 499);
+  }
   if (!req.clamps.length) {
     throw new FeaWorkerError("At least one clamp is required to constrain rigid-body motion.", "underconstrained", 400);
   }
@@ -623,6 +722,9 @@ export async function solveLoadSimulation(doc: BuildState, req: SimSolveRequest)
   }
 
   const staged = await stageStepAndFaces(doc);
+  if (opts?.signal?.aborted) {
+    throw new FeaWorkerError("Simulation request aborted", "aborted", 499);
+  }
   const shown = onScreen(doc).shown!;
   const made = madeOf(shown);
   const stepSolidIndex = made?.stepOrder?.[req.body] ?? req.body;
@@ -651,8 +753,14 @@ export async function solveLoadSimulation(doc: BuildState, req: SimSolveRequest)
   };
 
   const cacheKey = createHash("sha256").update(JSON.stringify({ build: staged.build, ...payload })).digest("hex");
-  return solveCache.get(cacheKey, async () => {
-    const raw = await worker.request(payload);
-    return { ...(raw as unknown as SimResult), build: staged.build };
-  });
+  const cached = solveCache.peek(cacheKey);
+  if (cached) return solveCache.get(cacheKey, () => cached.value);
+  const raw = await worker.request(payload, opts);
+  const result: SimResult = { ...(raw as unknown as SimResult), build: staged.build };
+  // Only cache non-aborted completions so canceled/superseded drag previews never poison solveCache.
+  solveCache.get(cacheKey, () => result);
+  if (opts?.signal?.aborted) {
+    throw new FeaWorkerError("Simulation request aborted", "aborted", 499);
+  }
+  return result;
 }

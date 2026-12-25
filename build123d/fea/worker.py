@@ -30,11 +30,13 @@ except Exception:
 
 DEFAULT_MAX_DOFS = int(os.environ.get("FEA_MAX_DOFS", "250000"))
 DEFAULT_TIMEOUT_S = float(os.environ.get("FEA_TIMEOUT_S", "60.0"))
+HOT_REGION_VOL_MM3 = 0.15
 MESH_CACHE_LIMIT = 4
 _FACTOR_CACHE_MAX = 2
 _LARGE_DOF_THRESHOLD = 60_000
 
 _MESH_CACHE: OrderedDict = OrderedDict()
+_SOLID_CACHE: OrderedDict = OrderedDict()
 _FACTOR_CACHE: OrderedDict = OrderedDict()
 _STEP_STAT_CACHE: dict = {}  # (path, mtime_ns, size) -> sha256 hex
 _MATERIAL_CATALOG_CACHE = None
@@ -60,7 +62,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "id": "PLA",
         "name": "PLA",
         "E_mpa": 3300.0,
-        "nu": 0.36,
+        "nu": 0.35,
         "yield_xy_mpa": 50.0,
         "yield_z_mpa": 26.0,
         "shear_z_mpa": 18.0,
@@ -74,7 +76,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "id": "PETG",
         "name": "PETG",
         "E_mpa": 2100.0,
-        "nu": 0.38,
+        "nu": 0.37,
         "yield_xy_mpa": 42.0,
         "yield_z_mpa": 27.0,
         "shear_z_mpa": 19.0,
@@ -82,13 +84,13 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "sustained_factor": 0.55,
         "printed": True,
         "supported": True,
-        "notes": "More ductile with stronger interlayer adhesion than PLA; ~55% sustained-load capacity.",
+        "notes": "More ductile with stronger interlayer adhesion than PLA; moderate stiffness and ~55% sustained-load capacity.",
     },
     "ABS": {
         "id": "ABS",
         "name": "ABS",
         "E_mpa": 2200.0,
-        "nu": 0.35,
+        "nu": 0.36,
         "yield_xy_mpa": 40.0,
         "yield_z_mpa": 22.0,
         "shear_z_mpa": 16.0,
@@ -102,7 +104,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "id": "ASA",
         "name": "ASA",
         "E_mpa": 2150.0,
-        "nu": 0.35,
+        "nu": 0.36,
         "yield_xy_mpa": 42.0,
         "yield_z_mpa": 23.0,
         "shear_z_mpa": 17.0,
@@ -116,7 +118,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "id": "PC-ABS",
         "name": "PC-ABS",
         "E_mpa": 2400.0,
-        "nu": 0.36,
+        "nu": 0.37,
         "yield_xy_mpa": 45.0,
         "yield_z_mpa": 27.0,
         "shear_z_mpa": 19.0,
@@ -154,6 +156,20 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "supported": True,
         "notes": "High-strength engineering thermoplastic with ~65% sustained-load capacity.",
     },
+    "TPU": {
+        "id": "TPU",
+        "name": "TPU (Elastomer)",
+        "E_mpa": 40.0,
+        "nu": 0.48,
+        "yield_xy_mpa": 25.0,
+        "yield_z_mpa": 20.0,
+        "shear_z_mpa": 14.0,
+        "brittle": False,
+        "sustained_factor": 0.50,
+        "printed": True,
+        "supported": False,
+        "notes": "Elastomeric TPU undergoes large nonlinear hyperelastic strain and is out of scope for linear-elastic FEA.",
+    },
     "ALUMINUM": {
         "id": "ALUMINUM",
         "name": "6061-T6 Aluminum",
@@ -166,7 +182,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "sustained_factor": 1.0,
         "printed": False,
         "supported": True,
-        "notes": "Isotropic wrought 6061-T6 aluminum alloy.",
+        "notes": "Isotropic wrought 6061-T6 aluminum alloy (no layer anisotropy or room-temperature creep knockdown).",
     },
     "STEEL": {
         "id": "STEEL",
@@ -180,7 +196,7 @@ _FALLBACK_MATERIAL_MECHANICAL = {
         "sustained_factor": 1.0,
         "printed": False,
         "supported": True,
-        "notes": "Isotropic structural mild steel.",
+        "notes": "Isotropic mild structural steel (no layer anisotropy or room-temperature creep knockdown).",
     },
 }
 
@@ -744,6 +760,15 @@ def load_step_solid(step_file: str, step_solid_index, expected_bbox):
     if diag <= 1e-6:
         raise FeaRefusal("mesh_failed", "Selected solid has degenerate bounding box.")
 
+    edge_lens = [float(e.mass) for e in solid.edges if float(e.mass) > 0.3]
+    min_edge = min(edge_lens) if edge_lens else diag
+    min_face_span = diag
+    for rec in face_records:
+        fbb = rec["bbox"]
+        for span in (abs(fbb[3] - fbb[0]), abs(fbb[4] - fbb[1]), abs(fbb[5] - fbb[2])):
+            if 0.3 < span < min_face_span:
+                min_face_span = span
+
     return {
         "solid": solid,
         "solidIndex": chosen_idx,
@@ -752,7 +777,25 @@ def load_step_solid(step_file: str, step_solid_index, expected_bbox):
         "diag": diag,
         "volume": vol,
         "surfaceArea": max(total_area, 1e-6),
+        "minEdge": min_edge,
+        "minFaceSpan": min_face_span,
     }
+
+
+def _get_solid_info_cached(step_file: str, step_solid_index, expected_bbox):
+    """Read-only cached solid topology for pre-mesh hint detection without re-parsing STEP on hits."""
+    if not step_file or not os.path.isfile(step_file):
+        raise FeaRefusal("invalid_input", f"STEP file does not exist: {step_file}")
+    step_hash = _file_sha256(step_file)
+    exp_key = tuple(round(float(v), 2) for v in expected_bbox) if expected_bbox is not None else None
+    skey = (step_hash, step_solid_index, exp_key)
+    cached = _SOLID_CACHE.get(skey)
+    if cached is not None:
+        _SOLID_CACHE.move_to_end(skey)
+        return cached
+    info = load_step_solid(step_file, step_solid_index, expected_bbox)
+    _cache_put(_SOLID_CACHE, skey, info, MESH_CACHE_LIMIT)
+    return info
 
 
 def _parse_faceid_center(fid: str):
@@ -825,30 +868,112 @@ def _default_point_radius(diag: float) -> float:
     return max(1.5, min(5.0, 0.05 * diag))
 
 
-def _has_localized_patch(clamps, forces) -> bool:
-    for it in list(clamps) + list(forces):
-        r_item = it.get("radius")
-        if r_item is not None and float(r_item or 0.0) > 0.0:
-            return True
-        regions = it.get("regions") or []
-        if not it.get("faceIds") and not regions and it.get("point") is not None:
-            return True
+def _contact_region_boxes(reg: dict):
+    """Extract one or more contact bounding boxes from a `kind == 'contact'` region."""
+    raw_boxes = reg.get("boxes")
+    out = []
+    if isinstance(raw_boxes, list):
+        for b in raw_boxes:
+            if isinstance(b, (list, tuple)) and len(b) == 6:
+                out.append(b)
+    if not out:
+        bb = reg.get("bbox")
+        if bb is not None and len(bb) == 6:
+            out.append(bb)
+    return out
+
+
+def _collect_loaded_faces_premesh(forces, solid_info, mesh_face_lookup):
+    """Best-effort pre-mesh lookup of B-rep face records targeted by forces for small-feature meshing."""
+    faces = solid_info["faces"]
+    diag = solid_info["diag"]
+    by_name = {rec["name"]: rec for rec in faces}
+    surf_tol = max(1.5, 0.02 * diag)
+    seen = {}
+
+    def add_rec(rec):
+        if rec is not None and rec["index"] not in seen:
+            seen[rec["index"]] = rec
+
+    def add_point_faces(pt, radius=None):
+        if pt is None or len(pt) != 3:
+            return
+        vtx = occ.Vertex((float(pt[0]), float(pt[1]), float(pt[2])))
+        reach = max(surf_tol, float(radius)) if (radius is not None and float(radius) > 0.0) else surf_tol
+        best_d = float("inf")
+        cands = []
+        for rec in faces:
+            d = float(rec["face"].Distance(vtx))
+            if d < best_d:
+                best_d = d
+            if d <= reach:
+                cands.append((d, rec))
+        if best_d <= surf_tol:
+            for _, rec in cands:
+                add_rec(rec)
+
+    for item in forces:
+        r_raw = item.get("radius")
+        r_item = float(r_raw) if (r_raw is not None and float(r_raw) > 0.0) else None
+        face_ids = item.get("faceIds") or []
+        regions = item.get("regions") or []
+
+        for fid in face_ids:
+            fid_s = str(fid).strip()
+            if not fid_s:
+                continue
+            if fid_s in by_name:
+                add_rec(by_name[fid_s])
+                continue
+            meta = mesh_face_lookup.get(fid_s)
+            if meta is not None and meta.get("center") is not None:
+                add_rec(
+                    _match_single_face_target(
+                        faces, diag, meta["center"], normal=meta.get("normal"), area=meta.get("area"), bbox=meta.get("bbox")
+                    )
+                )
+                continue
+            pc = _parse_faceid_center(fid_s)
+            if pc is not None:
+                add_point_faces(pc.tolist(), radius=r_item)
+
         for reg in regions:
             if not isinstance(reg, dict):
                 continue
-            if reg.get("kind") in ("point", "contact"):
-                return True
-            if reg.get("radius") is not None and float(reg.get("radius") or 0.0) > 0.0:
-                return True
-    return False
+            kind = reg.get("kind", "face")
+            r_reg_raw = reg.get("radius")
+            r_eff = float(r_reg_raw) if (r_reg_raw is not None and float(r_reg_raw) > 0.0) else r_item
+            if kind == "face" and reg.get("center") is not None and len(reg["center"]) == 3:
+                add_rec(
+                    _match_single_face_target(
+                        faces, diag, reg["center"], normal=reg.get("normal"), area=reg.get("area"), bbox=reg.get("bbox")
+                    )
+                )
+            elif kind == "contact":
+                boxes = _contact_region_boxes(reg)
+                if boxes:
+                    for sub_bb in boxes:
+                        contained, clipped, _ = _match_contact_box(faces, diag, sub_bb)
+                        for rec in contained + clipped:
+                            add_rec(rec)
+                elif reg.get("center") is not None:
+                    add_point_faces(reg["center"], radius=r_eff)
+            elif kind == "point" and reg.get("center") is not None:
+                add_point_faces(reg["center"], radius=r_eff)
+
+        if not face_ids and not regions and item.get("point") is not None:
+            add_point_faces(item["point"], radius=r_item)
+
+    return list(seen.values())
 
 
-def _collect_refinement_hints(clamps, forces, solid_info, quality: str, maxh_override=None):
-    """Collect local (x, y, z, h) refinement hints for localized circular and contact patches."""
+def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, quality: str, maxh_override=None):
+    """Collect local (x, y, z, h) RestrictH hints and small-feature face maxh targets."""
     diag = solid_info["diag"]
     base_maxh, _, _, _ = _select_maxh(solid_info, quality, maxh_override=maxh_override)
     r_default = _default_point_radius(diag)
     hints = []
+    face_maxh_map = {}
 
     def maybe_add(pt, r_val, explicit: bool):
         if pt is None or len(pt) != 3 or r_val <= 0.0:
@@ -883,15 +1008,16 @@ def _collect_refinement_hints(clamps, forces, solid_info, quality: str, maxh_ove
                     else:
                         maybe_add(pt, r_default, explicit=False)
                 elif kind == "contact":
-                    bb = reg.get("bbox")
-                    if bb is not None and len(bb) == 6:
-                        spans = [abs(float(bb[3]) - float(bb[0])), abs(float(bb[4]) - float(bb[1])), abs(float(bb[5]) - float(bb[2]))]
-                        pos_spans = [s for s in spans if s > 1e-3]
-                        c_pt = reg.get("center") or [0.5 * (bb[0] + bb[3]), 0.5 * (bb[1] + bb[4]), 0.5 * (bb[2] + bb[5])]
-                        if pos_spans:
-                            r_box = 0.5 * min(pos_spans)
-                            if r_box < base_maxh * 0.85:
-                                maybe_add(c_pt, max(r_box, 1.0), explicit=True)
+                    boxes = _contact_region_boxes(reg)
+                    if boxes:
+                        for bb in boxes:
+                            spans = [abs(float(bb[3]) - float(bb[0])), abs(float(bb[4]) - float(bb[1])), abs(float(bb[5]) - float(bb[2]))]
+                            pos_spans = [s for s in spans if s > 1e-3]
+                            c_pt = [0.5 * (float(bb[0]) + float(bb[3])), 0.5 * (float(bb[1]) + float(bb[4])), 0.5 * (float(bb[2]) + float(bb[5]))]
+                            if pos_spans:
+                                r_box = 0.5 * min(pos_spans)
+                                if r_box < base_maxh * 0.85:
+                                    maybe_add(c_pt, max(r_box, 1.0), explicit=True)
                     elif reg.get("center") is not None:
                         maybe_add(reg["center"], r_eff if r_eff is not None else r_default, explicit=(r_eff is not None))
         elif face_ids:
@@ -909,7 +1035,75 @@ def _collect_refinement_hints(clamps, forces, solid_info, quality: str, maxh_ove
             else:
                 maybe_add(item["point"], r_default, explicit=False)
 
-    return hints
+    # Detect small loaded features (thin snap hooks, small pegs/bosses) sitting on larger bodies
+    # so Netgen resolves thickness and root bending rather than spanning them with a single coarse tet.
+    bb_s = solid_info["bbox"]
+    dims_s = sorted([bb_s[3] - bb_s[0], bb_s[4] - bb_s[1], bb_s[5] - bb_s[2]])
+    t_est = min(2.0 * solid_info["volume"] / max(solid_info["surfaceArea"], 1e-6), max(dims_s[0], 1e-6))
+    loaded_recs = _collect_loaded_faces_premesh(forces, solid_info, mesh_face_lookup)
+    feat_pts = []
+
+    for rec in loaded_recs:
+        fbb = rec["bbox"]
+        exts = [abs(fbb[3] - fbb[0]), abs(fbb[4] - fbb[1]), abs(fbb[5] - fbb[2])]
+        pos_e = [e for e in exts if e > 1e-3]
+        if not pos_e:
+            continue
+        min_pos = min(pos_e)
+        max_load_ext = max(pos_e)
+        sqrt_area = math.sqrt(max(rec["area"], 0.0))
+        feat_span = min(min_pos, sqrt_area)
+        if not (feat_span < base_maxh and (sqrt_area < base_maxh or min_pos < 0.7 * t_est)):
+            continue
+
+        adj = []
+        max_nb_span = max(4.0 * max_load_ext, 0.35 * diag)
+        pad_a = 1e-2
+        for other in solid_info["faces"]:
+            if other["index"] == rec["index"]:
+                continue
+            obb = other["bbox"]
+            opos = [e for e in (abs(obb[3] - obb[0]), abs(obb[4] - obb[1]), abs(obb[5] - obb[2])) if e > 1e-3]
+            if not opos or max(opos) > max_nb_span:
+                continue
+            c_dist = float(np.linalg.norm(other["center"] - rec["center"]))
+            if c_dist <= 2.5 * max_load_ext:
+                adj.append((other, min(opos)))
+            elif not (
+                obb[3] < fbb[0] - pad_a
+                or obb[0] > fbb[3] + pad_a
+                or obb[4] < fbb[1] - pad_a
+                or obb[1] > fbb[4] + pad_a
+                or obb[5] < fbb[2] - pad_a
+                or obb[2] > fbb[5] + pad_a
+            ):
+                if float(rec["face"].Distance(other["face"])) <= 1e-3:
+                    adj.append((other, min(opos)))
+
+        t_cands = [min_pos] + [omin for (o, omin) in adj if omin > 0.3 and o["area"] >= 0.2 * rec["area"]]
+        feat_thickness = min(t_cands)
+        h_feat = max(0.35, min(base_maxh * 0.4, feat_thickness * 0.65))
+
+        for f_rec in [rec] + [o for (o, _) in adj]:
+            idx = f_rec["index"]
+            prev_h = face_maxh_map.get(idx)
+            if prev_h is None or h_feat < prev_h:
+                face_maxh_map[idx] = h_feat
+
+        cand_pts = [rec["center"].tolist()]
+        for o, _ in adj:
+            cand_pts.append(o["center"].tolist())
+            for edge in o["face"].edges:
+                if float(edge.mass) > 0.1:
+                    ec = edge.center
+                    cand_pts.append([float(ec.x), float(ec.y), float(ec.z)])
+        for pt in cand_pts:
+            if not any(math.dist(pt, q[:3]) < h_feat * 0.45 and q[3] <= h_feat * 1.05 for q in feat_pts):
+                feat_pts.append((float(pt[0]), float(pt[1]), float(pt[2]), float(h_feat)))
+
+    hints.extend(feat_pts)
+    face_maxh_targets = sorted(face_maxh_map.items())
+    return hints, face_maxh_targets
 
 
 def _select_maxh(solid_info, quality: str, maxh_override=None):
@@ -940,7 +1134,11 @@ def _select_maxh(solid_info, quality: str, maxh_override=None):
         thin_grading = min(grading, 0.35) if quality == "standard" else grading
         return h, curv_safety, thin_grading, closeedgefac
 
-    return h_diag, curv_safety, grading, None
+    min_edge = float(solid_info.get("minEdge", diag))
+    min_face_span = float(solid_info.get("minFaceSpan", diag))
+    has_small_feature = (min_edge < diag / 15.0) or (min_face_span < diag / 15.0)
+    closeedgefac = 1.0 if (has_small_feature and quality != "fast") else None
+    return h_diag, curv_safety, grading, closeedgefac
 
 
 def _build_connected_components(mesh):
@@ -1081,22 +1279,47 @@ def _extract_volume_gauss_points(mesh):
     tet_h = np.cbrt(np.maximum(tet_vols, 1e-18) * (6.0 * math.sqrt(2.0)))
     gp_element_h = float(np.median(tet_h)) if len(tet_h) > 0 else 1.0
 
+    # Map each pulled-back vertex GP (slots 0..3) to its nearest mesh vertex index; centroid slot 4 -> -1.
+    el_verts = np.array([[v.nr for v in el.vertices] for el in mesh.Elements(ngs.VOL)], dtype=np.int32)
+    vert_pts = np.array([mesh[v].point for v in mesh.vertices], dtype=np.float64)
+    gp_vert_idx = np.full((n_tet, len(ir_tet)), -1, dtype=np.int32)
+    if n_tet > 0:
+        el_v_pts = vert_pts[el_verts]
+        v_gp_pts = gp_coords.reshape(n_tet, len(ir_tet), 3)[:, :4, :]
+        d2 = np.sum((v_gp_pts[:, :, None, :] - el_v_pts[:, None, :, :]) ** 2, axis=3)
+        gp_vert_idx[:, :4] = np.take_along_axis(el_verts, np.argmin(d2, axis=2), axis=1)
+    gp_vert_idx = gp_vert_idx.reshape(-1)
+    gp_tet_idx = np.repeat(np.arange(n_tet, dtype=np.int32), len(ir_tet))
+
     return {
         "mipsVol": mips_vol,
         "gpCoords": gp_coords,
         "gpWeights": gp_weights,
         "gpCount": int(len(gp_coords)),
         "gpElementH": gp_element_h,
+        "tetH": tet_h,
+        "nGpPerTet": len(ir_tet),
+        "gpVertIdx": gp_vert_idx,
+        "gpTetIdx": gp_tet_idx,
     }
 
 
-def build_or_get_mesh(step_file, solid_index, expected_bbox, quality, hints, max_dofs, maxh_override=None):
+def build_or_get_mesh(step_file, solid_index, expected_bbox, quality, hints, max_dofs, maxh_override=None, face_maxh_targets=()):
     """Load STEP solid, mesh with curved P2 tetrahedra, and cache mesh & quadrature data."""
     t0 = time.perf_counter()
     step_hash = _file_sha256(step_file)
     hints_key = tuple((round(x, 2), round(y, 2), round(z, 2), round(h, 3)) for x, y, z, h in sorted(hints))
+    fmaxh_key = tuple((int(fi), round(float(h), 3)) for fi, h in sorted(face_maxh_targets))
     exp_key = tuple(round(float(v), 2) for v in expected_bbox) if expected_bbox is not None else None
-    mesh_key = (step_hash, solid_index, exp_key, quality, round(float(maxh_override), 4) if maxh_override else None, hints_key)
+    mesh_key = (
+        step_hash,
+        solid_index,
+        exp_key,
+        quality,
+        round(float(maxh_override), 4) if maxh_override else None,
+        hints_key,
+        fmaxh_key,
+    )
 
     cached = _MESH_CACHE.get(mesh_key)
     if cached is not None:
@@ -1110,6 +1333,9 @@ def build_or_get_mesh(step_file, solid_index, expected_bbox, quality, hints, max
 
     solid_info = load_step_solid(step_file, solid_index, expected_bbox)
     maxh, curv_safety, grading, closeedgefac = _select_maxh(solid_info, quality, maxh_override=maxh_override)
+    for fi, fh in face_maxh_targets:
+        if 0 <= int(fi) < len(solid_info["faces"]):
+            solid_info["faces"][int(fi)]["face"].maxh = float(fh)
     geo = occ.OCCGeometry(solid_info["solid"])
     mp_kw = {"maxh": maxh, "grading": grading, "curvaturesafety": curv_safety}
     if closeedgefac is not None:
@@ -1295,11 +1521,13 @@ def _match_contact_box(faces, diag, bbox):
     bz0, bz1 = (z0 - 5e-4, z1 + 5e-4) if (z1 - z0) < 1e-3 else (z0, z1)
 
     contact_box = occ.Box(occ.Pnt(bx0, by0, bz0), occ.Pnt(bx1, by1, bz1))
-    tol = max(0.5, min(2.5, 0.005 * diag))
-    box_tol = [x0 - tol, y0 - tol, z0 - tol, x1 + tol, y1 + tol, z1 + tol]
+    touch_tol = max(0.35, min(1.5, 0.004 * diag))
+    clip_pad = min(0.15, touch_tol * 0.3)
+    box_tol = [x0 - touch_tol, y0 - touch_tol, z0 - touch_tol, x1 + touch_tol, y1 + touch_tol, z1 + touch_tol]
+    clip_box = [x0 - clip_pad, y0 - clip_pad, z0 - clip_pad, x1 + clip_pad, y1 + clip_pad, z1 + clip_pad]
 
     contained = []
-    clipped = []
+    clipped_cand = []
     for rec in faces:
         # Fast AABB rejection before exact B-rep distance.
         fb = rec["bbox"]
@@ -1312,10 +1540,11 @@ def _match_contact_box(faces, diag, bbox):
             or fb[2] > box_tol[5]
         ):
             continue
-        if float(rec["face"].Distance(contact_box)) > tol:
+        d_box = float(rec["face"].Distance(contact_box))
+        if d_box > touch_tol:
             continue
         # Faces fully inside the inflated contact box (e.g. screw bore wall, countersink cone)
-        # match as full faces; larger intersecting walls/plates clip cleanly to the contact box.
+        # match as full faces; larger intersecting walls/plates clip cleanly to the tight clip box.
         if (
             fb[0] >= box_tol[0]
             and fb[1] >= box_tol[1]
@@ -1325,10 +1554,47 @@ def _match_contact_box(faces, diag, bbox):
             and fb[5] <= box_tol[5]
         ):
             contained.append(rec)
-        else:
-            clipped.append(rec)
+        elif d_box <= clip_pad:
+            clipped_cand.append(rec)
 
-    return contained, clipped, box_tol
+    # Filter out phantom clipped contacts on planar faces where the contact box either sits solely
+    # on the inward side of the face (e.g. a flush shank ending at a plate underside) or is a shaft
+    # passing straight through a contained bore whose square AABB corners poke outside the circular hole.
+    clipped = []
+    for rec in clipped_cand:
+        if rec.get("isPlanar") and rec.get("normal") is not None:
+            n = rec["normal"]
+            c = rec["center"]
+            s_vals = [
+                (px - c[0]) * n[0] + (py - c[1]) * n[1] + (pz - c[2]) * n[2]
+                for px in (x0, x1)
+                for py in (y0, y1)
+                for pz in (z0, z1)
+            ]
+            s_min, s_max = min(s_vals), max(s_vals)
+            if (s_max - s_min) > clip_pad and s_max <= clip_pad:
+                continue
+            if contained:
+                touching_c = [cr for cr in contained if float(cr["face"].Distance(rec["face"])) <= clip_pad]
+                if touching_c:
+                    u_bb = [
+                        min(cr["bbox"][0] for cr in touching_c),
+                        min(cr["bbox"][1] for cr in touching_c),
+                        min(cr["bbox"][2] for cr in touching_c),
+                        max(cr["bbox"][3] for cr in touching_c),
+                        max(cr["bbox"][4] for cr in touching_c),
+                        max(cr["bbox"][5] for cr in touching_c),
+                    ]
+                    axes_perp = [ax for ax in range(3) if abs(float(n[ax])) < 0.7]
+                    if axes_perp and all(
+                        (b_min >= u_bb[ax] - clip_pad) and (b_max <= u_bb[ax + 3] + clip_pad)
+                        for ax, b_min, b_max in ((0, x0, x1), (1, y0, y1), (2, z0, z1))
+                        if ax in axes_perp
+                    ):
+                        continue
+        clipped.append(rec)
+
+    return contained, clipped, clip_box
 
 
 def _local_surface_normal(rec, bnd_meta, p_vec):
@@ -1528,23 +1794,27 @@ def resolve_bc_target(item, mesh_entry, mesh_face_lookup, is_clamp: bool):
                 )
             add_face_match(rec, r_eff, center, single_face_context=(len(regions) == 1))
         elif kind == "contact":
-            bbox = reg.get("bbox")
-            if bbox is not None and len(bbox) == 6:
-                contained, clipped, box_tol = _match_contact_box(faces, diag, bbox)
-                if not contained and not clipped:
+            box_list = _contact_region_boxes(reg)
+            if box_list:
+                any_hit = False
+                for sub_bb in box_list:
+                    contained, clipped, clip_box = _match_contact_box(faces, diag, sub_bb)
+                    if contained or clipped:
+                        any_hit = True
+                    for rec in contained:
+                        full_faces.add(rec["name"])
+                    if clipped:
+                        patches.append(
+                            {
+                                "kind": "box",
+                                "faces": [r["name"] for r in clipped],
+                                "bbox": clip_box,
+                            }
+                        )
+                if not any_hit:
                     raise FeaRefusal(
                         code,
                         f"{kind_s} '{label}' contact region #{r_idx} matched 0 B-rep faces on the target solid.",
-                    )
-                for rec in contained:
-                    full_faces.add(rec["name"])
-                if clipped:
-                    patches.append(
-                        {
-                            "kind": "box",
-                            "faces": [r["name"] for r in clipped],
-                            "bbox": box_tol,
-                        }
                     )
             elif center is not None and len(center) == 3:
                 recs, patch, used_def = _match_point_patch(
@@ -1763,6 +2033,8 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
     free_np = np.array([bool(free[i]) for i in range(fes.ndof)], dtype=bool)
     n_scalar = fes.ndof // 3
 
+    # Track vertices with all 3 translational DOFs fixed (rigid clamps, not 1-axis symmetry sliders).
+    clamped_vert_mask = np.zeros(mesh.nv, dtype=bool)
     for comp_id in range(n_comp):
         comp_verts = np.where(comp_of_vert == comp_id)[0]
         if len(comp_verts) == 0:
@@ -1773,11 +2045,16 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
             # Vertex scalar DOF index equals vn in VectorH1(order=2) (verify via GetDofNrs).
             vdofs = fes.GetDofNrs(ngs.NodeId(ngs.VERTEX, int(vn)))
             rx, ry, rz = (vert_coords[vn] - p_mean) / diag
-            if not free_np[vdofs[0]]:
+            fx_c = not free_np[vdofs[0]]
+            fy_c = not free_np[vdofs[1]]
+            fz_c = not free_np[vdofs[2]]
+            if fx_c and fy_c and fz_c:
+                clamped_vert_mask[vn] = True
+            if fx_c:
                 rows.append((1.0, 0.0, 0.0, 0.0, rz, -ry))
-            if not free_np[vdofs[1]]:
+            if fy_c:
                 rows.append((0.0, 1.0, 0.0, -rz, 0.0, rx))
-            if not free_np[vdofs[2]]:
+            if fz_c:
                 rows.append((0.0, 0.0, 1.0, ry, -rx, 0.0))
 
         if len(rows) < 6:
@@ -1801,7 +2078,7 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
 
     # Hash constrained DOF bitmask for factorization cache key.
     clamp_sig = hashlib.sha256(np.packbits(free_np).tobytes()).hexdigest()[:16]
-    return fes, free, free_np, clamp_sig, clamp_summaries, clamp_warnings
+    return fes, free, free_np, clamp_sig, clamp_summaries, clamp_warnings, clamped_vert_mask
 
 
 def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
@@ -1898,15 +2175,21 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
                     nx, ny, nz = patch["normal"]
                     ndot = n_cf[0] * nx + n_cf[1] * ny + n_cf[2] * nz
                     ind = ind * ngs.IfPos(ndot - 0.35, 1.0, 0.0)
-            bnd_p = "|".join(p_faces)
-            a_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(bnd_p), order=6))
-            if a_p <= 1e-6:
-                raise FeaRefusal(
-                    "unmatched_load",
-                    f"Force '{fc.get('label') or fc.get('id')}' localized patch integrated to 0 mm^2 on matched B-rep faces.",
-                )
-            for fn in p_faces:
-                per_face_inds.setdefault(fn, []).append(ind)
+            if patch["kind"] == "box":
+                for fn in p_faces:
+                    a_fn_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(fn), order=6))
+                    if a_fn_p > 1e-3:
+                        per_face_inds.setdefault(fn, []).append(ind)
+            else:
+                bnd_p = "|".join(p_faces)
+                a_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(bnd_p), order=6))
+                if a_p <= 1e-6:
+                    raise FeaRefusal(
+                        "unmatched_load",
+                        f"Force '{fc.get('label') or fc.get('id')}' localized patch integrated to 0 mm^2 on matched B-rep faces.",
+                    )
+                for fn in p_faces:
+                    per_face_inds.setdefault(fn, []).append(ind)
 
         for fn, inds in per_face_inds.items():
             if len(inds) == 1:
@@ -2116,7 +2399,18 @@ def _evaluate_orientation(sig6: np.ndarray, gp_weights: np.ndarray, normal, yiel
     )
 
 
-def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, max_dofs: int, timeout_s: float, include_fields: bool, maxh_override=None):
+def _solve_single_pass(
+    req,
+    mat,
+    mat_warnings,
+    mesh_face_lookup,
+    quality: str,
+    max_dofs: int,
+    timeout_s: float,
+    include_fields: bool,
+    maxh_override=None,
+    extra_hints=None,
+):
     t_start = time.perf_counter()
     step_file = req.get("stepFile")
     solid_index = req.get("stepSolidIndex")
@@ -2126,20 +2420,28 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
     print_settings = req.get("printSettings") if isinstance(req.get("printSettings"), dict) else {}
     limits = req.get("limits") if isinstance(req.get("limits"), dict) else {}
 
-    # Probe STEP solid before mesh cache lookup whenever any localized point, radius, or contact patch is present.
-    if _has_localized_patch(clamps, forces):
-        solid_probe = load_step_solid(step_file, solid_index, expected_bbox)
-        hints = _collect_refinement_hints(clamps, forces, solid_probe, quality, maxh_override=maxh_override)
-    else:
-        hints = []
+    # Inspect cached solid topology to collect patch and small-feature refinement hints before meshing.
+    solid_probe = _get_solid_info_cached(step_file, solid_index, expected_bbox)
+    hints, face_maxh_targets = _collect_refinement_hints(
+        clamps, forces, solid_probe, mesh_face_lookup, quality, maxh_override=maxh_override
+    )
+    if extra_hints:
+        hints = list(hints) + list(extra_hints)
 
     mesh_entry, mesh_key, mesh_hit, mesh_ms = build_or_get_mesh(
-        step_file, solid_index, expected_bbox, quality, hints, max_dofs, maxh_override=maxh_override
+        step_file,
+        solid_index,
+        expected_bbox,
+        quality,
+        hints,
+        max_dofs,
+        maxh_override=maxh_override,
+        face_maxh_targets=face_maxh_targets,
     )
     if (time.perf_counter() - t_start) > timeout_s:
         raise FeaRefusal("solver_limit", f"Meshing exceeded time budget ({timeout_s:.1f}s).")
 
-    fes, free, free_np, clamp_sig, clamp_summaries, clamp_warnings = build_clamps_and_check_constraints(
+    fes, free, free_np, clamp_sig, clamp_summaries, clamp_warnings, clamped_vert_mask = build_clamps_and_check_constraints(
         clamps, mesh_entry, mesh_face_lookup
     )
     force_vecs, force_summaries, _, force_warnings = assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup)
@@ -2264,12 +2566,34 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
             f"Reaction balance drift exceeded 0.1% (force {force_err_pct:.3f}%, moment {moment_err_pct:.3f}%)."
         )
 
+    # Transfer pulled-back vertex GPs sitting 0.005*h from a rigidly fixed 3-DOF clamp vertex
+    # onto their own tet's interior centroid GP to conserve exact volume while avoiding artificial
+    # Dirichlet-Neumann Poisson lock-in at the rigid clamp edge.
+    gp_vert_idx = vol_meta["gpVertIdx"]
+    gp_tet_idx = vol_meta["gpTetIdx"]
+    n_gp_tet = int(vol_meta.get("nGpPerTet", 5))
+    clamped_gp = (gp_vert_idx >= 0) & clamped_vert_mask[np.maximum(gp_vert_idx, 0)]
+    if np.any(clamped_gp):
+        gp_weights = vol_meta["gpWeights"].copy()
+        clamped_idx = np.where(clamped_gp)[0]
+        centroid_idx = gp_tet_idx[clamped_idx] * n_gp_tet + (n_gp_tet - 1)
+        np.add.at(gp_weights, centroid_idx, gp_weights[clamped_idx])
+        keep_mask = ~clamped_gp
+        gp_weights = gp_weights[keep_mask]
+        gp_coords = vol_meta["gpCoords"][keep_mask]
+        gp_tet_idx_kept = gp_tet_idx[keep_mask]
+        gp_stresses = gp_stresses[:, keep_mask, :]
+        gp_disps = gp_disps[:, keep_mask, :]
+        gp_count = int(gp_weights.shape[0])
+    else:
+        gp_weights = vol_meta["gpWeights"]
+        gp_coords = vol_meta["gpCoords"]
+        gp_tet_idx_kept = gp_tet_idx
+
     # Combined stress & displacement across all forces (linear superposition).
     comb_gp_sig = gp_stresses.sum(axis=0)
     comb_gp_disp = gp_disps.sum(axis=0)
     comb_surf_disp = surf_disps.sum(axis=0)
-    gp_coords = vol_meta["gpCoords"]
-    gp_weights = vol_meta["gpWeights"]
     total_w = float(gp_weights.sum())
 
     # Max deflection across curved surface P2 nodes and interior Gauss points.
@@ -2284,10 +2608,10 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
         max_defl_mm = float(gp_umag[i_gmax])
         max_defl_at = gp_coords[i_gmax].tolist()
 
-    # Volume-weighted effective stress statistics: whole-body p99.5 plus physical 2 mm^3 hot-region cutoff.
+    # Volume-weighted effective stress statistics: whole-body p99.5 plus physical 0.15 mm^3 hot-region cutoff.
     eff_sig = _effective_stress_array(comb_gp_sig, bool(mat["brittle"]))
     p995 = _weighted_quantile(eff_sig, gp_weights, 0.995)
-    q_design = 1.0 - min(0.005, 2.0 / max(total_w, 1e-6))
+    q_design = 1.0 - min(0.005, HOT_REGION_VOL_MM3 / max(total_w, 1e-6))
     hot_region_eff = _weighted_quantile(eff_sig, gp_weights, q_design)
     p95 = _weighted_quantile(eff_sig, gp_weights, 0.95)
     i_peak = int(np.argmax(eff_sig))
@@ -2298,6 +2622,15 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
     limit_mpa = float(mat["limitMpa"])
     yield_xy = float(mat["yieldXyMpa"])
     ref_ratio_xy = min(99.0, limit_mpa / max(design_stress, 1e-6))
+
+    peak_gp_w = float(gp_weights[i_peak])
+    spike_base = p995 if peak_gp_w >= 0.8 * HOT_REGION_VOL_MM3 else hot_region_eff
+    singularity_suspected = bool(
+        (peak_stress / max(spike_base, 1e-6)) > 2.2 and peak_stress > max(3.0, 0.12 * yield_xy)
+    )
+    tet_h_arr = vol_meta["tetH"]
+    peak_tet_idx = int(gp_tet_idx_kept[i_peak]) if len(gp_tet_idx_kept) > 0 else 0
+    peak_local_h = float(tet_h_arr[peak_tet_idx]) if len(tet_h_arr) > 0 else float(mesh_entry["hMm"])
 
     # Print orientation ranking (for printed polymers), evaluated at q_design so small overloaded features count.
     orientations = []
@@ -2390,15 +2723,13 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
         "maxDeflectionMm": round(max_defl_mm, 6),
         "maxDeflectionAt": _round_vec(max_defl_at, 4),
         "p995StressMpa": round(p995, 4),
-        "hotRegionStressMpa": round(hot_region_eff, 3),
+        "hotRegionStressMpa": round(hot_region_eff, 4),
         "p95StressMpa": round(p95, 4),
         "peakStressMpa": round(peak_stress, 4),
         "designStressMpa": round(design_stress, 4),
         "peakAt": _round_vec(peak_at, 4),
         "peakDisp": _round_vec(peak_disp, 6),
-        "singularitySuspected": bool(
-            (peak_stress / max(hot_region_eff, 1e-6)) > 2.2 and peak_stress > max(3.0, 0.12 * yield_xy)
-        ),
+        "singularitySuspected": singularity_suspected,
         "refinementChecked": False,
         "referenceRatio": round(ref_ratio, 4),
         "referenceRatioXy": round(ref_ratio_xy, 4),
@@ -2451,6 +2782,7 @@ def _solve_single_pass(req, mat, mat_warnings, mesh_face_lookup, quality: str, m
         },
         "fields": fields_out,
         "_maxhUsed": mesh_entry["maxh"],
+        "_peakLocalH": min(peak_local_h, float(mesh_entry["maxh"])),
     }
 
 
@@ -2477,8 +2809,14 @@ def solve_request(req: dict) -> dict:
             req, mat, mat_warnings, mesh_face_lookup, quality, max_dofs, timeout_s, include_fields, maxh_override=maxh_override
         )
         maxh_used = res.pop("_maxhUsed")
+        peak_local_h = res.pop("_peakLocalH")
 
         if check_refinement:
+            m0 = res["metrics"]
+            diag_mm = float(res["meshStats"]["diagMm"])
+            pk_at = m0["peakAt"]
+            h_peak_ref = max(peak_local_h * 0.42, diag_mm * 0.004)
+            peak_hint = [(float(pk_at[0]), float(pk_at[1]), float(pk_at[2]), float(h_peak_ref))]
             try:
                 fine_res = _solve_single_pass(
                     req,
@@ -2489,35 +2827,58 @@ def solve_request(req: dict) -> dict:
                     max_dofs,
                     timeout_s,
                     include_fields=False,
-                    maxh_override=maxh_used * 0.65,
+                    maxh_override=maxh_used * 0.72,
+                    extra_hints=peak_hint,
                 )
                 fine_res.pop("_maxhUsed", None)
-                m0 = res["metrics"]
+                fine_res.pop("_peakLocalH", None)
                 m1 = fine_res["metrics"]
                 disp_change = abs(m1["maxDeflectionMm"] - m0["maxDeflectionMm"]) / max(m1["maxDeflectionMm"], 1e-9)
                 p995_change = abs(m1["p995StressMpa"] - m0["p995StressMpa"]) / max(m1["p995StressMpa"], 1e-9)
                 peak_growth = (m1["peakStressMpa"] - m0["peakStressMpa"]) / max(m0["peakStressMpa"], 1e-9)
                 peak_ratio_fine = m1["peakStressMpa"] / max(m1["p995StressMpa"], 1e-6)
                 m0["refinementChecked"] = True
-                if disp_change < 0.05 and p995_change < 0.10 and peak_growth > 0.20 and peak_ratio_fine > 2.2:
+                if disp_change < 0.05 and p995_change < 0.10 and peak_growth > 0.12 and peak_ratio_fine > 2.2:
                     m0["singularitySuspected"] = True
-                    res["warnings"].append(
+                    if m0["hotRegionStressMpa"] > m0["p995StressMpa"] * 1.15:
+                        stress_advice = (
+                            f"Governing hot-region ({HOT_REGION_VOL_MM3:g} mm³) stress is "
+                            f"{m0['designStressMpa']:.2f} MPa (whole-body p99.5 is {m0['p995StressMpa']:.2f} MPa); "
+                            "add a fillet at the peak rather than trusting raw corner stress."
+                        )
+                    else:
+                        stress_advice = (
+                            f"Governing design stress is {m0['designStressMpa']:.2f} MPa; "
+                            "add a fillet at the peak rather than trusting raw corner stress."
+                        )
+                    note = (
                         f"Mesh refinement check confirmed a stress singularity: raw peak grew "
                         f"{peak_growth * 100.0:.1f}% while deflection shifted {disp_change * 100.0:.2f}% "
-                        f"and p99.5 shifted {p995_change * 100.0:.2f}%. "
-                        f"Use volume-weighted p99.5 ({m0['p995StressMpa']:.2f} MPa) or add a fillet."
+                        f"and p99.5 shifted {p995_change * 100.0:.2f}%. {stress_advice}"
                     )
+                    m0["refinementNote"] = note
+                    res["warnings"].append(note)
                 else:
                     m0["singularitySuspected"] = False
-            except FeaRefusal:
-                # Refinement hit DOF/time budget; keep primary solve intact.
-                pass
+                    m0["refinementNote"] = (
+                        f"Mesh refinement check converged (deflection shifted {disp_change * 100.0:.2f}%, "
+                        f"p99.5 shifted {p995_change * 100.0:.2f}%, peak shifted {peak_growth * 100.0:+.1f}%); "
+                        "no singularity confirmed."
+                    )
+            except FeaRefusal as ref_exc:
+                m0["refinementChecked"] = False
+                m0["refinementSkippedReason"] = ref_exc.message
+                res["warnings"].append(f"Mesh-refinement check was skipped: {ref_exc.message}")
 
         if res["metrics"]["singularitySuspected"] and not res["metrics"]["refinementChecked"]:
-            hot_base = max(res["metrics"]["hotRegionStressMpa"], 1e-6)
-            ratio = res["metrics"]["peakStressMpa"] / hot_base
+            m0 = res["metrics"]
+            hot_ratio = m0["peakStressMpa"] / max(m0["hotRegionStressMpa"], 1e-6)
+            if hot_ratio > 2.2:
+                base_lbl, ratio = "hot-region", hot_ratio
+            else:
+                base_lbl, ratio = "p99.5", m0["peakStressMpa"] / max(m0["p995StressMpa"], 1e-6)
             res["warnings"].append(
-                f"Localized stress spike detected (peak/hot-region = {ratio:.2f}x); "
+                f"Localized stress spike detected (peak/{base_lbl} = {ratio:.2f}x); "
                 "re-entrant corner or rigid clamp edge may cause mesh-dependent peak stress."
             )
 

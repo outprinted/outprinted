@@ -21,7 +21,7 @@ import { useState } from "react";
 import { cn } from "@platform/ui/utils.ts";
 import type { PartEntry } from "../../../cad/shared";
 import { SIM_MATERIALS, type SimResult, type SimScenario } from "../../../cad/sim/types";
-import type { LiveMetrics } from "./simMath";
+import { describeForceFootprint, type LiveMetrics } from "./simMath";
 
 /**
  * Interactive 3D FEA `Stress test` HUD: viewport-overlaid scenario tabs and
@@ -551,7 +551,7 @@ export function SimResultsPanel({
                       data-testid="sim-hot-region-stress"
                       className="flex items-center justify-between rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10.5px]"
                     >
-                      <span className="text-warning">Hot-region (2 mm³)</span>
+                      <span className="text-warning">Hot-region (0.15 mm³)</span>
                       <span className="font-mono font-semibold text-foreground tabular-nums">
                         {roughPreview ? "≈ " : ""}
                         {m.hotRegionStressMpa.toFixed(2)} MPa
@@ -584,11 +584,16 @@ export function SimResultsPanel({
                       Peak {m.peakStressMpa.toFixed(1)} MPa
                     </span>
                   </div>
-                  {m.singularitySuspected && (
-                    <div className="mt-1 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10.5px] leading-snug text-warning">
-                      Sharp-corner spike ({(m.peakStressMpa / Math.max(showHotRegion ? m.hotRegionStressMpa : m.p995StressMpa, 0.01)).toFixed(1)}× {showHotRegion ? "hot-region" : "p99.5"}) — add a fillet at the peak rather than trusting raw corner stress.
-                    </div>
-                  )}
+                  {m.singularitySuspected && (() => {
+                    const useHotRatio = showHotRegion && m.peakStressMpa / Math.max(m.hotRegionStressMpa, 0.01) > 1.5;
+                    const spikeBase = useHotRatio ? m.hotRegionStressMpa : m.p995StressMpa;
+                    const spikeLabel = useHotRatio ? "hot-region" : "p99.5";
+                    return (
+                      <div className="mt-1 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10.5px] leading-snug text-warning">
+                        Sharp-corner spike ({(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}× {spikeLabel}) — add a fillet at the peak rather than trusting raw corner stress.
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Exaggerate bending toggle */}
@@ -729,6 +734,16 @@ export function SimResultsPanel({
                       p95: {m.p95StressMpa.toFixed(2)} · p99.5: {m.p995StressMpa.toFixed(2)}
                       {showHotRegion ? ` · hot-region: ${m.hotRegionStressMpa.toFixed(2)}` : ""} · peak: {m.peakStressMpa.toFixed(2)} MPa
                     </div>
+                    {result.forces.map((rf, idx) => {
+                      const scForce = scenario.forces.find((f) => f.id === rf.id) ?? scenario.forces[idx];
+                      const footprint = describeForceFootprint(scForce, rf);
+                      if (!footprint) return null;
+                      return (
+                        <div key={rf.id || idx} className="font-mono" data-testid="sim-force-footprint">
+                          {result.forces.length > 1 ? `${rf.label || `Force ${idx + 1}`} footprint` : "Footprint"}: {footprint}
+                        </div>
+                      );
+                    })}
                     <div className="text-foreground/75">{result.modelAssumption.note}</div>
                     {result.warnings.map((w, i) => (
                       <div key={i} className="rounded bg-warning/10 px-2 py-1 text-warning">

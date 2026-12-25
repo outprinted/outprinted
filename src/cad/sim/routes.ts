@@ -16,21 +16,22 @@ const NONZERO_VEC3 = VEC3.refine((v) => Math.hypot(v[0], v[1], v[2]) > 1e-9, {
   message: "force vector must have non-zero magnitude",
 });
 
+const BBOX6 = z.tuple([
+  z.number().finite(),
+  z.number().finite(),
+  z.number().finite(),
+  z.number().finite(),
+  z.number().finite(),
+  z.number().finite(),
+]);
+
 const REGION = z.object({
   kind: z.enum(["face", "point", "contact"]),
   center: VEC3,
   normal: VEC3.optional(),
   area: z.number().finite().positive().optional(),
-  bbox: z
-    .tuple([
-      z.number().finite(),
-      z.number().finite(),
-      z.number().finite(),
-      z.number().finite(),
-      z.number().finite(),
-      z.number().finite(),
-    ])
-    .optional(),
+  bbox: BBOX6.optional(),
+  boxes: z.array(BBOX6).max(16).optional(),
 });
 
 const CLAMP = z.object({
@@ -75,7 +76,7 @@ export const SIM_ROUTE = {
     const s = await ready(await open());
     return json(await simInit(s));
   },
-  POST: async ({ request, open }: Call) => {
+  POST: async ({ request, params, open }: Call) => {
     const rawBody = await request.json().catch(() => null);
     if (rawBody && typeof rawBody === "object" && (rawBody as { action?: unknown }).action === "install_fea") {
       try {
@@ -97,7 +98,7 @@ export const SIM_ROUTE = {
     }
     const s = await ready(await open());
     try {
-      const result = await solveLoadSimulation(s, parsed.data);
+      const result = await solveLoadSimulation(s, parsed.data, { signal: request.signal, sessionKey: params.id });
       return json({ ok: true, result });
     } catch (e) {
       if (e instanceof FeaWorkerError) {

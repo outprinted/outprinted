@@ -207,6 +207,9 @@ class SectionInfo:
         "Z2",
         "_boundary_pts",
         "_boundary_conics",
+        "_raw_faces",
+        "_centroid_raw",
+        "_own_moments",
     )
 
     def __init__(
@@ -238,6 +241,9 @@ class SectionInfo:
         Z2=0.0,
         _boundary_pts=(),
         _boundary_conics=(),
+        _raw_faces=(),
+        _centroid_raw=None,
+        _own_moments=(0.0, 0.0, 0.0),
     ):
         self.axis = axis
         self.offset = float(offset)
@@ -272,6 +278,9 @@ class SectionInfo:
         self.Z2 = float(Z2)
         self._boundary_pts = _boundary_pts
         self._boundary_conics = _boundary_conics
+        self._raw_faces = _raw_faces
+        self._centroid_raw = _centroid_raw
+        self._own_moments = _own_moments
 
     def _max_linear(self, a, b):
         """Maximum of a*u + b*v across the section boundary in centroidal (u, v) coordinates."""
@@ -602,6 +611,31 @@ def section_info(part, offset=0.0, axis="z") -> SectionInfo:
     Ivv_raw = max(0.0, quad(v_dir, v_dir))
     Iuv_raw = -quad(u_dir, v_dir)
 
+    raw_faces = tuple(f.wrapped for f in faces)
+    if len(raw_faces) == 1:
+        own_moments = (Iuu_raw, Ivv_raw, Iuv_raw)
+    else:
+        own_Iuu = 0.0
+        own_Ivv = 0.0
+        own_Iuv = 0.0
+        for rf in raw_faces:
+            fprops = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(rf, fprops)
+            fmat = fprops.MatrixOfInertia()
+            fm = (
+                (float(fmat.Value(1, 1)), float(fmat.Value(1, 2)), float(fmat.Value(1, 3))),
+                (float(fmat.Value(2, 1)), float(fmat.Value(2, 2)), float(fmat.Value(2, 3))),
+                (float(fmat.Value(3, 1)), float(fmat.Value(3, 2)), float(fmat.Value(3, 3))),
+            )
+
+            def fquad(a, b, fm=fm):
+                return sum(a[i] * fm[i][j] * b[j] for i in range(3) for j in range(3))
+
+            own_Iuu += max(0.0, fquad(u_dir, u_dir))
+            own_Ivv += max(0.0, fquad(v_dir, v_dir))
+            own_Iuv += -fquad(u_dir, v_dir)
+        own_moments = (own_Iuu, own_Ivv, own_Iuv)
+
     avg = 0.5 * (Iuu_raw + Ivv_raw)
     half_diff = 0.5 * (Iuu_raw - Ivv_raw)
     radius = math.hypot(half_diff, Iuv_raw)
@@ -667,6 +701,9 @@ def section_info(part, offset=0.0, axis="z") -> SectionInfo:
         Z2=_clean_num(Z2_raw),
         _boundary_pts=pts,
         _boundary_conics=conics,
+        _raw_faces=raw_faces,
+        _centroid_raw=centroid_raw,
+        _own_moments=own_moments,
     )
 
 

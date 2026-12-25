@@ -18,6 +18,7 @@ import { isQuiet } from "@platform/desktop/update.ts";
 process.env.APP_DOCS = mkdtempSync(join(tmpdir(), "cad-mcp-http-test-"));
 const { handleMcpRequest } = await import("./http");
 const { createMcpServer } = await import("./server");
+const { changeSetup } = await import("../store/setup");
 
 afterEach(() => void vi.unstubAllEnvs());
 
@@ -265,5 +266,35 @@ describe("a client over HTTP", () => {
     expect([init.includes("https://app.localhost"), init.includes("http://app.localhost")]).toEqual([true, false]);
     const opened = await read(await through({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "open_document", arguments: {} } }), 5000);
     expect(opened).toMatch(/\\"url\\":\\"https:\/\/app\.localhost\/\?session=/);
+  });
+
+  it("hides beta simulation and FEA tools until Labs is turned on in setup", async () => {
+    const names = async () => {
+      const { client } = await connected();
+      try {
+        return (await client.listTools()).tools.map((t) => t.name);
+      } finally {
+        await client.close();
+      }
+    };
+    changeSetup((s) => {
+      const { labs: _, ...rest } = s;
+      return rest;
+    });
+    try {
+      const off = await names();
+      expect(off).not.toContain("check_physics");
+      expect(off).not.toContain("check_load");
+
+      changeSetup((s) => ({ ...s, labs: true }));
+      const on = await names();
+      expect(on).toContain("check_physics");
+      expect(on).toContain("check_load");
+    } finally {
+      changeSetup((s) => {
+        const { labs: _, ...rest } = s;
+        return rest;
+      });
+    }
   });
 });

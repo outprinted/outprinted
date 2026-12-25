@@ -44,6 +44,8 @@ export interface DoorAnswer {
   reports?: boolean;
   /** Whether the desktop app counts how it is used, where it is a build that does, and whether the person was told. */
   telemetry?: Telemetry;
+  /** Whether beta Labs features (Try it physics and Stress test FEA) are enabled. */
+  labs?: boolean;
   /** A file changed since the app wrote it, left as it is. */
   left?: string;
   error?: string;

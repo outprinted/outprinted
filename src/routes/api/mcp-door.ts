@@ -17,7 +17,7 @@ import { handled } from "./-guard";
 async function answer(request: Request): Promise<DoorAnswer> {
   if (!isDesktop()) {
     const s = setup();
-    return { outside: outsideToolsReach(), ...(!s.agent ? { setup: { asked: true, agent: false, tools: s.tools } } : {}) };
+    return { outside: outsideToolsReach(), ...(!s.agent ? { setup: { asked: true, agent: false, tools: s.tools } } : {}), ...(s.labs ? { labs: true } : {}) };
   }
   const s = setup();
   const desktop = await desktopApp();
@@ -25,6 +25,7 @@ async function answer(request: Request): Promise<DoorAnswer> {
   return {
     outside: outsideToolsReach(),
     setup: { asked: s.asked, agent: s.agent, tools: s.tools, ...(s.starAsked ? { starAsked: s.starAsked } : {}) },
+    ...(s.labs ? { labs: true } : {}),
     door: {
       address: mcpAt(request),
       tools: toolStates(connections),
@@ -88,8 +89,17 @@ async function act(body: Asked, request: Request): Promise<Response> {
       await askDesktopTelemetry(said);
       return json(await answer(request));
     }
+    case "labs": {
+      if (typeof body.on !== "boolean") break;
+      const on = body.on;
+      changeSetup((s) => {
+        const { labs: _, ...rest } = s;
+        return on ? { ...rest, labs: true } : rest;
+      });
+      return json(await answer(request));
+    }
   }
-  return json({ error: "do is setup with asked, agent, tools or starAsked; connect or disconnect with a tool, to connect it by the app's command its version too; runs on a place; reports on true or false; or telemetry on true or false, or told" }, 400);
+  return json({ error: "do is setup with asked, agent, tools or starAsked; connect or disconnect with a tool, to connect it by the app's command its version too; runs on a place; reports on true or false; telemetry on true or false, or told; or labs on true or false" }, 400);
 }
 
 export const HANDLERS = handled({
@@ -99,6 +109,15 @@ export const HANDLERS = handled({
     if (!isDesktop()) {
       if (body?.do === "setup" && typeof body.agent === "boolean" && body.tools === undefined && body.asked === undefined) {
         changeSetup((s) => ({ ...s, agent: body.agent as boolean }));
+        return json(await answer(request));
+      }
+      if (body?.do === "labs") {
+        if (typeof body.on !== "boolean") return json({ error: "labs expects on: true or false" }, 400);
+        const on = body.on;
+        changeSetup((s) => {
+          const { labs: _, ...rest } = s;
+          return on ? { ...rest, labs: true } : rest;
+        });
         return json(await answer(request));
       }
       return json({ error: "nothing is set up here" }, 404);

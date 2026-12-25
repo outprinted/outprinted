@@ -1,6 +1,7 @@
 import { createMcpHandler, type Implementation } from "@modelcontextprotocol/server";
 import { answeredHosts, hostAnswered } from "@platform/shared/hosts.ts";
 import { perProcess } from "@platform/shared/process.ts";
+import { setup } from "../store/setup";
 import { createMcpServer, type McpServerOptions } from "./server";
 
 /**
@@ -42,11 +43,16 @@ function linksAt(reached: string): string {
   return URL.canParse(address) ? new URL(address).origin : reached;
 }
 
+/** Beta tools kept hidden over `/api/mcp` until Labs is enabled in Settings. */
+const LABS_TOOLS = ["check_physics", "check_load"] as const;
+
 /** A request answered here, by a server made for it, its links at `appUrl` where the agent it is from says the page is. */
 function served(request: Request, agent: ForAgent = {}): Promise<Response> {
   const reached = reachedAt(request);
   const appUrl = agent.appUrl ?? linksAt(reached);
-  return createMcpHandler(() => createMcpServer({ appUrl, ...(appUrl === reached ? {} : { ownUrl: reached }), client: namedBy(request), off: agent.off, toolMeta: agent.toolMeta, answered: agent.answered, ...(agent.docId ? { docId: agent.docId } : {}), ...(agent.reader ? { reader: agent.reader } : {}), ...(agent.inApp ? { inApp: true as const } : {}) })).fetch(request);
+  const labsOff = setup().labs ? [] : LABS_TOOLS;
+  const off = agent.off?.length || labsOff.length ? [...(agent.off ?? []), ...labsOff] : undefined;
+  return createMcpHandler(() => createMcpServer({ appUrl, ...(appUrl === reached ? {} : { ownUrl: reached }), client: namedBy(request), off, toolMeta: agent.toolMeta, answered: agent.answered, ...(agent.docId ? { docId: agent.docId } : {}), ...(agent.reader ? { reader: agent.reader } : {}), ...(agent.inApp ? { inApp: true as const } : {}) })).fetch(request);
 }
 
 /** What a coding agent's request brings from the turn it acts for. */

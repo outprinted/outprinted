@@ -38,7 +38,7 @@ export function useDoorChange() {
       const answer = (await res.json()) as DoorAnswer;
       // Kept but for what this answer alone says: a file left, why not.
       const { left: _, error: __, ...kept } = answer;
-      if (answer.setup) client.setQueryData(KEY, kept);
+      if (answer.setup || res.ok) client.setQueryData(KEY, kept);
       return answer;
     } catch {
       return { outside: false, error: "The app's server did not answer. Try again in a moment." };

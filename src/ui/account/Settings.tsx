@@ -1,4 +1,4 @@
-import { InfoIcon, PlugIcon, SettingsIcon, SlidersHorizontalIcon, UserRoundIcon } from "lucide-react";
+import { FlaskConicalIcon, InfoIcon, PlugIcon, SettingsIcon, SlidersHorizontalIcon, UserRoundIcon } from "lucide-react";
 import { type ComponentType, lazy, Suspense, useEffect, useId, useState } from "react";
 import { Button } from "@platform/ui/button.tsx";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@platform/ui/dialog.tsx";
@@ -19,6 +19,7 @@ import { closeSettings, openSettings, openSetup, type SettingsSection, useSettin
 /** Static Settings sections across build and end groups. */
 const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   ...AGENT_SETTINGS_SECTIONS,
+  { id: "labs", label: "Labs", icon: FlaskConicalIcon, group: "end", Section: lazy(() => import("./Labs")) },
   { id: "site", label: `${brand().domain} account`, icon: UserRoundIcon, group: "end", Section: lazy(() => import("../workbench/SiteAccount")), useShown: () => !!brand().domain },
   { id: "about", label: "About", icon: InfoIcon, group: "end", Section: lazy(() => import("./About")) },
 ];

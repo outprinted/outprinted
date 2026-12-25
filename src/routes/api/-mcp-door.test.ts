@@ -32,6 +32,11 @@ describe("outside the desktop app", () => {
     expect(await call("GET")).toEqual([200, { outside: true, setup: { asked: true, agent: false, tools: false } }]);
     expect(await call("POST", { do: "setup", agent: true })).toEqual([200, { outside: true }]);
     expect(await call("GET")).toEqual([200, { outside: true }]);
+    expect((await call("POST", { do: "labs", on: "yes" }))[0]).toBe(400);
+    expect(await call("POST", { do: "labs", on: true })).toEqual([200, { outside: true, labs: true }]);
+    expect(await call("GET")).toEqual([200, { outside: true, labs: true }]);
+    expect(await call("POST", { do: "labs", on: false })).toEqual([200, { outside: true }]);
+    expect(await call("GET")).toEqual([200, { outside: true }]);
   });
 });
 
@@ -48,6 +53,11 @@ describe("on the desktop app", () => {
     expect(JSON.parse(readKv("setup")!)).toMatchObject({ asked: true, agent: false, tools: true });
     expect(await setupOf({ do: "setup", agent: true })).toEqual([200, { asked: true, agent: true, tools: true }]);
     expect((await call("POST", { do: "setup", agent: "yes" }))[0]).toBe(400);
+    expect((await call("POST", { do: "labs", on: "yes" }))[0]).toBe(400);
+    expect((await call("POST", { do: "labs", on: true }))[1].labs).toBe(true);
+    expect((await call("GET"))[1].labs).toBe(true);
+    expect((await call("POST", { do: "labs", on: false }))[1].labs).toBeUndefined();
+    expect((await call("GET"))[1].labs).toBeUndefined();
   });
 
   it("keeps that a star was asked for, which is never unsaid", async () => {

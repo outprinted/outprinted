@@ -34,6 +34,12 @@ runs:
         key: build123d-${{ hashFiles('build123d/**') }}
         restore-keys: build123d-
 
+    - name: Isolated FEA solver (Netgen and NGSolve)
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: .cache/fea
+        key: fea-${{ hashFiles('build123d/python.pin', 'build123d/fea/requirements.lock', 'build123d/fea/setup.sh') }}
+
     - name: OrcaSlicer
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
@@ -49,4 +55,5 @@ runs:
       run: |
         pnpm setup:engine
         pnpm setup:build123d
+        pnpm setup:fea
         pnpm setup:orca

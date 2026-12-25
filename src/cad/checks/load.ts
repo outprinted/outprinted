@@ -27,9 +27,16 @@ function formatPoint(pt: readonly [number, number, number]): string {
   return `(${pt[0].toFixed(1)}, ${pt[1].toFixed(1)}, ${pt[2].toFixed(1)}) mm`;
 }
 
-function summarizeResult(name: string, r: SimResult): string[] {
+function formatTargetRatio(ratio: number): string {
+  return Number.isInteger(ratio) ? String(ratio) : ratio.toFixed(1);
+}
+
+function summarizeResult(name: string, r: SimResult, limits?: SimScenario["limits"]): string[] {
   const m = r.metrics;
   const rb = r.reactionBalance;
+  const hotRegion = m.hotRegionStressMpa ?? m.designStressMpa;
+  const showHotRegion = hotRegion > m.p995StressMpa * 1.15;
+  const targetRatio = limits?.requiredSafetyFactor ?? m.requiredSafetyFactor;
   const defNote = m.deflectionWithinTarget
     ? `within advisory target ${m.maxDeflectionLimitMm} mm`
     : `exceeds advisory target ${m.maxDeflectionLimitMm} mm`;
@@ -37,15 +44,23 @@ function summarizeResult(name: string, r: SimResult): string[] {
     m.referenceRatio < 1
       ? `exceeds solid reference by ~${Math.round((1 / Math.max(m.referenceRatio, 1e-6) - 1) * 100)}% (${m.overloadedPct.toFixed(1)}% vol over ref)`
       : `${m.referenceRatio.toFixed(2)}x solid reference (${m.limitingMode})`;
+  const targetNote =
+    targetRatio !== undefined
+      ? m.referenceRatio < targetRatio
+        ? `; below advisory target ratio ${formatTargetRatio(targetRatio)}x`
+        : `; meets advisory target ratio ${formatTargetRatio(targetRatio)}x (unverified)`
+      : "";
   const lines: string[] = [
     `[${name}] ${r.material.name} · homogeneous solid${r.material.sustained ? " · sustained creep derating" : ""}`,
     `- Deflection: ${m.maxDeflectionMm.toFixed(3)} mm at ${formatPoint(m.maxDeflectionAt)} (${defNote})`,
-    `- Stress (vol-weighted p99.5): ${m.p995StressMpa.toFixed(2)} MPa · peak: ${m.peakStressMpa.toFixed(2)} MPa at ${formatPoint(m.peakAt)} (solid ref ${r.material.limitMpa} MPa — ${ratioNote})`,
+    `- Stress (vol-weighted p99.5): ${m.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · hot-region (2 mm³): ${hotRegion.toFixed(2)} MPa` : ""} · peak: ${m.peakStressMpa.toFixed(2)} MPa at ${formatPoint(m.peakAt)} (solid ref ${r.material.limitMpa} MPa — ${ratioNote}${targetNote})`,
     `- Reaction equilibrium: ΔF ${rb.forceErrorPct.toFixed(3)}%, ΔM ${rb.momentErrorPct.toFixed(3)}% (${rb.balanced ? "balanced" : "drift > 0.1%"})`,
   ];
   if (m.singularitySuspected) {
+    const spikeBase = showHotRegion ? hotRegion : m.p995StressMpa;
+    const spikeLabel = showHotRegion ? "hot-region" : "p99.5";
     lines.push(
-      `- Sharp corner advisory: raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(m.p995StressMpa, 0.01)).toFixed(1)}x p99.5${m.refinementChecked ? " (confirmed by mesh refinement)" : ""} — add a fillet near ${formatPoint(m.peakAt)} rather than chasing corner mesh stress.`,
+      `- Sharp corner advisory: raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}x ${spikeLabel}${m.refinementChecked ? " (confirmed by mesh refinement)" : ""} — add a fillet near ${formatPoint(m.peakAt)} rather than chasing corner mesh stress.`,
     );
   }
   if (r.orientations.length) {
@@ -82,7 +97,9 @@ export const CHECK_LOAD = {
       return {
         lines: [init.feaHint ?? feaSetupHint(), DISCLOSURE],
         exit: OK,
-        next: "run `pnpm setup:fea` to install the isolated FEA runtime, or use layer_statics() in main.py for solver-free beam statics",
+        next: init.feaDesktop
+          ? "install the optional structural FEA layer in the desktop app, or use layer_statics() in main.py for solver-free beam statics"
+          : "run `pnpm setup:fea` to install the isolated FEA runtime, or use layer_statics() in main.py for solver-free beam statics",
       };
     }
 
@@ -124,9 +141,10 @@ export const CHECK_LOAD = {
           includeFields: false,
           checkRefinement: a.check_refinement ?? false,
         });
-        if (res.metrics.referenceRatio < 1.5) anyHighStress = true;
+        const minRatio = sc.limits.requiredSafetyFactor ?? 1.5;
+        if (res.metrics.referenceRatio < minRatio) anyHighStress = true;
         if (!res.metrics.deflectionWithinTarget) anyFlex = true;
-        lines.push(...summarizeResult(sc.name, res));
+        lines.push(...summarizeResult(sc.name, res, sc.limits));
       } catch (e) {
         anyRefused = true;
         const code = e instanceof FeaWorkerError && e.code ? ` (${e.code})` : "";

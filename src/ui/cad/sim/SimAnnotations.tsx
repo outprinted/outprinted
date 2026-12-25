@@ -3,7 +3,7 @@ import { type PointerEvent, type RefObject, useEffect, useRef, useState } from "
 import { cn } from "@platform/ui/utils.ts";
 import type { SimClamp, SimForce, SimResult, SimScenario, Vec3 } from "../../../cad/sim/types";
 import type { Place } from "../Handles";
-import { scaleVec, vecLength, type LiveMetrics } from "./simMath";
+import { scaleVec, solvedForceMagnitude, vecLength, type LiveMetrics } from "./simMath";
 import type { SimViewportHandle, SurfaceHit } from "./simView";
 
 /**
@@ -47,12 +47,16 @@ interface ClampDom {
 
 interface MagDrag {
   forceId: string;
+  forceIdx: number;
   baseMag: number;
+  sign: number;
+  startScale: number;
   startX: number;
   startY: number;
   axisX: number;
   axisY: number;
   currentScale: number;
+  targetMag: number;
 }
 
 interface MoveDrag {
@@ -311,15 +315,22 @@ export function SimAnnotations({
     if (e.button !== 0 || !axis) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const curScale = forceScales[idx] ?? 1;
+    const baseMag = solvedForceMagnitude(fc, idx, resultRef.current);
+    const rawCurrent = scalesRef.current[idx] ?? 1;
+    const sign = rawCurrent < 0 ? -1 : 1;
+    const startScale = Math.abs(rawCurrent) || 1;
     magDrag.current = {
       forceId: fc.id,
-      baseMag: vecLength(fc.vector),
+      forceIdx: idx,
+      baseMag,
+      sign,
+      startScale,
       startX: e.clientX,
       startY: e.clientY,
       axisX: axis.x,
       axisY: axis.y,
-      currentScale: curScale,
+      currentScale: sign * startScale,
+      targetMag: baseMag * startScale,
     };
     setDraggingForceId(fc.id);
     setEditingForceId(null);
@@ -330,7 +341,12 @@ export function SimAnnotations({
     if (!d || d.forceId !== fc.id) return;
     e.stopPropagation();
     const proj = (e.clientX - d.startX) * d.axisX + (e.clientY - d.startY) * d.axisY;
-    const nextScale = Math.max(0.05, Math.min(10, Math.round(Math.pow(2, proj / 85) * 100) / 100));
+    const rawScale = d.startScale * Math.pow(2, proj / 90);
+    const targetMag = Math.max(1, d.baseMag * rawScale);
+    const curSolved = solvedForceMagnitude(fc, d.forceIdx, resultRef.current);
+    const nextAbs = Math.max(0.05, Math.min(20, Math.round((targetMag / Math.max(curSolved, 1e-6)) * 100) / 100));
+    const nextScale = d.sign * nextAbs;
+    d.targetMag = targetMag;
     if (nextScale !== d.currentScale) {
       d.currentScale = nextScale;
       onLiveScale(fc.id, nextScale);
@@ -343,7 +359,7 @@ export function SimAnnotations({
     e.stopPropagation();
     magDrag.current = null;
     setDraggingForceId(null);
-    const finalMag = Math.max(1, Math.round(d.baseMag * d.currentScale));
+    const finalMag = Math.max(1, Math.round(d.targetMag));
     onCommitScale(fc.id, scaleVec(fc.vector, finalMag));
   };
 
@@ -472,7 +488,9 @@ export function SimAnnotations({
 
       {scenario.forces.map((fc, idx) => {
         const active = draggingForceId === fc.id || movingForceId === fc.id;
-        const liveMag = Math.max(1, Math.round(vecLength(fc.vector) * Math.abs(forceScales[idx] ?? 1)));
+        const solvedMag = solvedForceMagnitude(fc, idx, result);
+        const liveScale = Math.abs(forceScales[idx] ?? 1);
+        const liveMag = Math.max(1, Math.round(solvedMag * liveScale));
         return (
           <div key={fc.id}>
             <button

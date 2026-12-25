@@ -1,16 +1,20 @@
-import { describe, expect, it } from "vitest";
-import type { SimResult, SimScenario } from "../../../cad/sim/types";
+import * as THREE from "three";
+import { describe, expect, it, vi } from "vitest";
+import type { SimForce, SimResult, SimScenario } from "../../../cad/sim/types";
+import type { State } from "../viewportState";
 import {
   decodeSimFields,
   defaultForceVector,
   effectiveStress,
   evaluateLiveMetrics,
   formatSimPrompt,
+  moveForceAnchor,
   scaleVec,
+  solvedForceMagnitude,
   vecLength,
-  weightedQuantile,
   writeStressColor,
 } from "./simMath";
+import { syncSimRender } from "./simView";
 
 /**
  * Unit tests for exact volume-weighted Gauss-point Cauchy tensor superposition,
@@ -171,13 +175,34 @@ describe("simMath", () => {
       { vals: [42, 42, 42, 42], weights: [1, 2, 3, 4] },
     ];
     for (const c of cases) {
+      const G = c.vals.length;
       const v = new Float32Array(c.vals);
       const w = new Float32Array(c.weights);
-      for (const q of [0, 0.05, 0.5, 0.95, 0.995, 1]) {
-        expect(weightedQuantile(v, w, q)).toBeCloseTo(bruteForceWeightedQuantile(v, w, q), 6);
-      }
+      const gpStresses = new Float32Array(G * 6);
+      for (let i = 0; i < G; i++) gpStresses[i * 6] = v[i]!;
+      const decoded = decodeSimFields({
+        vertexCount: 0,
+        triangleCount: 0,
+        forceCount: 1,
+        positionsB64: "",
+        normalsB64: "",
+        indicesB64: "",
+        displacementsB64: "",
+        stressesB64: "",
+        gpCount: G,
+        gpCoordsB64: toB64(new Float32Array(G * 3)),
+        gpWeightsB64: toB64(w),
+        gpStressesB64: toB64(gpStresses),
+        gpDisplacementsB64: toB64(new Float32Array(G * 3)),
+        gpElementH: 2.0,
+      });
+      const live = evaluateLiveMetrics(makeMockResult(), [1], decoded);
+      expect(live.p95StressMpa).toBeCloseTo(bruteForceWeightedQuantile(v, w, 0.95), 5);
+      expect(live.p995StressMpa).toBeCloseTo(bruteForceWeightedQuantile(v, w, 0.995), 5);
     }
-    expect(weightedQuantile(new Float32Array(0), new Float32Array(0), 0.995)).toBe(0);
+    const zeroLive = evaluateLiveMetrics(makeMockResult(), [0], null);
+    expect(zeroLive.p995StressMpa).toBe(0);
+    expect(zeroLive.hotRegionStressMpa).toBe(0);
   });
 
   it("computes volume-weighted p99.5 instead of unweighted display-vertex percentiles", () => {
@@ -220,10 +245,187 @@ describe("simMath", () => {
 
     const live = evaluateLiveMetrics(makeMockResult(), [1], decoded);
     expect(live.p995StressMpa).toBeCloseTo(12, 4);
+    expect(live.hotRegionStressMpa).toBeCloseTo(12, 4);
     expect(live.peakStressMpa).toBeCloseTo(90, 4);
     expect(live.singularitySuspected).toBe(true);
     expect(live.peakAt).toEqual([1, 2, 3]);
     expect(live.peakDisp).toEqual([0, 0, -0.5]);
+  });
+
+  it("uses physical 2 mm³ hot-region cutoff so small pegs on large plates are not diluted by p99.5 or flagged as singularities", () => {
+    // Large base plate (5000 mm³ at 2 MPa) + small peg root (10 mm³ at 35 MPa) + local peak (0.5 mm³ at 45 MPa).
+    // 0.5% of 5010.5 mm³ is 25.05 mm³ -> p99.5 lands in the 2 MPa base plate.
+    // Physical 2 mm³ hot-region lands in the 10 mm³ peg root (35 MPa), governing designStressMpa and avoiding a false singularity flag (45/35 = 1.29 <= 2.2).
+    const G = 12;
+    const gpCoords = new Float32Array(G * 3);
+    const gpWeights = new Float32Array(G);
+    const gpStresses = new Float32Array(G * 6);
+    const gpDisplacements = new Float32Array(G * 3);
+
+    // 5 bulk plate GPs (1000 mm³ each) at sxx = 2 MPa
+    for (let i = 0; i < 5; i++) {
+      gpCoords.set([0, i * 10, 0], i * 3);
+      gpWeights[i] = 1000;
+      gpStresses[i * 6] = 2;
+      gpDisplacements.set([0, 0, -0.01], i * 3);
+    }
+    // 6 peg-root GPs (total 10 mm³) at sxx = 35 MPa
+    for (let i = 5; i < 11; i++) {
+      gpCoords.set([20, 0, 5], i * 3);
+      gpWeights[i] = 10 / 6;
+      gpStresses[i * 6] = 35;
+      gpDisplacements.set([0, 0, -0.4], i * 3);
+    }
+    // 1 local peg peak GP (0.5 mm³) at sxx = 45 MPa
+    gpCoords.set([20, 0, 6], 11 * 3);
+    gpWeights[11] = 0.5;
+    gpStresses[11 * 6] = 45;
+    gpDisplacements.set([0, 0, -0.45], 11 * 3);
+
+    const decoded = decodeSimFields({
+      vertexCount: 0,
+      triangleCount: 0,
+      forceCount: 1,
+      positionsB64: "",
+      normalsB64: "",
+      indicesB64: "",
+      displacementsB64: "",
+      stressesB64: "",
+      gpCount: G,
+      gpCoordsB64: toB64(gpCoords),
+      gpWeightsB64: toB64(gpWeights),
+      gpStressesB64: toB64(gpStresses),
+      gpDisplacementsB64: toB64(gpDisplacements),
+      gpElementH: 1.5,
+    });
+
+    const live = evaluateLiveMetrics(makeMockResult(), [1], decoded);
+    expect(live.p995StressMpa).toBeCloseTo(2, 4);
+    expect(live.hotRegionStressMpa).toBeCloseTo(35, 4);
+    expect(live.designStressMpa).toBeCloseTo(35, 4);
+    expect(live.referenceRatioXy).toBeCloseTo(50 / 35, 3);
+    expect(live.singularitySuspected).toBe(false);
+    // Orientation ranking also uses qDesign so X-up captures the 35 MPa peg interlayer tension instead of 2 MPa bulk.
+    const xUp = live.orientations.find((o) => o.label === "X-up")!;
+    expect(xUp.interlayerTensionMpa).toBeCloseTo(35, 4);
+  });
+
+  it("resolves solved force magnitude from current result to prevent mid-solve handle load doubling", () => {
+    const res = makeMockResult({
+      forces: [{ id: "f1", label: "Tip load", matchedFaces: 1, matchedAreaMm2: 50, magnitudeN: 40 }],
+    });
+    // Scenario force vector has already been mutated to pending 80 N while result still reflects 40 N and scale is 2x.
+    const pendingForce: SimForce = { id: "f1", label: "Tip load", point: [60, 0, 5], vector: [0, 0, -80] };
+    const solvedMag = solvedForceMagnitude(pendingForce, 0, res);
+    expect(solvedMag).toBe(40);
+    expect(Math.round(solvedMag * 2)).toBe(80);
+    // When no result is available yet, falls back to the scenario force vector magnitude.
+    expect(solvedForceMagnitude(pendingForce, 0, null)).toBeCloseTo(80, 6);
+  });
+
+  it("preserves force vector when nudging anchor on the same face and reorients only across different faces", () => {
+    const initial: SimForce = {
+      id: "f1",
+      label: "Shear pull",
+      faceIds: ["face-top"],
+      regions: [{ kind: "face", center: [40, 0, 10], normal: [0, 0, 1] }],
+      point: [40, 0, 10],
+      normal: [0, 0, 1],
+      vector: [15, 0, 40],
+    };
+
+    // Nudged on the same +Z face (dot > 0.99): keeps exact angled/pull vector and strips faceIds/regions.
+    const nudged = moveForceAnchor(initial, [55, 2, 10], [0.01, 0, 0.9999]);
+    expect(nudged.vector).toEqual([15, 0, 40]);
+    expect(nudged.point).toEqual([55, 2, 10]);
+    expect(nudged.faceIds).toBeUndefined();
+    expect(nudged.regions).toBeUndefined();
+
+    // Dragged onto a perpendicular +X face (dot <= 0.99): reorients inward along -X while preserving magnitude.
+    const movedFace = moveForceAnchor(initial, [80, 0, 5], [1, 0, 0]);
+    expect(movedFace.vector).toEqual(defaultForceVector([1, 0, 0], vecLength([15, 0, 40])));
+    expect(movedFace.point).toEqual([80, 0, 5]);
+    expect(movedFace.faceIds).toBeUndefined();
+    expect(movedFace.regions).toBeUndefined();
+  });
+
+  it("redraws deformed mesh when a new Flip ± solve has identical scalar magnitudes and clips clamp outlines by active section plane", () => {
+    const mainGeom = new THREE.BufferGeometry();
+    mainGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), 3));
+    mainGeom.setAttribute("normal", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
+    mainGeom.setIndex([0, 1, 2]);
+    const mainMesh = new THREE.Mesh(mainGeom, new THREE.MeshStandardMaterial());
+    const mainEdges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial());
+    const clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 5);
+    const view = {
+      mesh: mainMesh,
+      edges: mainEdges,
+      groups: [{ faceId: "f0", body: 0, start: 0, count: 3, center: [3, 3, 0] as [number, number, number], area: 50 }],
+      restCenters: [[3, 3, 0] as [number, number, number]],
+      build: "v1",
+      chains: { lines: new Uint32Array([0, 1]) },
+    };
+    const state = {
+      scene: new THREE.Scene(),
+      main: view,
+      shown: view,
+      views: new Set([view]),
+      finishes: false,
+      section: { on: true, plane: { axis: "z" as const, at: 5, flip: false }, clip },
+      redraw: vi.fn(),
+      sim: null,
+    } as unknown as State;
+
+    const makeDecoded = (dz: number) =>
+      decodeSimFields({
+        vertexCount: 3,
+        triangleCount: 1,
+        forceCount: 1,
+        positionsB64: toB64(new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0])),
+        normalsB64: toB64(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])),
+        indicesB64: toB64(new Uint32Array([0, 1, 2])),
+        displacementsB64: toB64(new Float32Array([0, 0, 0, 0, 0, dz, 0, 0, 0])),
+        stressesB64: toB64(new Float32Array(3 * 6).fill(10)),
+        gpCount: 0,
+        gpCoordsB64: "",
+        gpWeightsB64: "",
+        gpStressesB64: "",
+        gpDisplacementsB64: "",
+        gpElementH: 2,
+      });
+
+    // Initial downward solve (dz = -2 mm).
+    const resDown = makeMockResult();
+    syncSimRender(state, {
+      active: true,
+      body: 0,
+      clampedFaceIds: ["f0"],
+      result: resDown,
+      decoded: makeDecoded(-2),
+      forceScales: [1],
+      liveDesignStressMpa: 15,
+      exaggerate: 5,
+      showGhost: true,
+    });
+    const posAttr = state.sim!.targetMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    expect(posAttr.getZ(1)).toBeCloseTo(-10, 4);
+    // Clamp highlight respects the active section clipping plane.
+    expect((state.sim!.clampLines!.material as THREE.LineBasicMaterial).clippingPlanes).toEqual([clip]);
+
+    // Flip ± produces a brand-new SimResult with identical scalar metrics & scales, but reversed displacement (+2 mm).
+    const resUp = makeMockResult();
+    syncSimRender(state, {
+      active: true,
+      body: 0,
+      clampedFaceIds: ["f0"],
+      result: resUp,
+      decoded: makeDecoded(2),
+      forceScales: [1],
+      liveDesignStressMpa: 15,
+      exaggerate: 5,
+      showGhost: true,
+    });
+    expect(posAttr.getZ(1)).toBeCloseTo(10, 4);
   });
 
   it("handles exact multi-force cancellation without NaN, Infinity, or stale coordinates", () => {
@@ -368,7 +570,9 @@ describe("simMath", () => {
   });
 
   it("formats honest explain and strengthen prompts without unverified pass claims", () => {
-    const res = makeMockResult();
+    const res = makeMockResult({
+      metrics: { ...makeMockResult().metrics, hotRegionStressMpa: 28, designStressMpa: 28 },
+    });
     const sc: SimScenario = {
       id: "s1",
       name: "Carry by handle",
@@ -377,13 +581,15 @@ describe("simMath", () => {
       forces: [{ id: "f1", label: "Jerked weight", point: [0, 0, -25], vector: [0, 0, -50] }],
       material: "PLA",
       printSettings: { mode: "solid" },
-      limits: { maxDeflectionMm: 1 },
+      limits: { maxDeflectionMm: 1, requiredSafetyFactor: 20 },
       declared: true,
     };
     const live = evaluateLiveMetrics(res, [5], null);
     const explain = formatSimPrompt("explain", sc, res, live);
     const strengthen = formatSimPrompt("strengthen", sc, res, live);
     expect(explain).toContain("Carry by handle");
+    expect(explain).toContain("Hot-region (2 mm³)");
+    expect(explain).toContain("below advisory target ratio 20x");
     expect(explain).toContain("overloaded vs solid reference by ~");
     expect(explain).toContain("Solver reaction equilibrium: ΔF 0.00%");
     expect(explain.toLowerCase()).not.toContain("estimated pass");

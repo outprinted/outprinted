@@ -690,6 +690,7 @@ export function createUpdater(input: UpdaterInput): Updater {
       node: diff.nodeChanged ? sys.node.hash : (readActiveNodeHash(input.home) ?? prev?.node ?? sys.node.hash),
       engine: sys.engine.hash,
       deps: sys.deps.hash,
+      ...(prev?.fea ? { fea: prev.fea } : {}),
     };
 
     if (!diff.requiresRestart && input.onHotSwap) {

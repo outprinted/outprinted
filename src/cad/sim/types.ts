@@ -45,6 +45,7 @@ interface SimPrintSettings {
 
 interface SimLimits {
   maxDeflectionMm?: number;
+  requiredSafetyFactor?: number;
 }
 
 export type SimQuality = "fast" | "standard" | "fine";
@@ -154,6 +155,7 @@ export interface SimResult {
     maxDeflectionMm: number;
     maxDeflectionAt: Vec3;
     p995StressMpa: number;
+    hotRegionStressMpa?: number;
     p95StressMpa: number;
     peakStressMpa: number;
     designStressMpa: number;
@@ -163,6 +165,7 @@ export interface SimResult {
     refinementChecked: boolean;
     referenceRatio: number;
     referenceRatioXy: number;
+    requiredSafetyFactor?: number;
     limitingMode: string;
     overloadedPct: number;
     yieldsAtScale: number;
@@ -221,12 +224,14 @@ export interface SimInitResponse {
   ok: true;
   build: string | null;
   feaAvailable: boolean;
+  feaDesktop?: boolean;
   feaHint?: string;
   scenarios: SimScenario[];
   printDefaults: {
     material: string;
     mode: "solid";
     layerNormal?: Vec3;
+    layerNormalsByBody?: Record<number, Vec3>;
   };
   materials: readonly SimMaterialOption[];
 }

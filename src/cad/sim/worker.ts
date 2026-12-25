@@ -4,8 +4,14 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { feedOf, readManifest } from "@platform/desktop/feed.ts";
+import { envValue } from "@platform/desktop/home.ts";
+import { currentSystem } from "@platform/desktop/manifest.ts";
+import { readInstalled, storePaths, syncOptionalFeaLayer } from "@platform/desktop/store.ts";
 import { memo, onStop, perProcess } from "@platform/shared/process.ts";
 import FEA_WORKER_PY from "../../../build123d/fea/worker.py?raw";
+import SUPPORTS_PY from "../../../build123d/supports.py?raw";
+import { isDesktop } from "../../account/desktop";
 import type { BuildState } from "../../engine/build/state";
 import { streamMade } from "../../engine/build/outputs";
 import { exportFile } from "../../engine/output/export";
@@ -43,7 +49,18 @@ const WORKER_TIMEOUT_MS = 45_000;
 const STEP_TMP_DIR = join(tmpdir(), "cad-fea-steps");
 const REFUSED_ELASTOMER = /\b(TPU|TPE|SILICONE|RUBBER|ELASTOMER)\b|^TPU/i;
 
-export interface FeaPythonInstall {
+/** Preload `supports` from bundled `build123d/supports.py` so `worker.py` reads the single-source `MATERIAL_MECHANICAL` catalog. */
+const FEA_PRELOAD_PY = [
+  "import sys, types",
+  "_sup = types.ModuleType('supports')",
+  "_sup.__file__ = '<build123d/supports.py>'",
+  "exec(compile(_FEA_BOOT['supports'], _sup.__file__, 'exec'), _sup.__dict__)",
+  "sys.modules['supports'] = _sup",
+  "del _sup",
+  "exec(compile(_FEA_BOOT['worker'], 'fea_worker.py', 'exec'), globals())",
+].join("\n");
+
+interface FeaPythonInstall {
   bin: string;
   dir: string;
   stamp?: string;
@@ -88,18 +105,25 @@ function probeFeaDir(feaDir: string, platform: string): FeaPythonInstall | null 
 }
 
 /** Locate the isolated FEA Python install under `<root>/.cache/fea`, or null if absent. */
-export function feaPythonUnder(root: string, platform: string = process.platform): FeaPythonInstall | null {
+function feaPythonUnder(root: string, platform: string = process.platform): FeaPythonInstall | null {
   return probeFeaDir(join(root, ".cache", "fea"), platform);
 }
 
 /** Locate the isolated FEA Python runtime from `<ROOT>/.cache/fea` or the desktop optional layer store. */
-export function locateFeaPython(platform: string = process.platform): FeaPythonInstall | null {
+function locateFeaPython(platform: string = process.platform): FeaPythonInstall | null {
   const direct = feaPythonUnder(ROOT, platform);
   if (direct) return direct;
   // In packaged desktop builds, optional layers live beside `<home>/documents` (`APP_DOCS`) under `<home>/store/fea/`.
   const docsEnv = process.env.APP_DOCS;
   if (docsEnv) {
-    const storeFea = join(dirname(resolve(docsEnv)), "store", "fea");
+    const home = dirname(resolve(docsEnv));
+    const paths = storePaths(home);
+    const installed = readInstalled(home);
+    if (installed?.fea) {
+      const pinned = probeFeaDir(join(paths.layer("fea", installed.fea), ".cache", "fea"), platform);
+      if (pinned) return pinned;
+    }
+    const storeFea = paths.kindDir("fea");
     const current = probeFeaDir(join(storeFea, "current", ".cache", "fea"), platform);
     if (current) return current;
     try {
@@ -115,7 +139,29 @@ export function locateFeaPython(platform: string = process.platform): FeaPythonI
 }
 
 export function feaSetupHint(): string {
-  return "FEA solver (Netgen + NGSolve) is not installed. Run `pnpm setup:fea` to install the isolated FEA runtime into .cache/fea.";
+  return isDesktop()
+    ? "The optional structural FEA solver layer is not installed yet."
+    : "FEA solver (Netgen + NGSolve) is not installed. Run `pnpm setup:fea` to install the isolated FEA runtime into .cache/fea.";
+}
+
+/** Download, verify, and activate the optional signed FEA layer in the desktop store. */
+export async function installDesktopFeaLayer(): Promise<{ installed: true; hash: string; downloaded: number }> {
+  const docsEnv = process.env.APP_DOCS;
+  if (!isDesktop() || !docsEnv) {
+    throw new FeaWorkerError(feaSetupHint(), "fea_unavailable", 400);
+  }
+  const home = dirname(resolve(docsEnv));
+  const system = currentSystem();
+  const feed = feedOf(envValue(process.env, "UPDATES"));
+  const { manifest } = await readManifest(feed);
+  const res = await syncOptionalFeaLayer({
+    home,
+    feed,
+    manifest,
+    system,
+    log: () => undefined,
+  });
+  return { installed: true, hash: res.hash, downloaded: res.downloaded };
 }
 
 interface Pending {
@@ -180,7 +226,7 @@ class FeaWorker {
     };
     child.on("error", (err) => failAll(`FEA worker error: ${err.message}`));
     child.on("exit", (code, sig) => failAll(`FEA worker exited (${sig ?? code ?? "unknown"})`));
-    child.stdin!.write(`${JSON.stringify({ code: FEA_WORKER_PY })}\n`);
+    child.stdin!.write(`${JSON.stringify({ code: FEA_PRELOAD_PY, supports: SUPPORTS_PY, worker: FEA_WORKER_PY })}\n`);
     return child;
   }
 
@@ -233,14 +279,10 @@ class FeaWorker {
 const worker = perProcess("cad-fea-worker-v2", () => {
   const w = new FeaWorker();
   onStop(() => w.dispose());
+  process.once("exit", () => w.dispose());
   return w;
 });
 const solveCache = perProcess("cad-fea-results-v2", () => memo<string, Promise<SimResult>>({ most: 32 }));
-
-/** Terminate the warm FEA child process cleanly (used on server stop and test teardown). */
-export function disposeFeaWorker(): void {
-  worker.dispose();
-}
 
 async function collectBytes(body: Uint8Array | string | ReadableStream<Uint8Array>): Promise<Uint8Array> {
   if (body instanceof Uint8Array) return body;
@@ -442,7 +484,7 @@ function resolveTargetRegions<T extends SimClamp | SimForce>(items: readonly T[]
         });
       }
     }
-    return regions.length > 0 ? { ...item, regions } : item;
+    return regions.length === item.faceIds.length ? { ...item, regions } : item;
   });
 }
 
@@ -459,17 +501,35 @@ function printedLayerNormal(doc: BuildState, body: number): Vec3 | undefined {
   return [Math.round((nx / len) * 10000) / 10000, Math.round((ny / len) * 10000) / 10000, Math.round((nz / len) * 10000) / 10000];
 }
 
+/** Build-plate layer normals for every printed body that has a `printed()` layout pose. */
+function printedLayerNormalsByBody(doc: BuildState): Record<number, Vec3> | undefined {
+  const pose = treePrintedPose(onScreen(doc));
+  if (!pose) return undefined;
+  const byBody: Record<number, Vec3> = {};
+  let count = 0;
+  for (let b = 0; b < pose.length; b++) {
+    const normal = printedLayerNormal(doc, b);
+    if (normal) {
+      byBody[b] = normal;
+      count++;
+    }
+  }
+  return count > 0 ? byBody : undefined;
+}
+
 /** Extract default print material and orientation from `# [Print]` settings in `main.py`. */
 async function simPrintDefaults(doc: BuildState, body = 0): Promise<SimInitResponse["printDefaults"]> {
   const read = await readPython(doc.code).catch(() => null);
   const ps = read ? printSettings(read).settings : {};
   const rawMat = ps.material ?? "PLA";
   const material = rawMat.toUpperCase().startsWith("TPU") ? "TPU" : rawMat;
-  const layerNormal = printedLayerNormal(doc, body);
+  const layerNormalsByBody = printedLayerNormalsByBody(doc);
+  const layerNormal = layerNormalsByBody?.[body] ?? printedLayerNormal(doc, body);
   return {
     material,
     mode: "solid",
     ...(layerNormal ? { layerNormal } : {}),
+    ...(layerNormalsByBody ? { layerNormalsByBody } : {}),
   };
 }
 
@@ -479,12 +539,14 @@ export async function simInit(doc: BuildState): Promise<SimInitResponse> {
   const defaults = await simPrintDefaults(doc, 0);
   const py = locateFeaPython();
   const feaAvailable = py !== null;
+  const feaDesktop = isDesktop();
   const feaHint = feaAvailable ? undefined : feaSetupHint();
   if (!shown) {
     return {
       ok: true,
       build: null,
       feaAvailable,
+      ...(feaDesktop ? { feaDesktop } : {}),
       ...(feaHint ? { feaHint } : {}),
       scenarios: [],
       printDefaults: defaults,
@@ -524,6 +586,7 @@ export async function simInit(doc: BuildState): Promise<SimInitResponse> {
       })),
       limits: {
         ...(dc.maxDeflectionMm ? { maxDeflectionMm: dc.maxDeflectionMm } : {}),
+        ...(dc.requiredSafetyFactor ? { requiredSafetyFactor: dc.requiredSafetyFactor } : {}),
       },
       declared: true,
     };
@@ -532,6 +595,7 @@ export async function simInit(doc: BuildState): Promise<SimInitResponse> {
     ok: true,
     build: shown.output,
     feaAvailable,
+    ...(feaDesktop ? { feaDesktop } : {}),
     ...(feaHint ? { feaHint } : {}),
     scenarios,
     printDefaults: defaults,

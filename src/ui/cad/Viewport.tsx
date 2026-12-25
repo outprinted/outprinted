@@ -89,6 +89,8 @@ interface Props {
   };
   /** Surface pick handler while Stress test clamp/force placement tool is armed. */
   onSimPick?: (hit: SurfaceHit) => void;
+  /** Active simulated body index when Stress test already has clamps/forces, so ghosted peers do not steal picks. */
+  simPickBody?: number;
 }
 
 /**
@@ -96,7 +98,7 @@ interface Props {
  * only renders when camera, scene, overlays, or canvas change.
  */
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab, onSimPick },
+  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab, onSimPick, simPickBody },
   ref,
 ) {
   const sessionIdRef = useRef(sessionId);
@@ -131,6 +133,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   physicsGrabRef.current = physicsGrab;
   const onSimPickRef = useRef(onSimPick);
   onSimPickRef.current = onSimPick;
+  const simPickBodyRef = useRef(simPickBody);
+  simPickBodyRef.current = simPickBody;
   const activeDragRef = useRef<
     | {
         kind: "gizmo";
@@ -742,7 +746,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     if (s.physics?.active) return;
     if (s.spotRing.visible && still(e)) showSpotAt(s, null);
     if (onSimPickRef.current && still(e)) {
-      const hit = pickMainSurface(s, e.clientX, e.clientY);
+      const targetBody = s.sim ? simPickBodyRef.current : undefined;
+      const hit =
+        (targetBody !== undefined ? pickMainSurface(s, e.clientX, e.clientY, targetBody) : null) ??
+        pickMainSurface(s, e.clientX, e.clientY);
       if (hit) onSimPickRef.current(hit);
       return;
     }

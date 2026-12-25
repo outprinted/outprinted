@@ -120,10 +120,52 @@ def _extract_faces(target):
     return out
 
 
+def _extract_clamp_specs(value, name):
+    """Normalize a single clamp target or list/ShapeList of targets into dicts with `center` and optional `bbox`."""
+    if (
+        isinstance(value, (list, tuple))
+        and len(value) == 3
+        and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value)
+    ):
+        return [{"center": _clean_point3(value, name), "bbox": None}]
+    if hasattr(value, "X") and hasattr(value, "Y") and hasattr(value, "Z") and not hasattr(value, "faces"):
+        return [{"center": _clean_point3(value, name), "bbox": None}]
+    if isinstance(value, (list, tuple)):
+        specs = []
+        for item in value:
+            specs.extend(_extract_clamp_specs(item, name))
+        if not specs:
+            raise ValueError(f"{name}: clamp_point list must not be empty")
+        return specs
+    pt = _clean_point3(value, name)
+    bbox = None
+    if hasattr(value, "bounding_box") and callable(value.bounding_box):
+        try:
+            bb = value.bounding_box()
+            bbox = [
+                float(bb.min.X),
+                float(bb.min.Y),
+                float(bb.min.Z),
+                float(bb.max.X),
+                float(bb.max.Y),
+                float(bb.max.Z),
+            ]
+        except Exception:
+            bbox = None
+    return [{"center": pt, "bbox": bbox}]
+
+
+def _unit_normal(n):
+    ln = _norm3(n)
+    return (n[0] / ln, n[1] / ln, n[2] / ln) if ln > 1e-12 else (0.0, 0.0, 1.0)
+
+
 def clamp(target, *, label=None, case="Default", radius=None, part=None):
     """Declare a fixed structural clamp (zero displacement) on one or more faces, a point, or a bought-part contact patch.
 
-    Used by `check_load` and the interactive simulation viewport. Returns `target` unchanged so calls can be chained.
+    `radius` sets an optional contact patch radius in mm for point/contact clamps; `part` selects the target printed body
+    by label or shape. Used by `check_load`, `layer_statics(case=...)`, and the interactive simulation viewport.
+    Returns `target` unchanged so calls can be chained.
     Example: `clamp(bracket.faces().sort_by(Axis.X)[0], label="Wall mount")`
     """
     regions = _extract_faces(target)
@@ -160,9 +202,13 @@ def load(
 ):
     """Declare an external force load in Newtons on one or more faces, a point, or a bought-part contact patch.
 
-    `force` is either a 3D vector `(fx, fy, fz)` in Newtons or a scalar magnitude in Newtons (pushed inward along
-    the face's inward normal). Optional limits (`max_deflection` mm, `safety_factor`, `sustained=True`, `material`)
-    guide `check_load` and the simulation HUD. Returns `target` unchanged.
+    `force` is either a 3D vector `(fx, fy, fz)` in Newtons or a scalar magnitude in Newtons pushed inward along the
+    face's inward normal. When given a scalar on multiple faces with parallel normals (`dot >= 0.999`), emits a single
+    load of total magnitude `force` across all faces; when given faces with different normals (such as opposing faces
+    `[top_face, bottom_face]` for a squeeze), emits one load entry per face pushing inward by `force` along each face's
+    own inward normal. Optional limits (`max_deflection` mm, `safety_factor` advisory target reference ratio — NOT a
+    pass/fail certification, `sustained=True`, `material`, and `radius` contact patch radius in mm) guide `check_load`
+    and the simulation HUD. Returns `target` unchanged.
     Example: `load(bracket.faces().sort_by(Axis.X)[-1], (0, 0, -49), label="5 kg shelf", max_deflection=1.0)`
     """
     regions = _extract_faces(target)
@@ -170,36 +216,66 @@ def load(
         import warnings
 
         warnings.warn(f"load({label or case}): target matched no faces or geometry", UserWarning, stacklevel=2)
+
+    base_case = str(case or "Default").strip() or "Default"
+    base_label = str(label).strip() if label else ""
+    extra = {}
+    if radius is not None and math.isfinite(float(radius)) and float(radius) > 0:
+        extra["radius"] = round(float(radius), 4)
+    if part is not None:
+        extra["part"] = str(part).strip() if isinstance(part, str) else getattr(part, "label", "") or ""
+    if max_deflection is not None and math.isfinite(float(max_deflection)) and float(max_deflection) > 0:
+        extra["maxDeflectionMm"] = round(float(max_deflection), 4)
+    if safety_factor is not None and math.isfinite(float(safety_factor)) and float(safety_factor) > 0:
+        extra["requiredSafetyFactor"] = round(float(safety_factor), 4)
+    if sustained:
+        extra["sustained"] = True
+    if material:
+        extra["material"] = str(material).strip()
+
     if isinstance(force, (int, float)) and not isinstance(force, bool):
         mag = float(force)
         if not math.isfinite(mag) or mag == 0:
             raise ValueError("load: scalar force magnitude must be a finite non-zero number (N)")
-        n = next((r["normal"] for r in regions if "normal" in r), [0.0, 0.0, 1.0])
-        vec = [_r(-n[0] * mag, 4), _r(-n[1] * mag, 4), _r(-n[2] * mag, 4)]
+        face_regions = [r for r in regions if "normal" in r]
+        if len(face_regions) > 1:
+            n0 = _unit_normal(face_regions[0]["normal"])
+            all_parallel = all(_dot3(_unit_normal(r["normal"]), n0) >= 0.999 for r in face_regions[1:])
+            if not all_parallel:
+                # Non-parallel faces (e.g. squeezing two opposite faces) emit one inward load per face.
+                for idx, reg in enumerate(face_regions):
+                    ni = _unit_normal(reg["normal"])
+                    vec_i = [_r(-ni[0] * mag, 4), _r(-ni[1] * mag, 4), _r(-ni[2] * mag, 4)]
+                    _declared.append(
+                        {
+                            "kind": "load",
+                            "case": base_case,
+                            "label": f"{base_label} ({idx + 1})" if base_label else "",
+                            "vector": vec_i,
+                            "regions": [reg],
+                            **extra,
+                        }
+                    )
+                return target
+            vec = [_r(-n0[0] * mag, 4), _r(-n0[1] * mag, 4), _r(-n0[2] * mag, 4)]
+        else:
+            n = _unit_normal(face_regions[0]["normal"]) if face_regions else (0.0, 0.0, 1.0)
+            vec = [_r(-n[0] * mag, 4), _r(-n[1] * mag, 4), _r(-n[2] * mag, 4)]
     else:
         vec = _clean_vec3(force, "load")
         if math.hypot(*vec) <= 0:
             raise ValueError("load: force vector must be non-zero")
-    entry = {
-        "kind": "load",
-        "case": str(case or "Default").strip() or "Default",
-        "label": str(label).strip() if label else "",
-        "vector": vec,
-        "regions": regions,
-    }
-    if radius is not None and math.isfinite(float(radius)) and float(radius) > 0:
-        entry["radius"] = round(float(radius), 4)
-    if part is not None:
-        entry["part"] = str(part).strip() if isinstance(part, str) else getattr(part, "label", "") or ""
-    if max_deflection is not None and math.isfinite(float(max_deflection)) and float(max_deflection) > 0:
-        entry["maxDeflectionMm"] = round(float(max_deflection), 4)
-    if safety_factor is not None and math.isfinite(float(safety_factor)) and float(safety_factor) > 0:
-        entry["requiredSafetyFactor"] = round(float(safety_factor), 4)
-    if sustained:
-        entry["sustained"] = True
-    if material:
-        entry["material"] = str(material).strip()
-    _declared.append(entry)
+
+    _declared.append(
+        {
+            "kind": "load",
+            "case": base_case,
+            "label": base_label,
+            "vector": vec,
+            "regions": regions,
+            **extra,
+        }
+    )
     return target
 
 
@@ -350,64 +426,163 @@ def _part_axis_extent(part, origin, axis_dir):
     return (min(vals), max(vals))
 
 
-def _scan_axis(part, load_pairs, clamp_pt, axis_spec, samples, s_z_eff, s_shear_eff, queries):
+def _section_outer_radius(sec):
+    """Max radial distance from section centroid in the cut plane (exact R for circles/tubes)."""
+    r_max = 0.0
+    if sec.Z1 > 1e-12:
+        r_max = max(r_max, sec.I1 / sec.Z1)
+    if sec.Z2 > 1e-12:
+        r_max = max(r_max, sec.I2 / sec.Z2)
+    for u, v in getattr(sec, "_boundary_pts", ()):
+        r = math.hypot(u, v)
+        if r > r_max:
+            r_max = r
+    two_pi = 2.0 * math.pi
+    for oc_u, oc_v, r_maj, r_min, x_u, x_v, y_u, y_v, t0, t1 in getattr(sec, "_boundary_conics", ()):
+        span = t1 - t0
+        if abs(r_maj - r_min) <= 1e-9 * max(1.0, r_maj) and span >= two_pi - 1e-9:
+            r = math.hypot(oc_u, oc_v) + r_maj
+            if r > r_max:
+                r_max = r
+        else:
+            steps = 16
+            for i in range(steps + 1):
+                t = t0 + span * (i / steps)
+                ct, st = math.cos(t), math.sin(t)
+                u = oc_u + r_maj * ct * x_u + r_min * st * y_u
+                v = oc_v + r_maj * ct * x_v + r_min * st * y_v
+                r = math.hypot(u, v)
+                if r > r_max:
+                    r_max = r
+    if r_max <= 1e-12 and sec.area > 1e-12:
+        r_max = math.sqrt(sec.area / math.pi)
+    return r_max
+
+
+def _clamp_axis_bounds(clamp_specs, coord):
+    lo = float("inf")
+    hi = float("-inf")
+    for spec in clamp_specs:
+        bb = spec.get("bbox")
+        if bb is not None and len(bb) == 6:
+            xs = (bb[0], bb[3])
+            ys = (bb[1], bb[4])
+            zs = (bb[2], bb[5])
+            for x in xs:
+                for y in ys:
+                    for z in zs:
+                        v = coord((x, y, z))
+                        if v < lo:
+                            lo = v
+                        if v > hi:
+                            hi = v
+        else:
+            v = coord(spec["center"])
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+    return lo, hi
+
+
+def _scan_axis(part, load_pairs, clamp_specs, axis_spec, samples, s_z_eff, s_shear_eff, queries):
     _, slice_arg, origin, axis_dir = axis_spec
     s_min, s_max = _part_axis_extent(part, origin, axis_dir)
     part_span = s_max - s_min
     if part_span <= 1e-9:
-        return []
+        return [], False
 
     def coord(pt):
         return _dot3(_sub3(pt, origin), axis_dir)
 
-    s_clamp = coord(clamp_pt)
+    c_min, c_max = _clamp_axis_bounds(clamp_specs, coord)
     load_coords = [(coord(lp), lp, fv) for lp, fv in load_pairs]
-    sep_loads = [abs(sc - s_clamp) for sc, _, _ in load_coords]
-    has_separation = bool(sep_loads) and max(sep_loads) > 1e-3 * part_span
+    sep_tol = max(1e-6, 1e-3 * part_span)
+    pos_loads = [sc for sc, _, _ in load_coords if sc > c_max + sep_tol]
+    neg_loads = [sc for sc, _, _ in load_coords if sc < c_min - sep_tol]
+    if not pos_loads and not neg_loads:
+        # Clamps straddle all loads or share the same coordinate along this axis: statically indeterminate.
+        return [], False
 
     eps = min(0.05, 0.002 * part_span)
-    if has_separation:
-        s_lo = max(min(s_clamp, min(sc for sc, _, _ in load_coords)), s_min + eps)
-        s_hi = min(max(s_clamp, max(sc for sc, _, _ in load_coords)), s_max - eps)
-        if s_hi <= s_lo:
-            s_lo, s_hi = s_min + eps, s_max - eps
-    else:
-        s_lo, s_hi = s_min + eps, s_max - eps
+    intervals = []
+    if neg_loads:
+        lo = max(min(neg_loads), s_min + eps)
+        hi = min(c_min - eps, s_max - eps)
+        if hi < lo:
+            mid = 0.5 * (max(min(neg_loads), s_min) + min(c_min, s_max))
+            if s_min < mid < c_min:
+                intervals.append((-1.0, mid, mid))
+        else:
+            intervals.append((-1.0, lo, hi))
+    if pos_loads:
+        lo = max(c_max + eps, s_min + eps)
+        hi = min(max(pos_loads), s_max - eps)
+        if hi < lo:
+            mid = 0.5 * (max(c_max, s_min) + min(max(pos_loads), s_max))
+            if c_max < mid < s_max:
+                intervals.append((1.0, mid, mid))
+        else:
+            intervals.append((1.0, lo, hi))
+    if not intervals:
+        return [], False
 
     n_samples = max(1, int(samples))
-    if n_samples == 1 or abs(s_hi - s_lo) <= 1e-9:
-        stations = [0.5 * (s_lo + s_hi)]
+    station_specs = []
+    if len(intervals) == 1:
+        side_sign, lo, hi = intervals[0]
+        if n_samples == 1 or abs(hi - lo) <= 1e-9:
+            station_specs.append((side_sign, 0.5 * (lo + hi)))
+        else:
+            step = (hi - lo) / (n_samples - 1)
+            for i in range(n_samples):
+                station_specs.append((side_sign, lo + i * step))
     else:
-        step = (s_hi - s_lo) / (n_samples - 1)
-        stations = [s_lo + i * step for i in range(n_samples)]
+        lengths = [max(hi - lo, 1e-9) for _, lo, hi in intervals]
+        total_len = sum(lengths)
+        counts = [max(1, int(round(n_samples * l / total_len))) for l in lengths]
+        while sum(counts) > n_samples and max(counts) > 1:
+            idx_max = 0 if counts[0] >= counts[1] else 1
+            counts[idx_max] -= 1
+        while sum(counts) < n_samples:
+            idx_min = 0 if counts[0] <= counts[1] else 1
+            counts[idx_min] += 1
+        for (side_sign, lo, hi), cnt in zip(intervals, counts):
+            if cnt == 1 or abs(hi - lo) <= 1e-9:
+                station_specs.append((side_sign, 0.5 * (lo + hi)))
+            else:
+                step = (hi - lo) / (cnt - 1)
+                for i in range(cnt):
+                    station_specs.append((side_sign, lo + i * step))
 
     slices = []
-    for s in stations:
+    any_loaded = False
+    for side_sign, s in station_specs:
         sec = queries.section_info(part, s, slice_arg)
         if sec.empty or sec.area <= 1e-9 or sec.centroid is None:
             continue
 
-        # Gather all loads on the free side of cut `s` (strictly separated from `s_clamp`).
+        # Gather all loads on the clamp-free side of cut `s` (never skipping zero-net-force couples).
         f_tot = [0.0, 0.0, 0.0]
         m_tot = [0.0, 0.0, 0.0]
-        side_sign = 1.0 if s >= s_clamp else -1.0
         free_dir = (side_sign * axis_dir[0], side_sign * axis_dir[1], side_sign * axis_dir[2])
         active_loads = 0
-        if has_separation:
-            for sc, lp, fv in load_coords:
-                if side_sign * (sc - s_clamp) <= 1e-9:
+        for sc, lp, fv in load_coords:
+            if side_sign > 0.0:
+                if sc <= c_max + 1e-9 or sc < s - 1e-6:
                     continue
-                if side_sign * (sc - s) < -1e-6:
+            else:
+                if sc >= c_min - 1e-9 or sc > s + 1e-6:
                     continue
-                active_loads += 1
-                f_tot[0] += fv[0]
-                f_tot[1] += fv[1]
-                f_tot[2] += fv[2]
-                arm = _sub3(lp, sec.centroid)
-                m = _cross3(arm, fv)
-                m_tot[0] += m[0]
-                m_tot[1] += m[1]
-                m_tot[2] += m[2]
+            active_loads += 1
+            f_tot[0] += fv[0]
+            f_tot[1] += fv[1]
+            f_tot[2] += fv[2]
+            arm = _sub3(lp, sec.centroid)
+            m = _cross3(arm, fv)
+            m_tot[0] += m[0]
+            m_tot[1] += m[1]
+            m_tot[2] += m[2]
 
         if active_loads == 0:
             axial_n = 0.0
@@ -415,9 +590,11 @@ def _scan_axis(part, load_pairs, clamp_pt, axis_spec, samples, s_z_eff, s_shear_
             moment_nmm = 0.0
             torsion_nmm = 0.0
             tension_mpa = 0.0
+            torsion_shear_mpa = 0.0
             shear_mpa = 0.0
             index = 0.0
         else:
+            any_loaded = True
             f_vec = (f_tot[0], f_tot[1], f_tot[2])
             m_vec = (m_tot[0], m_tot[1], m_tot[2])
             axial_n = _dot3(f_vec, free_dir)
@@ -448,7 +625,13 @@ def _scan_axis(part, load_pairs, clamp_pt, axis_spec, samples, s_z_eff, s_shear_
             max_bend_mpa = sec._max_linear(coeff_u, coeff_v)
 
             tension_mpa = max(0.0, axial_n / sec.area + max_bend_mpa)
-            shear_mpa = shear_n / sec.area
+            direct_shear_mpa = shear_n / sec.area
+            torsion_shear_mpa = (
+                abs(torsion_nmm) * _section_outer_radius(sec) / max(sec.polar, 1e-12)
+                if abs(torsion_nmm) > 1e-12
+                else 0.0
+            )
+            shear_mpa = direct_shear_mpa + torsion_shear_mpa
             index = math.hypot(tension_mpa / s_z_eff, shear_mpa / s_shear_eff)
 
         slices.append(
@@ -465,11 +648,14 @@ def _scan_axis(part, load_pairs, clamp_pt, axis_spec, samples, s_z_eff, s_shear_
                 "moment_nmm": _r(moment_nmm, 4),
                 "torsion_nmm": _r(torsion_nmm, 4),
                 "tension_mpa": _r(tension_mpa, 4),
+                "torsion_shear_mpa": _r(torsion_shear_mpa, 4),
                 "shear_mpa": _r(shear_mpa, 4),
                 "interaction_index": _r(index, 5),
             }
         )
-    return slices
+    if not slices or not any_loaded:
+        return [], False
+    return slices, True
 
 
 def _pick_weakest(slices):
@@ -484,23 +670,43 @@ def _pick_weakest(slices):
 class LayerStatics:
     """Solver-free per-layer beam/section statics scan and print-orientation ranking."""
 
-    def __init__(self, *, axis, material, sustained, slices, weakest, orientations, assumption, clamp_point, loads):
+    def __init__(
+        self,
+        *,
+        axis,
+        material,
+        sustained,
+        determinate,
+        slices,
+        weakest,
+        orientations,
+        assumption,
+        clamp_point,
+        clamp_points,
+        loads,
+        warnings,
+    ):
         self.axis = axis
         self.material = material
         self.sustained = bool(sustained)
+        self.determinate = bool(determinate)
         self.slices = slices
         self.weakest = weakest
         self.orientations = orientations
         self.assumption = assumption
         self.clamp_point = clamp_point
+        self.clamp_points = clamp_points
         self.loads = loads
+        self.warnings = list(warnings)
 
     def to_dict(self):
         return {
             "axis": self.axis,
             "material": self.material,
             "sustained": self.sustained,
+            "determinate": self.determinate,
             "clamp_point": [round(float(x), 4) for x in self.clamp_point],
+            "clamp_points": [[round(float(x), 4) for x in cp] for cp in self.clamp_points],
             "loads": [
                 {"point": [round(float(x), 4) for x in p], "force": [round(float(x), 4) for x in f]}
                 for p, f in self.loads
@@ -514,12 +720,19 @@ class LayerStatics:
                 {**o, "normal": list(o["normal"])}
                 for o in self.orientations
             ],
+            "warnings": list(self.warnings),
             "assumption": self.assumption,
         }
 
     def __str__(self):
-        best = self.orientations[0] if self.orientations else None
-        best_txt = f"; best axis: {best['axis']} (index {best['interaction_index']:g})" if best else ""
+        best = next((o for o in self.orientations if o.get("recommended")), None)
+        best_txt = (
+            f"; best axis: {best['axis']} (index {best['interaction_index']:g})"
+            if best and best.get("interaction_index") is not None
+            else "; no determinate orientation axis"
+        )
+        if not self.determinate:
+            return f"layer_statics(axis={self.axis}, {self.material['id']}): indeterminate along {self.axis} (clamps do not separate from loads){best_txt}"
         if not self.weakest:
             return f"layer_statics(axis={self.axis}, {self.material['id']}): no non-empty slices{best_txt}"
         w = self.weakest
@@ -549,10 +762,13 @@ def layer_statics(
 ) -> LayerStatics:
     """Solver-free beam/section statics scan along a layer normal axis using exact OCCT `section_info` moments.
 
-    Slices `part` across the span between `clamp_point` (or the base extreme along `axis`) and `load_point`
-    (or multiple `loads=[{"point": ..., "force": ...}]`, or declared `clamp()`/`load()` marks selected by `case`).
-    Computes cross-layer axial tension, shear, principal bending stress, interlayer interaction index, and a
-    ranked comparison of `"x"`, `"y"`, and `"z"` print orientations.
+    Slices `part` across the determinate span(s) separating `clamp_point` (a single point/face, a list of points/faces,
+    or the base extreme along `axis`) from `load_point` (or multiple `loads=[{"point": ..., "force": ...}]`, or declared
+    `clamp()`/`load()` marks selected by `case`). Computes cross-layer axial tension, direct + torsional shear
+    (`torsion_shear_mpa`, `shear_mpa`), principal bending stress, interlayer interaction index, and a ranked comparison of
+    determinate `"x"`, `"y"`, and `"z"` print orientations. Axes where clamps straddle or are coplanar with loads are
+    marked `determinate=False` (`interaction_index=None`) and never recommended with a fake `0.0`. Refuses unsupported
+    materials (including elastomers such as TPU/TPE) with `ValueError`.
     Example: `st = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x"); echo(statics=st)`
     """
     try:
@@ -563,9 +779,15 @@ def layer_statics(
 
     queries._wrapped_shape(part, "layer_statics(part, ...)")
 
-    # Resolve loads and optional clamp from explicit args or declared clamp()/load() marks.
+    mat = supports.material_mechanical(material)
+    if not mat.get("supported", True):
+        raise ValueError(
+            f"layer_statics: unsupported material {material!r} ({mat['name']}): {mat['notes']}"
+        )
+
+    # Resolve loads and optional clamps from explicit args or declared clamp()/load() marks.
     load_pairs = []
-    inferred_clamp = None
+    inferred_clamps = []
     if loads is not None:
         for item in loads:
             if isinstance(item, dict):
@@ -582,28 +804,34 @@ def layer_statics(
             raise ValueError("layer_statics: provide both load_point and force")
         load_pairs.append((_clean_point3(load_point, "layer_statics(load_point)"), tuple(_clean_vec3(force, "layer_statics(force)"))))
 
-    if not load_pairs:
+    if not load_pairs or (case is not None and clamp_point is None):
         case_name = str(case).strip() if case else None
         if case_name is None and _declared:
             case_name = _declared[0]["case"]
         matching = [e for e in _declared if e["case"] == case_name] if case_name else []
+        collect_loads = not load_pairs
         for e in matching:
-            if e["kind"] == "load":
+            if collect_loads and e["kind"] == "load":
                 c = _regions_center(e.get("regions", []))
                 if c is not None:
                     load_pairs.append((c, tuple(e["vector"])))
-            elif e["kind"] == "clamp" and inferred_clamp is None:
-                inferred_clamp = _regions_center(e.get("regions", []))
-        if not load_pairs:
-            raise ValueError("layer_statics: provide load_point and force, loads=[...], or declare clamp()/load() marks first")
+            elif e["kind"] == "clamp":
+                for reg in e.get("regions", []):
+                    c = reg.get("center")
+                    if c and len(c) == 3:
+                        inferred_clamps.append(
+                            {"center": (float(c[0]), float(c[1]), float(c[2])), "bbox": reg.get("bbox")}
+                        )
+    if not load_pairs:
+        raise ValueError("layer_statics: provide load_point and force, loads=[...], or declare clamp()/load() marks first")
 
     axis_spec = _resolve_axis(axis)
     axis_label, slice_arg, origin, axis_dir = axis_spec
 
     if clamp_point is not None:
-        resolved_clamp = _clean_point3(clamp_point, "layer_statics(clamp_point)")
-    elif inferred_clamp is not None:
-        resolved_clamp = inferred_clamp
+        resolved_clamps = _extract_clamp_specs(clamp_point, "layer_statics(clamp_point)")
+    elif inferred_clamps:
+        resolved_clamps = inferred_clamps
     else:
         # Infer clamp at the base extreme of `part` along the requested axis (farthest from mean load position).
         s_min, s_max = _part_axis_extent(part, origin, axis_dir)
@@ -615,7 +843,7 @@ def layer_statics(
         if not base_sec.empty and base_sec.centroid is not None:
             # Project the base slice centroid onto the exact s_base plane so lever arms start at the part's end face.
             delta = s_base - _dot3(_sub3(base_sec.centroid, origin), axis_dir)
-            resolved_clamp = (
+            base_pt = (
                 base_sec.centroid[0] + delta * axis_dir[0],
                 base_sec.centroid[1] + delta * axis_dir[1],
                 base_sec.centroid[2] + delta * axis_dir[2],
@@ -624,59 +852,103 @@ def layer_statics(
             bb_c = part.bounding_box().center()
             c3 = (float(bb_c.X), float(bb_c.Y), float(bb_c.Z))
             delta = s_base - _dot3(_sub3(c3, origin), axis_dir)
-            resolved_clamp = (c3[0] + delta * axis_dir[0], c3[1] + delta * axis_dir[1], c3[2] + delta * axis_dir[2])
+            base_pt = (c3[0] + delta * axis_dir[0], c3[1] + delta * axis_dir[1], c3[2] + delta * axis_dir[2])
+        resolved_clamps = [{"center": base_pt, "bbox": None}]
 
-    mat = supports.material_mechanical(material)
+    clamp_pts = [spec["center"] for spec in resolved_clamps]
+    mean_clamp = tuple(sum(p[i] for p in clamp_pts) / len(clamp_pts) for i in range(3))
+
     factor = float(mat["sustained_factor"]) if sustained else 1.0
     s_z_base = mat["yield_z_mpa"] if mat["yield_z_mpa"] is not None else mat["yield_xy_mpa"]
     s_shear_base = mat["shear_z_mpa"] if mat["shear_z_mpa"] is not None else (mat["yield_xy_mpa"] / math.sqrt(3.0))
     s_z_eff = max(1e-6, float(s_z_base) * factor)
     s_shear_eff = max(1e-6, float(s_shear_base) * factor)
 
-    slices = _scan_axis(part, load_pairs, resolved_clamp, axis_spec, samples, s_z_eff, s_shear_eff, queries)
-    weakest = _pick_weakest(slices)
+    slices, determinate = _scan_axis(part, load_pairs, resolved_clamps, axis_spec, samples, s_z_eff, s_shear_eff, queries)
+    weakest = _pick_weakest(slices) if determinate else None
 
-    # Rank X, Y, Z build-plate layer normal orientations using the same 3D clamp & loads.
+    # Rank X, Y, Z build-plate layer normal orientations using the same 3D clamps & loads.
     orient_rows = []
     for ax in ("x", "y", "z"):
         if ax == axis_label:
-            ax_slices = slices
+            ax_det = determinate
             ax_weakest = weakest
             ax_norm = axis_dir
         else:
             spec = _resolve_axis(ax)
             ax_norm = spec[3]
-            ax_slices = _scan_axis(part, load_pairs, resolved_clamp, spec, samples, s_z_eff, s_shear_eff, queries)
-            ax_weakest = _pick_weakest(ax_slices)
-        peak_t = ax_weakest["tension_mpa"] if ax_weakest else 0.0
-        peak_s = ax_weakest["shear_mpa"] if ax_weakest else 0.0
-        idx = ax_weakest["interaction_index"] if ax_weakest else 0.0
-        orient_rows.append(
-            {
-                "axis": ax,
-                "normal": ax_norm,
-                "peak_tension_mpa": peak_t,
-                "peak_shear_mpa": peak_s,
-                "interaction_index": idx,
-                "safety_factor": round(1.0 / idx, 3) if idx > 1e-9 else None,
-                "weakest_offset": ax_weakest["offset"] if ax_weakest else None,
-                "recommended": False,
-            }
-        )
-    # Lowest interlayer stress index wins; prefer Z (natural bed orientation) on exact ties.
+            ax_slices, ax_det = _scan_axis(part, load_pairs, resolved_clamps, spec, samples, s_z_eff, s_shear_eff, queries)
+            ax_weakest = _pick_weakest(ax_slices) if ax_det else None
+        if ax_det and ax_weakest is not None:
+            idx = ax_weakest["interaction_index"]
+            orient_rows.append(
+                {
+                    "axis": ax,
+                    "normal": ax_norm,
+                    "determinate": True,
+                    "peak_tension_mpa": ax_weakest["tension_mpa"],
+                    "peak_shear_mpa": ax_weakest["shear_mpa"],
+                    "interaction_index": idx,
+                    "safety_factor": round(1.0 / idx, 3) if idx > 1e-9 else None,
+                    "weakest_offset": ax_weakest["offset"],
+                    "recommended": False,
+                }
+            )
+        else:
+            orient_rows.append(
+                {
+                    "axis": ax,
+                    "normal": ax_norm,
+                    "determinate": False,
+                    "peak_tension_mpa": None,
+                    "peak_shear_mpa": None,
+                    "interaction_index": None,
+                    "safety_factor": None,
+                    "weakest_offset": None,
+                    "recommended": False,
+                }
+            )
+    # Lowest determinate interlayer stress index wins; indeterminate axes never win with a fake 0.0.
     tie_pref = {"z": 0, "y": 1, "x": 2}
-    orient_rows.sort(key=lambda r: (r["interaction_index"], r["peak_tension_mpa"], r["peak_shear_mpa"], tie_pref[r["axis"]]))
-    if orient_rows:
+    orient_rows.sort(
+        key=lambda r: (
+            0 if r["determinate"] else 1,
+            r["interaction_index"] if r["determinate"] else float("inf"),
+            r["peak_tension_mpa"] if r["determinate"] else float("inf"),
+            r["peak_shear_mpa"] if r["determinate"] else float("inf"),
+            tie_pref[r["axis"]],
+        )
+    )
+    any_determinate = bool(orient_rows and orient_rows[0]["determinate"])
+    if any_determinate:
         orient_rows[0]["recommended"] = True
+
+    warn_list = []
+    if not determinate:
+        warn_list.append(
+            f"Axis '{axis_label}' is statically indeterminate (clamps straddle or are coplanar with loads); use check_load for 3D FEA."
+        )
+    if not any_determinate:
+        import warnings
+
+        msg = (
+            "layer_statics: no coordinate axis cleanly separates clamps from loads "
+            "(statically indeterminate); no orientation recommended — use check_load for 3D FEA."
+        )
+        warn_list.append(msg)
+        warnings.warn(msg, UserWarning, stacklevel=2)
 
     return LayerStatics(
         axis=axis_label,
         material=mat,
         sustained=sustained,
+        determinate=determinate,
         slices=slices,
         weakest=weakest,
         orientations=orient_rows,
         assumption=_STATICS_ASSUMPTION,
-        clamp_point=resolved_clamp,
+        clamp_point=mean_clamp,
+        clamp_points=clamp_pts,
         loads=load_pairs,
+        warnings=warn_list,
     )

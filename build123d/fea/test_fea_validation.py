@@ -1,30 +1,10 @@
 #!/usr/bin/env python3
-"""B3 Closed-Form Analytical Validation & Refusal Test Suite for structural FEA.
-
-Verifies `build123d/fea/worker.py` (isolated Netgen + NGSolve curved P2 solver) on:
-  1. Cantilever beam (100x10x10 mm): 3-level mesh convergence, Timoshenko tip
-     deflection <= 2%, mid-span bending stress <= 2%, reaction balance <= 0.1%.
-  2. Curved 180-deg rectangular hook: Winkler closed-form inner-fiber stress
-     <= 2% (plane-stress & radial profile) and reaction balance <= 0.1%.
-  3. Thick-walled pressurized cylinder (quarter symmetry annulus): Lamé exact
-     radial displacement and hoop stress <= 2% and reaction balance <= 0.1%.
-  4. Built-in wall bracket: back-face vs screw-seat fixture sensitivity (2-6x
-     deflection jump) and sharp gusset toe peak growth on refinement while
-     deflection & volume-weighted p99.5 stay stable (`checkRefinement=True`).
-  5. Strict refusals: zero clamps, collinear/point clamp (rigid-body mode),
-     unmatched clamp, unmatched load, TPU/unknown material, DOF cap exceeded,
-     plus partial-patch loading & warm stdio JSON-lines worker protocol check.
-  6. 100-combination two-force superposition check sweeping opposing/angled
-     forces through cancellation and sign reversal (-1.5..+1.5): <= 1% in
-     deflection and volume-weighted p99.5, hotspot within 1 element (hMm).
-
-Run with:
-  .cache/fea/python/bin/python3 -I -m unittest -v build123d/fea/test_fea_validation.py
-"""
+"""Closed-Form Analytical Validation & Regression Test Suite for structural FEA (Netgen + NGSolve P2)."""
 import base64
 import json
 import math
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -102,11 +82,105 @@ inner = (
 )
 bracket = fillet(inner, 3)
 export_step(bracket, os.path.join(out, "wall_bracket.step"))
+
+# 5. Tube (OD 40 / ID 30 x 80 mm) + face descriptors
+tube = Cylinder(20, 80, align=(Align.CENTER, Align.CENTER, Align.MIN)) - Cylinder(15, 80, align=(Align.CENTER, Align.CENTER, Align.MIN))
+export_step(tube, os.path.join(out, "tube.step"))
+
+# 6. Plate 60x40x6 with central 30 mm bore, and plate 60x40x6 with M5 hole
+plate_bore = Box(60, 40, 6, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(30, 20, -1) * Cylinder(15, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+export_step(plate_bore, os.path.join(out, "plate_bore30.step"))
+plate_m5 = Box(60, 40, 6, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(15, 20, -1) * Cylinder(2.5, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+export_step(plate_m5, os.path.join(out, "plate_m5.step"))
+
+# 7. Small overloaded peg (dia 4 x 14 mm) on 60x60x20 mm block
+peg_block = Box(60, 60, 20, align=(Align.MIN, Align.CENTER, Align.MIN)) + Pos(60, 0, 10) * Rot(0, 90, 0) * Cylinder(2.0, 14.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+export_step(peg_block, os.path.join(out, "peg_block.step"))
+
+# 8. Thin cantilevers (100 x 20 x t for t in 1.2, 2, 3, 5, 10 mm) + 100x20x4 point-load beam + 15x15x20 patch-continuity block
+for t in (1.2, 2.0, 3.0, 4.0, 5.0, 10.0):
+    export_step(Box(100, 20, t, align=(Align.MIN, Align.CENTER, Align.CENTER)), os.path.join(out, f"cant_{t}.step"))
+export_step(Box(15, 15, 20, align=(Align.CENTER, Align.CENTER, Align.MIN)), os.path.join(out, "patch_block.step"))
+
+# 9. Rebuilt longer beam (80x10x10 vs 60x10x10)
+export_step(Box(60, 10, 10, align=(Align.MIN, Align.MIN, Align.MIN)), os.path.join(out, "beam60.step"))
+export_step(Box(80, 10, 10, align=(Align.MIN, Align.MIN, Align.MIN)), os.path.join(out, "beam80.step"))
+
+# Dump exact build123d face descriptors for tube, plate_bore, plate_m5, and wall bracket screw bboxes
+import json as _json
+def _dump_faces(shape):
+    out_f = []
+    for f in shape.faces():
+        c = f.center()
+        try:
+            n = f.normal_at(c)
+        except Exception:
+            n = f.normal_at()
+        bb = f.bounding_box()
+        out_f.append({
+            "kind": "face",
+            "center": [round(float(c.X), 4), round(float(c.Y), 4), round(float(c.Z), 4)],
+            "normal": [round(float(n.X), 5), round(float(n.Y), 5), round(float(n.Z), 5)],
+            "area": round(abs(float(f.area)), 4),
+            "bbox": [round(float(bb.min.X), 4), round(float(bb.min.Y), 4), round(float(bb.min.Z), 4),
+                     round(float(bb.max.X), 4), round(float(bb.max.Y), 4), round(float(bb.max.Z), 4)],
+        })
+    return out_f
+
+screw_left = Pos(thickness / 2, -hole_y, hole_z) * Rot(0, 90, 0) * screw
+screw_right = Pos(thickness / 2, hole_y, hole_z) * Rot(0, 90, 0) * screw
+def _contact_reg(s):
+    bb = s.bounding_box()
+    c = s.center()
+    return {
+        "kind": "contact",
+        "center": [round(float(c.X), 4), round(float(c.Y), 4), round(float(c.Z), 4)],
+        "bbox": [round(float(bb.min.X), 4), round(float(bb.min.Y), 4), round(float(bb.min.Z), 4),
+                 round(float(bb.max.X), 4), round(float(bb.max.Y), 4), round(float(bb.max.Z), 4)],
+    }
+
+meta = {
+    "tube": _dump_faces(tube),
+    "plate_bore30": _dump_faces(plate_bore),
+    "plate_m5": _dump_faces(plate_m5),
+    "peg_block": _dump_faces(peg_block),
+    "screw_contacts": [_contact_reg(screw_left), _contact_reg(screw_right)],
+}
+with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as mf:
+    _json.dump(meta, mf)
 """
 
 
 def _decode_f32(b64_str: str, shape):
     return np.frombuffer(base64.b64decode(b64_str), dtype=np.float32).reshape(shape).astype(np.float64)
+
+
+def _face_region(step_file: str, point, normal=None):
+    """Build a kind='face' region matching the OCC face nearest to `point` (+ optional `normal`)."""
+    solid_info = fea_worker.load_step_solid(step_file, 0, None)
+    p = np.asarray(point, dtype=np.float64)
+    n_req = np.asarray(normal, dtype=np.float64) if normal is not None else None
+    if n_req is not None:
+        n_req = n_req / max(float(np.linalg.norm(n_req)), 1e-12)
+    vtx = fea_worker.occ.Vertex((float(p[0]), float(p[1]), float(p[2])))
+    best = None
+    best_score = float("inf")
+    for rec in solid_info["faces"]:
+        d = float(rec["face"].Distance(vtx))
+        c_d = float(np.linalg.norm(rec["center"] - p))
+        score = d * 100.0 + c_d
+        if score < best_score:
+            best_score = score
+            best = rec
+    out = {
+        "kind": "face",
+        "center": best["center"].tolist(),
+        "area": best["area"],
+        "bbox": best["bbox"],
+    }
+    if normal is not None:
+        out["normal"] = [float(x) for x in normal]
+    return out
 
 
 class TestFeaValidation(unittest.TestCase):
@@ -124,6 +198,15 @@ class TestFeaValidation(unittest.TestCase):
         cls.hook_step = os.path.join(cls.step_dir, "curved_hook.step")
         cls.lame_step = os.path.join(cls.step_dir, "lame_quarter.step")
         cls.bracket_step = os.path.join(cls.step_dir, "wall_bracket.step")
+        cls.tube_step = os.path.join(cls.step_dir, "tube.step")
+        cls.plate_bore_step = os.path.join(cls.step_dir, "plate_bore30.step")
+        cls.plate_m5_step = os.path.join(cls.step_dir, "plate_m5.step")
+        cls.peg_step = os.path.join(cls.step_dir, "peg_block.step")
+        cls.patch_block_step = os.path.join(cls.step_dir, "patch_block.step")
+        cls.beam60_step = os.path.join(cls.step_dir, "beam60.step")
+        cls.beam80_step = os.path.join(cls.step_dir, "beam80.step")
+        with open(os.path.join(cls.step_dir, "meta.json"), "r", encoding="utf-8") as mf:
+            cls.meta = json.load(mf)
 
     @classmethod
     def tearDownClass(cls):
@@ -134,13 +217,16 @@ class TestFeaValidation(unittest.TestCase):
     #    reaction equilibrium <= 0.1%
     # -----------------------------------------------------------------------
     def test_01_cantilever_convergence_and_analytical(self):
-        E, nu = 3300.0, 0.35
+        mat_pla, _ = fea_worker.resolve_material("PLA", None, None)
+        E, nu = mat_pla["E_mpa"], mat_pla["nu"]
         L, b, h, F = 100.0, 10.0, 10.0, 10.0
         I = b * (h ** 3) / 12.0
         G = E / (2.0 * (1.0 + nu))
         kappa = 10.0 * (1.0 + nu) / (12.0 + 11.0 * nu)
         w_eb = F * (L ** 3) / (3.0 * E * I)
         w_timo = w_eb + F * L / (kappa * G * b * h)
+        root_reg = _face_region(self.beam_step, [0.0, 5.0, 5.0], [-1.0, 0.0, 0.0])
+        tip_reg = _face_region(self.beam_step, [100.0, 5.0, 5.0], [1.0, 0.0, 0.0])
 
         deflections = []
         for idx, mh in enumerate((6.0, 3.0, 2.0)):
@@ -148,8 +234,8 @@ class TestFeaValidation(unittest.TestCase):
                 "id": 100 + idx,
                 "stepFile": self.beam_step,
                 "body": 0,
-                "clamps": [{"id": "c1", "label": "root", "point": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0]}],
-                "forces": [{"id": "f1", "label": "tip", "point": [100.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0], "vector": [0.0, 0.0, -F]}],
+                "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+                "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -F]}],
                 "material": "PLA",
                 "quality": "standard",
                 "maxhOverride": mh,
@@ -198,12 +284,14 @@ class TestFeaValidation(unittest.TestCase):
         M = F * (25.0 + Rc)  # load applied at x=25, apex centroid at x=-20 => lever arm 45 mm
         A = b * h
 
+        top_leg_reg = _face_region(self.hook_step, [25.0, 20.0, 1.0], [1.0, 0.0, 0.0])
+        bot_leg_reg = _face_region(self.hook_step, [25.0, -20.0, 1.0], [1.0, 0.0, 0.0])
         res = fea_worker.solve_request({
             "id": 201,
             "stepFile": self.hook_step,
             "body": 0,
-            "clamps": [{"id": "c1", "label": "top_leg", "point": [25.0, 20.0, 1.0], "normal": [1.0, 0.0, 0.0]}],
-            "forces": [{"id": "f1", "label": "bot_leg", "point": [25.0, -20.0, 1.0], "normal": [1.0, 0.0, 0.0], "vector": [0.0, -F, 0.0]}],
+            "clamps": [{"id": "c1", "label": "top_leg", "regions": [top_leg_reg]}],
+            "forces": [{"id": "f1", "label": "bot_leg", "regions": [bot_leg_reg], "vector": [0.0, -F, 0.0]}],
             "material": "PLA",
             "quality": "standard",
             "maxhOverride": 1.8,
@@ -235,7 +323,8 @@ class TestFeaValidation(unittest.TestCase):
     def test_03_lame_thick_walled_cylinder(self):
         Ri, Ro, H = 10.0, 20.0, 10.0
         p_i = 10.0
-        E, nu = 3300.0, 0.35
+        mat_pla, _ = fea_worker.resolve_material("PLA", None, None)
+        E, nu = mat_pla["E_mpa"], mat_pla["nu"]
 
         # Quarter-annulus plane-strain symmetry rollers: x=0 fixes u_x, y=0 fixes u_y, z=0 and z=H fix u_z.
         res = fea_worker.solve_request({
@@ -243,16 +332,16 @@ class TestFeaValidation(unittest.TestCase):
             "stepFile": self.lame_step,
             "body": 0,
             "clamps": [
-                {"id": "sym_x", "label": "x=0", "point": [0.0, 15.0, 5.0], "normal": [-1.0, 0.0, 0.0], "axes": ["x"]},
-                {"id": "sym_y", "label": "y=0", "point": [15.0, 0.0, 5.0], "normal": [0.0, -1.0, 0.0], "axes": ["y"]},
-                {"id": "sym_z0", "label": "z=0", "point": [10.6, 10.6, 0.0], "normal": [0.0, 0.0, -1.0], "axes": ["z"]},
-                {"id": "sym_zH", "label": "z=H", "point": [10.6, 10.6, H], "normal": [0.0, 0.0, 1.0], "axes": ["z"]},
+                {"id": "sym_x", "label": "x=0", "regions": [_face_region(self.lame_step, [0.0, 15.0, 5.0], [-1.0, 0.0, 0.0])], "axes": ["x"]},
+                {"id": "sym_y", "label": "y=0", "regions": [_face_region(self.lame_step, [15.0, 0.0, 5.0], [0.0, -1.0, 0.0])], "axes": ["y"]},
+                {"id": "sym_z0", "label": "z=0", "regions": [_face_region(self.lame_step, [10.6, 10.6, 0.0], [0.0, 0.0, -1.0])], "axes": ["z"]},
+                {"id": "sym_zH", "label": "z=H", "regions": [_face_region(self.lame_step, [10.6, 10.6, H], [0.0, 0.0, 1.0])], "axes": ["z"]},
             ],
             "forces": [
                 {
                     "id": "p_in",
                     "label": "internal_pressure",
-                    "point": [Ri / math.sqrt(2.0), Ri / math.sqrt(2.0), 5.0],
+                    "regions": [_face_region(self.lame_step, [Ri / math.sqrt(2.0), Ri / math.sqrt(2.0), 5.0])],
                     "pressureMpa": p_i,
                 }
             ],
@@ -310,11 +399,13 @@ class TestFeaValidation(unittest.TestCase):
                 screw_fids.append(f["name"])
         self.assertGreaterEqual(len(screw_fids), 4)
 
-        force_arm = [{"id": "f1", "label": "arm_end", "point": [60.0, 0.0, 2.5], "normal": [1.0, 0.0, 0.0], "vector": [0.0, 0.0, -49.0]}]
+        wall_back_reg = _face_region(self.bracket_step, [0.0, 0.0, 35.0], [-1.0, 0.0, 0.0])
+        arm_end_reg = _face_region(self.bracket_step, [60.0, 0.0, 2.5], [1.0, 0.0, 0.0])
+        force_arm = [{"id": "f1", "label": "arm_end", "regions": [arm_end_reg], "vector": [0.0, 0.0, -49.0]}]
 
         res_back = fea_worker.solve_request({
             "id": 401, "stepFile": self.bracket_step, "body": 0,
-            "clamps": [{"id": "c_back", "label": "wall_back", "point": [0.0, 0.0, 35.0], "normal": [-1.0, 0.0, 0.0]}],
+            "clamps": [{"id": "c_back", "label": "wall_back", "regions": [wall_back_reg]}],
             "forces": force_arm, "material": "PLA", "quality": "standard", "maxhOverride": 4.0,
             "includeFields": False, "checkRefinement": True,
         })
@@ -336,12 +427,12 @@ class TestFeaValidation(unittest.TestCase):
         # Explicit coarse -> fine gusset toe check: raw peak grows much faster than deflection & p99.5.
         res_coarse = fea_worker.solve_request({
             "id": 403, "stepFile": self.bracket_step, "body": 0,
-            "clamps": [{"id": "c_back", "label": "wall_back", "point": [0.0, 0.0, 35.0], "normal": [-1.0, 0.0, 0.0]}],
+            "clamps": [{"id": "c_back", "label": "wall_back", "regions": [wall_back_reg]}],
             "forces": force_arm, "material": "PLA", "quality": "fast", "maxhOverride": 6.0, "includeFields": False,
         })
         res_fine = fea_worker.solve_request({
             "id": 404, "stepFile": self.bracket_step, "body": 0,
-            "clamps": [{"id": "c_back", "label": "wall_back", "point": [0.0, 0.0, 35.0], "normal": [-1.0, 0.0, 0.0]}],
+            "clamps": [{"id": "c_back", "label": "wall_back", "regions": [wall_back_reg]}],
             "forces": force_arm, "material": "PLA", "quality": "fine", "maxhOverride": 2.2, "includeFields": False,
         })
         self.assertTrue(res_coarse["ok"] and res_fine["ok"])
@@ -356,8 +447,10 @@ class TestFeaValidation(unittest.TestCase):
     # 5. Strict Refusals, Partial Patch & Persistent Stdio Worker Protocol
     # -----------------------------------------------------------------------
     def test_05_strict_refusals(self):
-        base_force = [{"id": "f1", "label": "tip", "point": [100.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0], "vector": [0.0, 0.0, -10.0]}]
-        base_clamp = [{"id": "c1", "label": "root", "point": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0]}]
+        root_reg = _face_region(self.beam_step, [0.0, 5.0, 5.0], [-1.0, 0.0, 0.0])
+        tip_reg = _face_region(self.beam_step, [100.0, 5.0, 5.0], [1.0, 0.0, 0.0])
+        base_force = [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}]
+        base_clamp = [{"id": "c1", "label": "root", "regions": [root_reg]}]
 
         # 5a. Zero clamps -> underconstrained
         r_zero = fea_worker.solve_request({
@@ -369,7 +462,7 @@ class TestFeaValidation(unittest.TestCase):
         # 5b. Single-axis roller only (free translation in x,y and rotation about z) -> underconstrained
         r_roller = fea_worker.solve_request({
             "id": 502, "stepFile": self.beam_step, "body": 0,
-            "clamps": [{"id": "c1", "label": "roller", "point": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0], "axes": ["x"]}],
+            "clamps": [{"id": "c1", "label": "roller", "regions": [root_reg], "axes": ["x"]}],
             "forces": base_force, "material": "PLA", "quality": "fast", "includeFields": False,
         })
         self.assertFalse(r_roller["ok"])
@@ -471,13 +564,13 @@ class TestFeaValidation(unittest.TestCase):
     def test_06_hundred_combo_two_force_superposition(self):
         # Use asymmetric wall bracket with two non-collinear angled forces so cancellation
         # and sign reversal exercise every stress tensor component and moving hotspots!
-        clamps = [{"id": "c_back", "label": "wall_back", "point": [0.0, 0.0, 35.0], "normal": [-1.0, 0.0, 0.0]}]
+        clamps = [{"id": "c_back", "label": "wall_back", "regions": [_face_region(self.bracket_step, [0.0, 0.0, 35.0], [-1.0, 0.0, 0.0])]}]
         f1_base = np.array([0.0, 0.0, -30.0], dtype=np.float64)
         f2_base = np.array([12.0, 18.0, 24.0], dtype=np.float64)
 
         forces_basis = [
-            {"id": "f1", "label": "arm_end", "point": [60.0, 0.0, 2.5], "normal": [1.0, 0.0, 0.0], "vector": f1_base.tolist()},
-            {"id": "f2", "label": "arm_side", "point": [35.0, 25.0, 2.5], "normal": [0.0, 1.0, 0.0], "vector": f2_base.tolist()},
+            {"id": "f1", "label": "arm_end", "regions": [_face_region(self.bracket_step, [60.0, 0.0, 2.5], [1.0, 0.0, 0.0])], "vector": f1_base.tolist()},
+            {"id": "f2", "label": "arm_side", "regions": [_face_region(self.bracket_step, [35.0, 25.0, 2.5], [0.0, 1.0, 0.0])], "vector": f2_base.tolist()},
         ]
         basis_res = fea_worker.solve_request({
             "id": 600,
@@ -563,6 +656,425 @@ class TestFeaValidation(unittest.TestCase):
             f"\n  [100-combo superposition] max_defl_err={max_defl_err_pct:.5f}%, "
             f"max_p995_err={max_p995_err_pct:.5f}%, max_hotspot_dist={max_hotspot_dist:.5f} mm (h={h_mm:.2f} mm)"
         )
+
+    # -----------------------------------------------------------------------
+    # 7. Finding #1: Ring faces with holes and cylindrical bores
+    # -----------------------------------------------------------------------
+    def test_07_ring_faces_and_cylindrical_bores(self):
+        # 7a. Tube (OD 40 / ID 30 x 80): all 4 faces (outer wall, inner bore, top/bottom rings) match cleanly.
+        tube_faces = self.meta["tube"]
+        self.assertEqual(len(tube_faces), 4)
+        bot_ring = [f for f in tube_faces if abs(f["bbox"][2]) < 0.01 and abs(f["bbox"][5]) < 0.01][0]
+        top_ring = [f for f in tube_faces if abs(f["bbox"][2] - 80.0) < 0.01 and abs(f["bbox"][5] - 80.0) < 0.01][0]
+        inner_bore = [f for f in tube_faces if abs(f["bbox"][3] - 15.0) < 0.1 and abs(f["bbox"][5] - 80.0) < 0.1][0]
+        outer_wall = [f for f in tube_faces if abs(f["bbox"][3] - 20.0) < 0.1 and abs(f["bbox"][5] - 80.0) < 0.1][0]
+
+        res_tube = fea_worker.solve_request({
+            "id": 701, "stepFile": self.tube_step, "body": 0,
+            "clamps": [{"id": "c_bot", "label": "bottom_ring", "regions": [bot_ring]}],
+            "forces": [{"id": "f_top", "label": "top_ring", "regions": [top_ring], "vector": [0.0, 0.0, -500.0]}],
+            "material": "PETG", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_tube["ok"], f"Tube ring-face solve failed: {res_tube}")
+        self.assertTrue(res_tube["reactionBalance"]["balanced"])
+        self.assertAlmostEqual(res_tube["clamps"][0]["matchedAreaMm2"], math.pi * (20**2 - 15**2), delta=15.0)
+
+        # Verify inner bore and outer wall also match distinctly (both build123d UV-midpoint center AND viewport axis center with arbitrary normal).
+        res_bore = fea_worker.solve_request({
+            "id": 702, "stepFile": self.tube_step, "body": 0,
+            "clamps": [{"id": "c_bore", "label": "inner_bore", "regions": [inner_bore]}],
+            "forces": [{"id": "f_out", "label": "outer_wall", "regions": [outer_wall], "vector": [100.0, 0.0, 0.0]}],
+            "material": "PETG", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_bore["ok"], f"Tube bore/outer solve failed: {res_bore}")
+        self.assertAlmostEqual(res_bore["clamps"][0]["matchedAreaMm2"], 2 * math.pi * 15 * 80, delta=120.0)
+        self.assertAlmostEqual(res_bore["forces"][0]["matchedAreaMm2"], 2 * math.pi * 20 * 80, delta=150.0)
+
+        # Viewport meshbin-style bore descriptor: axis center (0,0,40) in empty hole space + arbitrary normal (0,0,1).
+        bore_axis_reg = {**inner_bore, "center": [0.0, 0.0, 40.0], "normal": [0.0, 0.0, 1.0]}
+        res_bore_vp = fea_worker.solve_request({
+            "id": 7021, "stepFile": self.tube_step, "body": 0,
+            "clamps": [{"id": "c_bore_vp", "label": "bore_viewport", "regions": [bore_axis_reg]}],
+            "forces": [{"id": "f_top", "label": "top_ring", "regions": [top_ring], "vector": [0.0, 0.0, -200.0]}],
+            "material": "PETG", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_bore_vp["ok"], f"Viewport axis-centered bore failed: {res_bore_vp}")
+        self.assertTrue(res_bore_vp["reactionBalance"]["balanced"])
+
+        # 7b. Plate 60x40x6 with 30 mm central bore: top ring, bottom ring, and bore wall all match.
+        pb_faces = self.meta["plate_bore30"]
+        pb_bore = [f for f in pb_faces if abs(f["area"] - 2 * math.pi * 15 * 6) < 20.0][0]
+        pb_top = [f for f in pb_faces if abs(f["bbox"][2] - 6.0) < 0.01 and abs(f["bbox"][5] - 6.0) < 0.01][0]
+        res_pb = fea_worker.solve_request({
+            "id": 703, "stepFile": self.plate_bore_step, "body": 0,
+            "clamps": [{"id": "c_bore", "label": "bore30", "regions": [pb_bore]}],
+            "forces": [{"id": "f_top", "label": "top_ring", "regions": [pb_top], "vector": [0.0, 0.0, -100.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_pb["ok"], f"Plate with 30mm bore failed: {res_pb}")
+        self.assertTrue(res_pb["reactionBalance"]["balanced"])
+
+        # 7c. Plate 60x40x6 with M5 hole: bore wall matches cleanly.
+        m5_faces = self.meta["plate_m5"]
+        m5_bore = [f for f in m5_faces if abs(f["area"] - 2 * math.pi * 2.5 * 6) < 5.0][0]
+        m5_end = [f for f in m5_faces if abs(f["bbox"][0] - 60.0) < 0.01 and abs(f["bbox"][3] - 60.0) < 0.01][0]
+        res_m5 = fea_worker.solve_request({
+            "id": 704, "stepFile": self.plate_m5_step, "body": 0,
+            "clamps": [{"id": "c_m5", "label": "m5_hole", "regions": [m5_bore]}],
+            "forces": [{"id": "f_end", "label": "far_end", "regions": [m5_end], "vector": [0.0, 0.0, -50.0]}],
+            "material": "PETG", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_m5["ok"], f"Plate with M5 bore failed: {res_m5}")
+        self.assertTrue(res_m5["reactionBalance"]["balanced"])
+        print(f"\n  [ring/bore] tube_A={res_tube['clamps'][0]['matchedAreaMm2']:.1f}, bore30_ok=True, m5_A={res_m5['clamps'][0]['matchedAreaMm2']:.1f}")
+
+    # -----------------------------------------------------------------------
+    # 8. Finding #2: Small overloaded feature (dia 4x14 peg on 60 mm block)
+    # -----------------------------------------------------------------------
+    def test_08_small_overloaded_peg_hot_region(self):
+        peg_faces = self.meta["peg_block"]
+        root_face = [f for f in peg_faces if abs(f["bbox"][0]) < 0.01 and abs(f["bbox"][3]) < 0.01][0]
+        tip_face = [f for f in peg_faces if abs(f["bbox"][0] - 74.0) < 0.05 and abs(f["bbox"][3] - 74.0) < 0.05][0]
+
+        res = fea_worker.solve_request({
+            "id": 801, "stepFile": self.peg_step, "body": 0,
+            "clamps": [{"id": "c_root", "label": "block_back", "regions": [root_face]}],
+            "forces": [{"id": "f_tip", "label": "peg_tip", "regions": [tip_face], "vector": [0.0, 0.0, -100.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(res["ok"], f"Peg-on-block solve failed: {res}")
+        m = res["metrics"]
+        print(
+            f"\n  [peg on block] p995={m['p995StressMpa']:.2f}, hot={m['hotRegionStressMpa']:.2f}, "
+            f"peak={m['peakStressMpa']:.2f}, ratio={m['referenceRatio']:.3f}, ratioXy={m['referenceRatioXy']:.3f}, "
+            f"sing={m['singularitySuspected']}"
+        )
+        # True peg-root bending stress is ~223 MPa (5.3x over 42 MPa PETG limit).
+        self.assertGreater(m["hotRegionStressMpa"], 140.0)
+        self.assertGreaterEqual(m["designStressMpa"], m["hotRegionStressMpa"])
+        self.assertLess(m["referenceRatioXy"], 0.35)
+        self.assertLess(m["referenceRatio"], 0.35)
+        # X-layers (normal along peg axis) must also reflect severe peg-root interlayer overload.
+        x_orient = [o for o in res["orientations"] if o["normal"][0] > 0.9][0]
+        self.assertLess(x_orient["referenceRatio"], 0.30)
+        self.assertFalse(m["singularitySuspected"], "Peg bending must not be mislabeled as a corner singularity")
+
+    # -----------------------------------------------------------------------
+    # 9. Finding #3: Thin cantilevers (1.2, 2, 3, 5, 10 mm) & smooth plate checkRefinement
+    # -----------------------------------------------------------------------
+    def test_09_thin_cantilevers_and_smooth_plate_refinement(self):
+        # Exact analytical p99.5 for 20.0 MPa root bending stress is 18.03 MPa.
+        exact_p995 = 18.03
+        measured = []
+        for idx, t in enumerate((1.2, 2.0, 3.0, 5.0, 10.0)):
+            step_path = os.path.join(self.step_dir, f"cant_{t}.step")
+            F = 20.0 * 20.0 * (t ** 2) / (6.0 * 100.0)
+            root_reg = _face_region(step_path, [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0])
+            tip_reg = _face_region(step_path, [100.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+            res = fea_worker.solve_request({
+                "id": 900 + idx, "stepFile": step_path, "body": 0,
+                "clamps": [{"id": "c_r", "label": "root", "regions": [root_reg]}],
+                "forces": [{"id": "f_t", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -F]}],
+                "material": "PETG", "quality": "standard", "includeFields": False,
+            })
+            self.assertTrue(res["ok"], f"Thin cantilever t={t} failed: {res}")
+            self.assertTrue(res["reactionBalance"]["balanced"])
+            p995 = res["metrics"]["p995StressMpa"]
+            peak = res["metrics"]["peakStressMpa"]
+            rel_err_pct = 100.0 * (p995 - exact_p995) / exact_p995
+            measured.append((t, round(p995, 2), round(peak, 2), round(rel_err_pct, 2), res["meshStats"]["dofs"]))
+            self.assertLessEqual(abs(rel_err_pct), 8.0, f"t={t} mm p99.5={p995:.2f} MPa vs exact {exact_p995} ({rel_err_pct:+.1f}%)")
+            self.assertGreater(peak, 18.0)
+
+        # Smooth 3 mm plate at 30 MPa root stress with checkRefinement=True must NOT report a singularity.
+        step_3 = os.path.join(self.step_dir, "cant_3.0.step")
+        F30 = 30.0 * 20.0 * (3.0 ** 2) / (6.0 * 100.0)
+        res_smooth = fea_worker.solve_request({
+            "id": 910, "stepFile": step_3, "body": 0,
+            "clamps": [{"id": "c_r", "label": "root", "regions": [_face_region(step_3, [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0])]}],
+            "forces": [{"id": "f_t", "label": "tip", "regions": [_face_region(step_3, [100.0, 0.0, 0.0], [1.0, 0.0, 0.0])], "vector": [0.0, 0.0, -F30]}],
+            "material": "PETG", "quality": "standard", "includeFields": False, "checkRefinement": True,
+        })
+        self.assertTrue(res_smooth["ok"], f"Smooth 3mm refinement solve failed: {res_smooth}")
+        self.assertTrue(res_smooth["metrics"]["refinementChecked"])
+        self.assertFalse(res_smooth["metrics"]["singularitySuspected"], f"Smooth 3 mm plate falsely flagged as singularity: {res_smooth['warnings']}")
+        print(f"\n  [thin cantilevers] (t, p995, peak, err%, dofs) = {measured}; smooth3_sing={res_smooth['metrics']['singularitySuspected']}")
+
+    # -----------------------------------------------------------------------
+    # 10. Finding #4: Rebuild stale faceId refusal (no bare-prefix hijack)
+    # -----------------------------------------------------------------------
+    def test_10_rebuild_stale_faceid_refusal(self):
+        # Build faces JSON for beam80 (length grew from 60 to 80; face m1 moved from x=60 to x=80).
+        faces_v2 = {
+            "m0@0.0,5.0,5.0": {"body": 0, "center": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0], "area": 100.0, "bbox": [0.0, 0.0, 0.0, 0.0, 10.0, 10.0]},
+            "m1@80.0,5.0,5.0": {"body": 0, "center": [80.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0], "area": 100.0, "bbox": [80.0, 0.0, 0.0, 80.0, 10.0, 10.0]},
+        }
+        faces_json = os.path.join(self.step_dir, "beam80_faces.json")
+        with open(faces_json, "w", encoding="utf-8") as fp:
+            json.dump(faces_v2, fp)
+
+        # Stale tip faceId m1@60.0,5.0,5.0 MUST be refused (NOT silently hijacked to m1@80.0,5.0,5.0).
+        res_stale = fea_worker.solve_request({
+            "id": 1001, "stepFile": self.beam80_step, "facesFile": faces_json, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "faceIds": ["m0@0.0,5.0,5.0"]}],
+            "forces": [{"id": "f1", "label": "old_tip", "faceIds": ["m1@60.0,5.0,5.0"], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(res_stale["ok"], "Stale rebuilt faceId should have been refused")
+        self.assertEqual(res_stale["code"], "unmatched_load")
+
+        # Stale clamp faceId m1@60.0,5.0,5.0 MUST also be refused.
+        res_stale_c = fea_worker.solve_request({
+            "id": 1002, "stepFile": self.beam80_step, "facesFile": faces_json, "body": 0,
+            "clamps": [{"id": "c1", "label": "old_end", "faceIds": ["m1@60.0,5.0,5.0"]}],
+            "forces": [{"id": "f1", "label": "new_tip", "faceIds": ["m1@80.0,5.0,5.0"], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(res_stale_c["ok"])
+        self.assertEqual(res_stale_c["code"], "unmatched_clamp")
+
+        # Renumbered faceId whose exact coordinates STILL sit on the face (m9@0.0,5.0,5.0) succeeds.
+        res_renum = fea_worker.solve_request({
+            "id": 1003, "stepFile": self.beam80_step, "facesFile": faces_json, "body": 0,
+            "clamps": [{"id": "c1", "label": "root_renum", "faceIds": ["m9@0.0,5.0,5.0"], "normal": [-1.0, 0.0, 0.0]}],
+            "forces": [{"id": "f1", "label": "new_tip", "faceIds": ["m1@80.0,5.0,5.0"], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertTrue(res_renum["ok"], f"Exact-coordinate renumbered faceId should match: {res_renum}")
+
+    # -----------------------------------------------------------------------
+    # 11. Finding #5: Localized point loads, explicit face radius, NO 1.6x cliff
+    # -----------------------------------------------------------------------
+    def test_11_localized_point_loads_and_radius_continuity(self):
+        step4 = os.path.join(self.step_dir, "cant_4.0.step")
+        root_reg = _face_region(step4, [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0])
+        top_reg = _face_region(step4, [50.0, 0.0, 2.0], [0.0, 0.0, 1.0])
+
+        # 11a. Python point load load((97,0,2), (0,0,-10)) without radius -> localized patch + default-radius warning.
+        res_pt = fea_worker.solve_request({
+            "id": 1101, "stepFile": step4, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f_pt", "label": "tip_pt", "regions": [{"kind": "point", "center": [97.0, 0.0, 2.0]}], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(res_pt["ok"], f"Point load solve failed: {res_pt}")
+        self.assertTrue(res_pt["reactionBalance"]["balanced"])
+        self.assertLess(res_pt["forces"][0]["matchedAreaMm2"], 120.0, "Point load must stay localized, not spread over 2000 mm^2 face")
+        self.assertTrue(any("default radius" in w for w in res_pt["warnings"]))
+
+        # Compare against uniform load over entire top face -> point load at x=97 must deflect > 2x more.
+        res_unif = fea_worker.solve_request({
+            "id": 1102, "stepFile": step4, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f_u", "label": "whole_top", "regions": [top_reg], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(res_unif["ok"])
+        self.assertGreater(res_pt["metrics"]["maxDeflectionMm"], res_unif["metrics"]["maxDeflectionMm"] * 2.0)
+
+        # UI anchor-moved point-only force {point, normal} (no faceIds/regions/radius) -> also localized circular patch.
+        res_anchor = fea_worker.solve_request({
+            "id": 11021, "stepFile": step4, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f_move", "label": "moved_anchor", "point": [95.0, 0.0, 2.0], "normal": [0.0, 0.0, 1.0], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(res_anchor["ok"], f"UI anchor-moved force failed: {res_anchor}")
+        self.assertTrue(res_anchor["reactionBalance"]["balanced"])
+        self.assertLess(res_anchor["forces"][0]["matchedAreaMm2"], 120.0)
+        self.assertTrue(any("default radius" in w for w in res_anchor["warnings"]))
+
+        # 11b. Explicit face radius load(top_face, (0,0,-10), radius=4) -> ~50.3 mm^2 patch (NOT 2000 mm^2).
+        res_fr = fea_worker.solve_request({
+            "id": 1103, "stepFile": step4, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f_r", "label": "pad_r4", "regions": [top_reg], "radius": 4.0, "vector": [0.0, 0.0, -10.0]}],
+            "material": "PETG", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(res_fr["ok"], f"Explicit face radius solve failed: {res_fr}")
+        self.assertTrue(res_fr["reactionBalance"]["balanced"])
+        self.assertAlmostEqual(res_fr["forces"][0]["matchedAreaMm2"], math.pi * 16.0, delta=6.0)
+
+        # 11c. Smooth continuity across old 1.6x cliff (r=6 vs r=7 on 15x15=225 mm^2 top face).
+        pb_bot = _face_region(self.patch_block_step, [0.0, 0.0, 0.0], [0.0, 0.0, -1.0])
+        pb_top = _face_region(self.patch_block_step, [0.0, 0.0, 20.0], [0.0, 0.0, 1.0])
+        areas = []
+        for idx, rad in enumerate((5.0, 6.0, 7.0, 8.0)):
+            r_c = fea_worker.solve_request({
+                "id": 1110 + idx, "stepFile": self.patch_block_step, "body": 0,
+                "clamps": [{"id": "c1", "label": "bot", "regions": [pb_bot]}],
+                "forces": [{"id": "f1", "label": f"r{rad}", "regions": [pb_top], "radius": rad, "vector": [0.0, 0.0, -100.0]}],
+                "material": "PETG", "quality": "fast", "includeFields": False,
+            })
+            self.assertTrue(r_c["ok"])
+            areas.append(r_c["forces"][0]["matchedAreaMm2"])
+        # Expected areas: pi*25=78.5, pi*36=113.1, pi*49=153.9, clipped_circle(r=8 on 15x15)~195 (NO snap to 225 at r=7!)
+        self.assertAlmostEqual(areas[1], math.pi * 36.0, delta=8.0)
+        self.assertAlmostEqual(areas[2], math.pi * 49.0, delta=10.0)
+        self.assertLess(areas[2], 180.0, f"Radius 7 jumped to full face ({areas[2]} mm^2)!")
+        self.assertLess(areas[0], areas[1])
+        self.assertLess(areas[1], areas[2])
+        self.assertLess(areas[2], areas[3])
+        print(f"\n  [patch continuity] pt_A={res_pt['forces'][0]['matchedAreaMm2']:.1f}, r4_A={res_fr['forces'][0]['matchedAreaMm2']:.1f}, r5..8_A={areas}")
+
+    # -----------------------------------------------------------------------
+    # 12. Finding #11: Partially unmatched targets refused (never silently dropped)
+    # -----------------------------------------------------------------------
+    def test_12_partial_unmatched_refusal(self):
+        root_reg = _face_region(self.beam_step, [0.0, 5.0, 5.0], [-1.0, 0.0, 0.0])
+        tip_reg = _face_region(self.beam_step, [100.0, 5.0, 5.0], [1.0, 0.0, 0.0])
+        bogus_face = {"kind": "face", "center": [500.0, 500.0, 500.0], "normal": [1.0, 0.0, 0.0], "area": 100.0, "bbox": [495, 495, 495, 505, 505, 505]}
+
+        r_pc = fea_worker.solve_request({
+            "id": 1201, "stepFile": self.beam_step, "body": 0,
+            "clamps": [{"id": "c1", "label": "partial_c", "regions": [root_reg, bogus_face]}],
+            "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(r_pc["ok"])
+        self.assertEqual(r_pc["code"], "unmatched_clamp")
+
+        r_pf = fea_worker.solve_request({
+            "id": 1202, "stepFile": self.beam_step, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f1", "label": "partial_f", "regions": [tip_reg, {"kind": "point", "center": [500.0, 0.0, 0.0]}], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(r_pf["ok"])
+        self.assertEqual(r_pf["code"], "unmatched_load")
+
+        r_pfid = fea_worker.solve_request({
+            "id": 1203, "stepFile": self.beam_step, "body": 0,
+            "clamps": [{"id": "c1", "label": "partial_fid", "faceIds": ["f_0", "m99@500.0,500.0,500.0"]}],
+            "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(r_pfid["ok"])
+        self.assertEqual(r_pfid["code"], "unmatched_clamp")
+
+    # -----------------------------------------------------------------------
+    # 13. Finding #12: Single-source material catalog & strict token matching
+    # -----------------------------------------------------------------------
+    def test_13_material_single_source_and_strict_tokens(self):
+        # Load canonical MATERIAL_MECHANICAL directly from build123d/supports.py and verify exact agreement.
+        sup_path = os.path.abspath(os.path.join(THIS_DIR, "..", "supports.py"))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_test_supports", sup_path)
+        sup_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup_mod)
+
+        for mat_id, expected in sup_mod.MATERIAL_MECHANICAL.items():
+            if not expected.get("supported", True):
+                with self.assertRaises(fea_worker.FeaRefusal) as ctx:
+                    fea_worker.resolve_material(mat_id, None, None)
+                self.assertEqual(ctx.exception.code, "unsupported_material")
+                continue
+            got, _ = fea_worker.resolve_material(mat_id, None, None)
+            self.assertEqual(got["E_mpa"], expected["E_mpa"])
+            self.assertEqual(got["nu"], expected["nu"])
+            self.assertEqual(got["yieldXyMpa"], expected["yield_xy_mpa"])
+            self.assertEqual(got["yieldZMpa"], expected["yield_z_mpa"])
+            self.assertEqual(got["shearZMpa"], expected["shear_z_mpa"])
+            if expected["printed"]:
+                got_sus, _ = fea_worker.resolve_material(mat_id, None, {"sustained": True})
+                self.assertAlmostEqual(got_sus["yieldXyMpa"], expected["yield_xy_mpa"] * expected["sustained_factor"], places=3)
+
+        # Strict refusal of unsupported materials (no substring false matches like PC in PCTG/PCL or PA in Transparent).
+        for bad_mat in ("PCTG", "PCL", "Transparent Resin", "PP", "PEEK", "Titanium", "TPU", "TPU-95A", "TPE", "Silicone", "Rubber"):
+            with self.assertRaises(fea_worker.FeaRefusal, msg=f"{bad_mat} must be refused") as ctx:
+                fea_worker.resolve_material(bad_mat, None, None)
+            self.assertEqual(ctx.exception.code, "unsupported_material")
+
+        # Valid token variants still resolve accurately.
+        for alias, exp_id in (("Bambu PLA Basic", "PLA"), ("Generic PETG HF", "PETG"), ("PA6-CF", "PA"), ("PC-ABS", "PC-ABS"), ("6061-T6", "ALUMINUM"), ("304 Stainless", "STEEL")):
+            got, _ = fea_worker.resolve_material(alias, None, None)
+            self.assertEqual(got["id"], exp_id, f"{alias} resolved to {got['id']}, expected {exp_id}")
+
+    # -----------------------------------------------------------------------
+    # 14. Finding #14: Contact bounding box clamp(screw) on wall bracket
+    # -----------------------------------------------------------------------
+    def test_14_contact_bbox_screw_clamp(self):
+        wall_back_reg = _face_region(self.bracket_step, [0.0, 0.0, 35.0], [-1.0, 0.0, 0.0])
+        arm_end_reg = _face_region(self.bracket_step, [60.0, 0.0, 2.5], [1.0, 0.0, 0.0])
+        force_arm = [{"id": "f1", "label": "arm_end", "regions": [arm_end_reg], "vector": [0.0, 0.0, -49.0]}]
+
+        res_back = fea_worker.solve_request({
+            "id": 1401, "stepFile": self.bracket_step, "body": 0,
+            "clamps": [{"id": "c_back", "label": "wall_back", "regions": [wall_back_reg]}],
+            "forces": force_arm, "material": "PLA", "quality": "fast", "maxhOverride": 4.5, "includeFields": False,
+        })
+        res_contact = fea_worker.solve_request({
+            "id": 1402, "stepFile": self.bracket_step, "body": 0,
+            "clamps": [{"id": "c_screws", "label": "screw_contact", "regions": self.meta["screw_contacts"]}],
+            "forces": force_arm, "material": "PLA", "quality": "fast", "maxhOverride": 4.5, "includeFields": False,
+        })
+        self.assertTrue(res_back["ok"] and res_contact["ok"], f"Contact clamp failed: {res_contact}")
+        self.assertTrue(res_contact["reactionBalance"]["balanced"])
+        # Clamped area should be localized around the two screw holes, NOT the full 3500 mm^2 wall.
+        self.assertLess(res_contact["clamps"][0]["matchedAreaMm2"], 600.0)
+        ratio = res_contact["metrics"]["maxDeflectionMm"] / res_back["metrics"]["maxDeflectionMm"]
+        self.assertGreater(ratio, 2.0, f"Contact screw clamp expected >2x deflection vs full back wall, got {ratio:.2f}x")
+
+        # Floating contact box in empty space must be refused.
+        res_miss = fea_worker.solve_request({
+            "id": 1403, "stepFile": self.bracket_step, "body": 0,
+            "clamps": [{"id": "c_far", "label": "floating", "regions": [{"kind": "contact", "center": [500, 500, 500], "bbox": [495, 495, 495, 505, 505, 505]}]}],
+            "forces": force_arm, "material": "PLA", "quality": "fast", "includeFields": False,
+        })
+        self.assertFalse(res_miss["ok"])
+        self.assertEqual(res_miss["code"], "unmatched_clamp")
+        print(f"\n  [contact screw clamp] area={res_contact['clamps'][0]['matchedAreaMm2']:.1f} mm^2, defl_ratio={ratio:.2f}x")
+
+    # -----------------------------------------------------------------------
+    # 15. Finding #17: E-independent factorization & bounded factor cache RSS
+    # -----------------------------------------------------------------------
+    def test_15_factor_cache_e_independence_and_bounded_rss(self):
+        fea_worker._FACTOR_CACHE.clear()
+        root_reg = _face_region(self.beam_step, [0.0, 5.0, 5.0], [-1.0, 0.0, 0.0])
+        tip_reg = _face_region(self.beam_step, [100.0, 5.0, 5.0], [1.0, 0.0, 0.0])
+
+        # 15a. Six different E_mpa at same Poisson's ratio reuse the EXACT SAME unit factor!
+        base_E = 3300.0
+        r0 = fea_worker.solve_request({
+            "id": 1500, "stepFile": self.beam_step, "body": 0,
+            "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+            "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}],
+            "material": "PLA", "quality": "standard", "includeFields": False,
+        })
+        self.assertTrue(r0["ok"])
+        w0 = r0["metrics"]["maxDeflectionMm"]
+        s0 = r0["metrics"]["p995StressMpa"]
+
+        for idx, E_val in enumerate((2145.0, 2400.0, 5000.0, 10000.0, 68900.0, 200000.0)):
+            ri = fea_worker.solve_request({
+                "id": 1501 + idx, "stepFile": self.beam_step, "body": 0,
+                "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+                "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}],
+                "material": "PLA", "materialProps": {"E_mpa": E_val, "nu": r0["material"]["nu"]},
+                "quality": "standard", "includeFields": False,
+            })
+            self.assertTrue(ri["ok"])
+            self.assertTrue(ri["meshStats"]["factorHit"], f"Expected E-independent factor cache hit for E={E_val}")
+            self.assertTrue(ri["reactionBalance"]["balanced"])
+            self.assertAlmostEqual(ri["metrics"]["maxDeflectionMm"], w0 * (base_E / E_val), delta=max(1e-4, w0 * (base_E / E_val) * 1e-3))
+            self.assertAlmostEqual(ri["metrics"]["p995StressMpa"], s0, delta=0.02)
+
+        # 15b. Sweep 6 distinct nu values (forcing fresh factorizations) -> cache stays capped <= 2 and RSS stays bounded.
+        rss_before_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        for idx, nu_val in enumerate((0.25, 0.28, 0.31, 0.34, 0.37, 0.40)):
+            rn = fea_worker.solve_request({
+                "id": 1520 + idx, "stepFile": self.beam_step, "body": 0,
+                "clamps": [{"id": "c1", "label": "root", "regions": [root_reg]}],
+                "forces": [{"id": "f1", "label": "tip", "regions": [tip_reg], "vector": [0.0, 0.0, -10.0]}],
+                "material": "PLA", "materialProps": {"E_mpa": 3300.0, "nu": nu_val},
+                "quality": "standard", "includeFields": False,
+            })
+            self.assertTrue(rn["ok"])
+            self.assertLessEqual(len(fea_worker._FACTOR_CACHE), fea_worker._FACTOR_CACHE_MAX)
+        rss_after_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_delta_mb = (rss_after_kb - rss_before_kb) / 1024.0
+        self.assertLess(rss_delta_mb, 80.0, f"RSS grew by {rss_delta_mb:.1f} MB across 6 factor switches")
+        print(f"\n  [factor cache] 6 E switches = 6 factorHits; 6 nu switches cache_len={len(fea_worker._FACTOR_CACHE)}, rss_delta={rss_delta_mb:.1f} MB")
 
 
 if __name__ == "__main__":

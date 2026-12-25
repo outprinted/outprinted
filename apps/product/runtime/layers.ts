@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
 import { electronShellHashFor, type ShellSource } from "@platform/desktop/electronPin.ts";
@@ -127,7 +127,6 @@ export function feaHashFor(system: System): string {
     "build123d/python.pin",
     "build123d/fea/requirements.lock",
     "build123d/fea/setup.sh",
-    "build123d/fea/worker.py",
   ];
   return createHash("sha256").update(`fea-v1\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
 }
@@ -164,6 +163,10 @@ export async function computeSystemHashes(system: System): Promise<SystemHashes>
     engine: engineHashFor(system),
     deps: depsHashFor(system),
   };
+}
+
+export async function computeOptionalHashes(system: System): Promise<{ readonly fea: string }> {
+  return { fea: feaHashFor(system) };
 }
 
 function packLayer(stage: string, outDir: string, kind: "app" | "node" | "deps" | "engine", system: System | undefined, hash: string): Descriptor {
@@ -277,11 +280,10 @@ function buildFeaLayer(system: System, outDir: string) {
   if (system !== "win32-x64") say(`fea (${system}): rewrote search paths in ${cut} files`);
   const artifact = packTarGz(stage, outDir, `fea-${system}`, hash);
   rmSync(stage, { recursive: true, force: true });
-  const descDir = join(outDir, "descriptors");
-  mkdirSync(descDir, { recursive: true });
-  writeFileSync(join(descDir, `fea-${system}.json`), `${JSON.stringify({ kind: "fea", system, artifact }, null, 2)}\n`, "utf8");
+  const desc: Descriptor = { kind: "fea", system, artifact };
+  writeDescriptor(outDir, desc);
   say(`packed ${artifact.file} (${(artifact.size / 1e6).toFixed(1)} MB)`);
-  return { kind: "fea" as const, system, artifact };
+  return desc;
 }
 
 function parseSystem(arg: string | undefined): System {

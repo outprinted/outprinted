@@ -640,6 +640,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                 : undefined
             }
             onSimPick={simOn && (sim.tool === "clamp" || sim.tool === "force") ? sim.handleSurfacePick : undefined}
+            simPickBody={simOn && (sim.scenario.clamps.length > 0 || sim.scenario.forces.length > 0) ? sim.scenario.body : undefined}
             onHoverBody={parts.length && !physics.active && !simOn ? setHoveredBody : undefined}
             onBodyContextMenu={
               parts.length && !physics.active && !simOn
@@ -1240,7 +1241,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
               feaAvailable={sim.feaAvailable}
               tool={sim.tool}
               onTool={sim.setTool}
-              onSelectScenario={sim.setActiveId}
+              onSelectScenario={sim.handleSelectScenario}
               onAddScenario={sim.handleAddScenario}
               onRemoveScenario={sim.handleRemoveScenario}
               onUpdateScenario={sim.updateScenario}
@@ -1283,7 +1284,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           scenario={sim.scenario}
           onUpdateScenario={sim.updateScenario}
           feaAvailable={sim.feaAvailable}
+          feaDesktop={sim.feaDesktop}
           feaHint={sim.feaHint}
+          installingFea={sim.installingFea}
+          onInstallFea={() => void sim.handleInstallFea()}
           result={sim.result}
           live={sim.live}
           solving={sim.solving}

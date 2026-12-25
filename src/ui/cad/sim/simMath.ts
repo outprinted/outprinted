@@ -1,4 +1,4 @@
-import type { SimOrientationRank, SimResult, SimResultFields, SimScenario, Vec3 } from "../../../cad/sim/types";
+import type { SimForce, SimOrientationRank, SimResult, SimResultFields, SimScenario, Vec3 } from "../../../cad/sim/types";
 
 /**
  * Client-side binary field decoding, perceptual FEA stress colormap LUT, and
@@ -35,6 +35,7 @@ export interface LiveMetrics {
   maxDeflectionMm: number;
   maxDeflectionAt: Vec3;
   p995StressMpa: number;
+  hotRegionStressMpa: number;
   p95StressMpa: number;
   peakStressMpa: number;
   designStressMpa: number;
@@ -167,7 +168,7 @@ export function effectiveStress(sxx: number, syy: number, szz: number, sxy: numb
  * Exact O(N) volume-weighted quantile over Gauss points using 3-way partition
  * quickselect (zero quadratic slowdown on duplicate-heavy tension-only fields).
  */
-export function weightedQuantile(values: Float32Array, weights: Float32Array, q: number): number {
+function weightedQuantile(values: Float32Array, weights: Float32Array, q: number): number {
   const n = Math.min(values.length, weights.length);
   if (n === 0) return 0;
   const idx = new Uint32Array(n);
@@ -385,10 +386,17 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       peakStressMpa = 0;
     }
 
-    // 3. Volume-weighted p99.5 and p95 stress across integration points.
+    // 3. Volume-weighted p99.5, physical 2 mm³ hot-region stress, and p95 across integration points.
+    let totalVol = 0;
+    for (let q = 0; q < G; q++) {
+      const w = gpWeights[q]!;
+      if (w > 0) totalVol += w;
+    }
+    const qDesign = 1 - Math.min(0.005, 2.0 / Math.max(totalVol, 1e-6));
     const p995StressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, 0.995) : 0;
+    const hotRegionStressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, qDesign) : 0;
     const p95StressMpa = peakStressMpa > 0 ? weightedQuantile(gpEff, gpWeights, 0.95) : 0;
-    const designStressMpa = p995StressMpa;
+    const designStressMpa = Math.max(p995StressMpa, hotRegionStressMpa);
     const referenceRatioXy = designStressMpa > 1e-9 ? Math.min(99, mat.limitMpa / designStressMpa) : 99;
 
     // 4. Re-evaluate every candidate print orientation directly from superposed Gauss-point tensors.
@@ -461,9 +469,9 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
 
       if (origIdx === activeTargetIdx) activeInterIdx = Float32Array.from(interArr);
 
-      const interlayerTensionMpa = weightedQuantile(tensArr, gpWeights, 0.995);
-      const interlayerShearMpa = weightedQuantile(shearArr, gpWeights, 0.995);
-      const interactionIndex = weightedQuantile(interArr, gpWeights, 0.995);
+      const interlayerTensionMpa = weightedQuantile(tensArr, gpWeights, qDesign);
+      const interlayerShearMpa = weightedQuantile(shearArr, gpWeights, qDesign);
+      const interactionIndex = weightedQuantile(interArr, gpWeights, qDesign);
       const refRatioZ = interactionIndex > 1e-9 ? Math.min(99, 1 / interactionIndex) : 99;
       const referenceRatio = round2(Math.min(referenceRatioXy, refRatioZ));
       return {
@@ -530,6 +538,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       maxDeflectionMm,
       maxDeflectionAt,
       p995StressMpa,
+      hotRegionStressMpa,
       p95StressMpa,
       peakStressMpa,
       designStressMpa,
@@ -543,7 +552,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       yieldsAtScale: referenceRatio,
       yieldsAtLoadN,
       deflectionWithinTarget: maxDeflectionMm <= m.maxDeflectionLimitMm,
-      singularitySuspected: p995StressMpa > 1e-6 && peakStressMpa / p995StressMpa > 2.2,
+      singularitySuspected: peakStressMpa > 1e-6 && peakStressMpa / Math.max(hotRegionStressMpa, 1e-6) > 2.2,
       orientations,
       bestOrientation,
     };
@@ -568,6 +577,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
       maxDeflectionMm: 0,
       maxDeflectionAt: [0, 0, 0],
       p995StressMpa: 0,
+      hotRegionStressMpa: 0,
       p95StressMpa: 0,
       peakStressMpa: 0,
       designStressMpa: 0,
@@ -589,6 +599,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
 
   const maxDeflectionMm = m.maxDeflectionMm * absS;
   const p995StressMpa = m.p995StressMpa * absS;
+  const hotRegionStressMpa = (m.hotRegionStressMpa ?? m.designStressMpa) * absS;
   const p95StressMpa = m.p95StressMpa * absS;
   const peakStressMpa = m.peakStressMpa * absS;
   const designStressMpa = m.designStressMpa * absS;
@@ -610,6 +621,7 @@ export function evaluateLiveMetrics(result: SimResult, forceScales: readonly num
     maxDeflectionMm,
     maxDeflectionAt: m.maxDeflectionAt,
     p995StressMpa,
+    hotRegionStressMpa,
     p95StressMpa,
     peakStressMpa,
     designStressMpa,
@@ -654,6 +666,34 @@ export function scaleVec(v: Vec3, newMag: number): Vec3 {
   ];
 }
 
+/** Magnitude (N) of `force` in the currently solved `result`, avoiding double-scaling while a new solve is in flight. */
+export function solvedForceMagnitude(force: SimForce, idx: number, result: SimResult | null): number {
+  const matched = result?.forces.find((rf) => rf.id === force.id) ?? result?.forces[idx];
+  return matched && matched.magnitudeN > 0 ? matched.magnitudeN : vecLength(force.vector);
+}
+
+/** Move a force anchor onto `(point, normal)`, preserving its existing vector while nudged on the same/parallel face. */
+export function moveForceAnchor(force: SimForce, point: Vec3, normal: Vec3): SimForce {
+  const mag = vecLength(force.vector) || 50;
+  const prevNormal = force.normal ?? force.regions?.[0]?.normal;
+  let sameFace = false;
+  if (prevNormal) {
+    const pLen = Math.hypot(prevNormal[0], prevNormal[1], prevNormal[2]);
+    const hLen = Math.hypot(normal[0], normal[1], normal[2]);
+    if (pLen > 1e-6 && hLen > 1e-6) {
+      const dot = (prevNormal[0] * normal[0] + prevNormal[1] * normal[1] + prevNormal[2] * normal[2]) / (pLen * hLen);
+      sameFace = dot > 0.99;
+    }
+  }
+  const { faceIds: _faceIds, regions: _regions, ...rest } = force;
+  return {
+    ...rest,
+    point,
+    normal,
+    vector: sameFace ? force.vector : defaultForceVector(normal, mag),
+  };
+}
+
 /** Structured handoff prompt for the chat agent when the user clicks Explain or Change. */
 export function formatSimPrompt(kind: "explain" | "strengthen", scenario: SimScenario, result: SimResult, live: LiveMetrics): string {
   const best = live.bestOrientation ?? result.bestOrientation;
@@ -661,12 +701,20 @@ export function formatSimPrompt(kind: "explain" | "strengthen", scenario: SimSce
   const forces = scenario.forces.map((f) => `${f.label} (${Math.round(vecLength(f.vector))} N)`).join(", ");
   const pt = live.peakAt.map((x) => x.toFixed(1)).join(", ");
   const rb = result.reactionBalance;
+  const showHotRegion = live.hotRegionStressMpa > live.p995StressMpa * 1.15;
+  const targetRatio = scenario.limits.requiredSafetyFactor ?? result.metrics.requiredSafetyFactor;
+  const targetSuffix =
+    targetRatio !== undefined
+      ? live.referenceRatio < targetRatio
+        ? ` (below advisory target ratio ${targetRatio}x)`
+        : ` (meets advisory target ratio ${targetRatio}x, unverified)`
+      : "";
   const summary = [
     `Stress estimate "${scenario.name}" (${result.material.name}, ${result.modelAssumption.note}):`,
     `- Clamps: ${clamps || "none"} · Forces: ${forces || "none"}`,
     `- Max deflection: ${live.maxDeflectionMm.toFixed(3)} mm (advisory target ${result.metrics.maxDeflectionLimitMm} mm)`,
-    `- Volume-weighted p99.5 stress: ${live.p995StressMpa.toFixed(2)} MPa · Peak: ${live.peakStressMpa.toFixed(2)} MPa at (${pt}) mm (solid reference ${result.material.limitMpa} MPa, ${live.limitingMode})`,
-    `- Solid reference ratio: ${live.referenceRatio.toFixed(2)}x${live.referenceRatio < 1 ? ` (overloaded vs solid reference by ~${live.overloadLoadPct}%)` : ""}`,
+    `- Volume-weighted p99.5 stress: ${live.p995StressMpa.toFixed(2)} MPa${showHotRegion ? ` · Hot-region (2 mm³): ${live.hotRegionStressMpa.toFixed(2)} MPa` : ""} · Peak: ${live.peakStressMpa.toFixed(2)} MPa at (${pt}) mm (solid reference ${result.material.limitMpa} MPa, ${live.limitingMode})`,
+    `- Solid reference ratio: ${live.referenceRatio.toFixed(2)}x${live.referenceRatio < 1 ? ` (overloaded vs solid reference by ~${live.overloadLoadPct}%)` : ""}${targetSuffix}`,
     `- Solver reaction equilibrium: ΔF ${rb.forceErrorPct.toFixed(2)}%, ΔM ${rb.momentErrorPct.toFixed(2)}%`,
     ...(best ? [`- Strongest print axis: ${best.label} (interlayer ref ratio ${best.referenceRatio.toFixed(2)}x, tension ${best.interlayerTensionMpa.toFixed(1)} MPa, shear ${best.interlayerShearMpa.toFixed(1)} MPa)`] : []),
     ...(live.singularitySuspected ? ["- Note: raw peak looks like a sharp-corner stress concentration (fillet candidate)."] : []),

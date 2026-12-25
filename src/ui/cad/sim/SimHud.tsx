@@ -266,7 +266,10 @@ interface PanelProps {
   scenario: SimScenario;
   onUpdateScenario: (patch: Partial<SimScenario>) => void;
   feaAvailable: boolean;
+  feaDesktop?: boolean;
   feaHint: string | null;
+  installingFea?: boolean;
+  onInstallFea?: () => void;
   result: SimResult | null;
   live: LiveMetrics | null;
   solving: boolean;
@@ -285,7 +288,10 @@ export function SimResultsPanel({
   scenario,
   onUpdateScenario,
   feaAvailable,
+  feaDesktop,
   feaHint,
+  installingFea,
+  onInstallFea,
   result,
   live,
   solving,
@@ -305,6 +311,11 @@ export function SimResultsPanel({
   const stressRatio = m ? Math.min(1, 1 / Math.max(m.referenceRatio, 1e-3)) : 0;
   const overloaded = !!m && m.referenceRatio < 1;
   const exceedsDeflection = !!m && !m.deflectionWithinTarget;
+  const targetRatio = scenario.limits.requiredSafetyFactor ?? result?.metrics.requiredSafetyFactor;
+  const targetRatioStr = targetRatio !== undefined ? (Number.isInteger(targetRatio) ? String(targetRatio) : targetRatio.toFixed(1)) : null;
+  const belowTargetRatio = !!m && targetRatio !== undefined && m.referenceRatio < targetRatio;
+  const showHotRegion = !!m && m.hotRegionStressMpa > m.p995StressMpa * 1.15;
+  const isKnownMaterial = SIM_MATERIALS.some((mat) => mat.id === scenario.material);
   const needsClamp = scenario.clamps.length === 0;
   const needsForce = !needsClamp && scenario.forces.length === 0;
   const rb = result?.reactionBalance ?? null;
@@ -344,12 +355,34 @@ export function SimResultsPanel({
               </span>
             </div>
           </div>
-          <div className="rounded-md border border-border bg-surface-2 px-2.5 py-2 font-mono text-[11px] text-foreground">
-            pnpm setup:fea
-          </div>
-          <p className="text-[11px] leading-relaxed text-dim">
-            Installs an isolated Python runtime into <code className="font-mono">.cache/fea</code> without touching your CAD engine.
-          </p>
+          {feaDesktop ? (
+            <>
+              <button
+                type="button"
+                disabled={installingFea || !onInstallFea}
+                onClick={onInstallFea}
+                data-testid="sim-install-fea"
+                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/15 px-3 font-medium text-primary transition hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {installingFea && <Loader2Icon className="size-3.5 animate-spin" />}
+                <span>{installingFea ? "Installing FEA solver…" : "Install FEA solver"}</span>
+              </button>
+              {error && (
+                <div className="rounded border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive">
+                  {error}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="rounded-md border border-border bg-surface-2 px-2.5 py-2 font-mono text-[11px] text-foreground">
+                pnpm setup:fea
+              </div>
+              <p className="text-[11px] leading-relaxed text-dim">
+                Installs an isolated Python runtime into <code className="font-mono">.cache/fea</code> without touching your CAD engine.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <>
@@ -359,13 +392,13 @@ export function SimResultsPanel({
               data-testid="sim-advisory-banner"
               className={cn(
                 "flex flex-col gap-2 border-b border-border p-3",
-                overloaded ? "bg-destructive/12" : exceedsDeflection || roughPreview ? "bg-warning/10" : "bg-surface-2/70",
+                overloaded ? "bg-destructive/12" : belowTargetRatio || exceedsDeflection || roughPreview ? "bg-warning/10" : "bg-surface-2/70",
               )}
             >
               <div className="flex items-start gap-1.5">
                 {overloaded ? (
                   <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                ) : exceedsDeflection ? (
+                ) : belowTargetRatio || exceedsDeflection ? (
                   <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
                 ) : (
                   <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-amber-400" />
@@ -374,20 +407,32 @@ export function SimResultsPanel({
                   <div
                     className={cn(
                       "font-semibold text-[12px] leading-tight",
-                      overloaded ? "text-destructive" : exceedsDeflection ? "text-warning" : "text-foreground",
+                      overloaded ? "text-destructive" : belowTargetRatio || exceedsDeflection ? "text-warning" : "text-foreground",
                     )}
                   >
                     {overloaded
                       ? `Overload vs solid reference (~${Math.round(m.overloadLoadPct)}%)`
-                      : exceedsDeflection
-                        ? "Exceeds stiffness target"
-                        : roughPreview
-                          ? "Rough unverified preview"
-                          : "Unverified solid linear-elastic estimate"}
+                      : belowTargetRatio
+                        ? `Below advisory target ratio (${targetRatioStr}×)`
+                        : exceedsDeflection
+                          ? "Exceeds stiffness target"
+                          : roughPreview
+                            ? "Rough unverified preview"
+                            : "Unverified solid linear-elastic estimate"}
                   </div>
                   <div className="text-[10.5px] text-dim">
                     Homogeneous solid · unverified (no break-test calibration)
                   </div>
+                  {targetRatio !== undefined && targetRatioStr !== null && (
+                    <div
+                      data-testid="sim-target-ratio"
+                      className={cn("text-[10.5px]", belowTargetRatio ? "text-warning" : "text-muted-foreground")}
+                    >
+                      {belowTargetRatio
+                        ? `below advisory target ratio ${targetRatioStr}×`
+                        : `meets advisory target ratio ${targetRatioStr}× (unverified)`}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -501,6 +546,18 @@ export function SimResultsPanel({
                       <div className="font-mono font-semibold text-[13px] tabular-nums">{result.material.limitMpa} MPa</div>
                     </div>
                   </div>
+                  {showHotRegion && (
+                    <div
+                      data-testid="sim-hot-region-stress"
+                      className="flex items-center justify-between rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10.5px]"
+                    >
+                      <span className="text-warning">Hot-region (2 mm³)</span>
+                      <span className="font-mono font-semibold text-foreground tabular-nums">
+                        {roughPreview ? "≈ " : ""}
+                        {m.hotRegionStressMpa.toFixed(2)} MPa
+                      </span>
+                    </div>
+                  )}
                   <div className="relative h-3 w-full overflow-hidden rounded-full bg-surface-3">
                     <div
                       className="h-full rounded-l-full"
@@ -529,7 +586,7 @@ export function SimResultsPanel({
                   </div>
                   {m.singularitySuspected && (
                     <div className="mt-1 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[10.5px] leading-snug text-warning">
-                      Sharp-corner spike ({(m.peakStressMpa / Math.max(m.p995StressMpa, 0.01)).toFixed(1)}× p99.5) — add a fillet at the peak rather than trusting raw corner stress.
+                      Sharp-corner spike ({(m.peakStressMpa / Math.max(showHotRegion ? m.hotRegionStressMpa : m.p995StressMpa, 0.01)).toFixed(1)}× {showHotRegion ? "hot-region" : "p99.5"}) — add a fillet at the peak rather than trusting raw corner stress.
                     </div>
                   )}
                 </div>
@@ -616,6 +673,11 @@ export function SimResultsPanel({
                   onChange={(e) => onUpdateScenario({ material: e.target.value })}
                   className="h-6 cursor-pointer rounded border border-border bg-surface px-1.5 text-[11px] text-foreground outline-none focus:border-primary"
                 >
+                  {!isKnownMaterial && (
+                    <option value={scenario.material} disabled>
+                      {scenario.material} (unsupported)
+                    </option>
+                  )}
                   {SIM_MATERIALS.map((mat) => (
                     <option key={mat.id} value={mat.id}>
                       {mat.name}
@@ -664,7 +726,8 @@ export function SimResultsPanel({
                       {result.meshStats.factorHit ? " (cached)" : ""}
                     </div>
                     <div className="font-mono">
-                      p95: {m.p95StressMpa.toFixed(2)} · p99.5: {m.p995StressMpa.toFixed(2)} · peak: {m.peakStressMpa.toFixed(2)} MPa
+                      p95: {m.p95StressMpa.toFixed(2)} · p99.5: {m.p995StressMpa.toFixed(2)}
+                      {showHotRegion ? ` · hot-region: ${m.hotRegionStressMpa.toFixed(2)}` : ""} · peak: {m.peakStressMpa.toFixed(2)} MPa
                     </div>
                     <div className="text-foreground/75">{result.modelAssumption.note}</div>
                     {result.warnings.map((w, i) => (

@@ -18,6 +18,7 @@ export interface AppRelease {
   readonly SOURCE: ShellSource;
   readonly VERSION: string;
   readonly computeSystemHashes: (system: System) => Promise<Record<RequiredSystemLayer, string>>;
+  readonly computeOptionalHashes?: (system: System) => Promise<Partial<Record<"fea", string>>>;
   readonly stageSources: (out: string, version: string) => Promise<readonly unknown[]>;
 }
 

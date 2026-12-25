@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { json } from "@platform/shared/response.ts";
 import { ready, type Session } from "../../document/session";
-import { FeaWorkerError, simInit, solveLoadSimulation } from "./worker";
+import { FeaWorkerError, installDesktopFeaLayer, simInit, solveLoadSimulation } from "./worker";
 
 /**
  * Per-document structural FEA HTTP route (`/api/session/$id/sim`): GET returns
@@ -62,6 +62,7 @@ const SOLVE_BODY = z.object({
   limits: z
     .object({
       maxDeflectionMm: z.number().finite().positive().max(1000).optional(),
+      requiredSafetyFactor: z.number().finite().positive().max(1000).optional(),
     })
     .optional(),
   quality: z.enum(["fast", "standard", "fine"]).optional(),
@@ -75,7 +76,18 @@ export const SIM_ROUTE = {
     return json(await simInit(s));
   },
   POST: async ({ request, open }: Call) => {
-    const parsed = SOLVE_BODY.safeParse(await request.json().catch(() => null));
+    const rawBody = await request.json().catch(() => null);
+    if (rawBody && typeof rawBody === "object" && (rawBody as { action?: unknown }).action === "install_fea") {
+      try {
+        return json({ ok: true, ...(await installDesktopFeaLayer()) });
+      } catch (e) {
+        if (e instanceof FeaWorkerError) {
+          return json({ ok: false, error: e.message, ...(e.code ? { code: e.code } : {}) }, e.status);
+        }
+        return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 500);
+      }
+    }
+    const parsed = SOLVE_BODY.safeParse(rawBody);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       return json(

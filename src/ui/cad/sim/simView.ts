@@ -45,6 +45,8 @@ export interface SimVisualState {
   clampLines: THREE.LineSegments | null;
   lastClampKey: string;
   lastDeformKey: string;
+  lastResult: SimResult | null;
+  lastDecoded: DecodedSimFields | null;
 }
 
 /** Viewport handle shape with optional FEA methods wired by the stage coordinator. */
@@ -161,6 +163,8 @@ function buildSimVisual(s: SimState, body: number, decoded: DecodedSimFields): S
     clampLines: null,
     lastClampKey: "",
     lastDeformKey: "",
+    lastResult: null,
+    lastDecoded: null,
   };
 }
 
@@ -215,6 +219,7 @@ function updateClampHighlight(s: SimState, sim: SimVisualState, faceIds: readonl
     opacity: 0.72,
     depthTest: true,
     toneMapped: false,
+    clippingPlanes: s.section.on ? [s.section.clip] : [],
   });
   sim.clampLines = new THREE.LineSegments(cg, cm);
   sim.clampLines.renderOrder = 4;
@@ -272,8 +277,11 @@ export function syncSimRender(s: SimState, input: SimRenderInput | null) {
   updateClampHighlight(s, sim, input.clampedFaceIds);
 
   const liveDesign = input.liveDesignStressMpa ?? result.metrics.designStressMpa;
-  const deformKey = `${result.build}:${result.body}:${result.material.limitMpa}:${liveDesign.toFixed(3)}:${exaggerate.toFixed(3)}:${forceScales.map((x) => x.toFixed(4)).join(",")}`;
-  if (deformKey !== sim.lastDeformKey) {
+  const forceSig = result.forces.map((f) => `${f.id}:${f.magnitudeN}`).join("|");
+  const deformKey = `${result.build}:${result.body}:${result.material.limitMpa}:${liveDesign.toFixed(3)}:${exaggerate.toFixed(3)}:${forceSig}:${forceScales.map((x) => x.toFixed(4)).join(",")}`;
+  if (sim.lastResult !== result || sim.lastDecoded !== decoded || deformKey !== sim.lastDeformKey) {
+    sim.lastResult = result;
+    sim.lastDecoded = decoded;
     sim.lastDeformKey = deformKey;
     const posAttr = sim.targetMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
     const colAttr = sim.targetMesh.geometry.getAttribute("color") as THREE.BufferAttribute;

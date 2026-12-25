@@ -13,7 +13,7 @@ import { type Artifact, sha256File, type System } from "./manifest.ts";
 
 /** A packed layer: which one it is, for which system, and its blob. */
 export interface Descriptor {
-  readonly kind: "app" | "shell" | "node" | "engine" | "deps";
+  readonly kind: "app" | "shell" | "node" | "engine" | "deps" | "fea";
   readonly system?: System;
   readonly artifact: Artifact;
 }

@@ -17,6 +17,7 @@ import type { Pack, PackProgress } from "./runtime.ts";
  *     node/<nodeHash>/          # Pinned Node binary (`node/bin/node` or `node/node.exe`)
  *     engine/<engineHash>/      # The engine layer's `.cache/` folders: the app's native program
  *     deps/<depsHash>/          # The deps layer's `.cache/` folders: what that program runs with
+ *     fea/<feaHash>/            # Optional isolated Netgen/NGSolve FEA layer (`.cache/fea/`)
  *     native/<engine>-<deps>/   # Assembled APP_ROOT (`.cache/`), zero-copy linked from `deps/` and `engine/`
  *     current.json              # Active InstalledState snapshot
  *     active-node               # Absolute path to the active Node binary
@@ -26,7 +27,7 @@ import type { Pack, PackProgress } from "./runtime.ts";
  * re-extraction of native toolchains.
  */
 
-export type LayerKind = "app" | "node" | "engine" | "deps";
+export type LayerKind = "app" | "node" | "engine" | "deps" | "fea";
 
 const READY_MARKER = ".ready";
 
@@ -73,7 +74,8 @@ export function readInstalled(home: string): InstalledState | undefined {
       typeof raw.shell === "string" &&
       typeof raw.node === "string" &&
       typeof raw.engine === "string" &&
-      typeof raw.deps === "string"
+      typeof raw.deps === "string" &&
+      (raw.fea === undefined || typeof raw.fea === "string")
     ) {
       return raw as InstalledState;
     }
@@ -336,19 +338,66 @@ export async function syncLayers(input: SyncLayersInput): Promise<{ pack: Pack; 
   }
 
   await assembleNative(input.home, sys.engine.hash, sys.deps.hash, platform);
+  const existing = readInstalled(input.home);
   const state: InstalledState = {
     schema: 1,
     version: input.manifest.version,
     system: input.system,
     app: input.manifest.app.hash,
-    shell: readInstalled(input.home)?.shell ?? sys.shell.hash,
+    shell: existing?.shell ?? sys.shell.hash,
     node: sys.node.hash,
     engine: sys.engine.hash,
     deps: sys.deps.hash,
+    ...(existing?.fea ? { fea: existing.fea } : {}),
   };
   const pack = packFromStore(input.home, state, platform);
   if (!pack) throw new Error(`store layers for ${input.manifest.version} are incomplete after extraction`);
   return { pack, downloaded: totalBytes };
+}
+
+interface SyncOptionalLayerInput {
+  readonly home: string;
+  readonly feed: string;
+  readonly manifest: ReleaseManifest;
+  readonly system: System;
+  readonly platform?: string;
+  readonly log: (line: string) => void;
+  readonly progress?: (progress: PackProgress) => void;
+}
+
+/**
+ * Download, verify, and unpack the optional isolated FEA layer (`systems[system].fea`)
+ * into `<home>/store/fea/<hash>/`, updating `current.json` when installed.
+ */
+export async function syncOptionalFeaLayer(input: SyncOptionalLayerInput): Promise<{ dir: string; hash: string; downloaded: number }> {
+  const artifact = input.manifest.systems[input.system]?.fea;
+  if (!artifact) throw new Error(`release ${input.manifest.version} has no optional FEA layer for ${input.system}`);
+  const paths = storePaths(input.home);
+  const targetDir = paths.layer("fea", artifact.hash);
+  let downloaded = 0;
+
+  if (!isLayerReady(targetDir)) {
+    NodeFS.mkdirSync(paths.downloads, { recursive: true });
+    input.log(`downloading optional fea layer for ${input.manifest.version} (${Math.round(artifact.size / 1e6)} MB)`);
+    const archive = NodePath.join(paths.downloads, `fea-${artifact.hash}.tar.gz`);
+    await downloadArtifact(input.feed, artifact, archive, (received) => {
+      input.progress?.({ phase: "downloading", version: input.manifest.version, received, total: artifact.size });
+    });
+    input.progress?.({ phase: "unpacking", version: input.manifest.version, received: 0, total: 1 });
+    try {
+      await extractTarGz(archive, targetDir);
+    } finally {
+      await NodeFS.promises.rm(archive, { force: true });
+    }
+    input.progress?.({ phase: "unpacking", version: input.manifest.version, received: 1, total: 1 });
+    downloaded = artifact.size;
+  }
+
+  const installed = readInstalled(input.home);
+  if (installed && installed.fea !== artifact.hash) {
+    writeInstalled(input.home, { ...installed, fea: artifact.hash }, input.platform ?? process.platform);
+  }
+  return { dir: targetDir, hash: artifact.hash, downloaded };
 }
 
 /** Remove superseded layer directories while keeping everything referenced by `keep` (and optional `alsoKeep`). */
@@ -370,6 +419,8 @@ export function pruneStore(home: string, keep: InstalledState, alsoKeep?: Partia
   prune(paths.kindDir("node"), keepSet(keep.node, alsoKeep?.node));
   prune(paths.kindDir("engine"), keepSet(keep.engine, alsoKeep?.engine));
   prune(paths.kindDir("deps"), keepSet(keep.deps, alsoKeep?.deps));
+  const feaKeep = new Set([...(keep.fea ? [keep.fea] : []), ...(alsoKeep?.fea ? [alsoKeep.fea] : [])]);
+  if (feaKeep.size > 0) prune(paths.kindDir("fea"), feaKeep);
   const nativeKeep = new Set([`${keep.engine}-${keep.deps}`]);
   if (alsoKeep?.engine && alsoKeep?.deps) nativeKeep.add(`${alsoKeep.engine}-${alsoKeep.deps}`);
   prune(paths.nativeRoot, nativeKeep);

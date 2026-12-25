@@ -2,7 +2,16 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { randomUuid } from "@platform/shared/uuid.ts";
 import { sendJson } from "@platform/ui/fetch.ts";
 import type { SimForce, SimInitResponse, SimQuality, SimResult, SimScenario, Vec3 } from "../../../cad/sim/types";
-import { decodeSimFields, defaultForceVector, evaluateLiveMetrics, formatSimPrompt, vecLength, type DecodedSimFields } from "./simMath";
+import {
+  decodeSimFields,
+  defaultForceVector,
+  evaluateLiveMetrics,
+  formatSimPrompt,
+  moveForceAnchor,
+  solvedForceMagnitude,
+  vecLength,
+  type DecodedSimFields,
+} from "./simMath";
 import type { SimTool } from "./SimHud";
 import type { SimViewportHandle, SurfaceHit } from "./simView";
 
@@ -30,7 +39,6 @@ function makeEmptyScenario(index: number, defaults: SimInitResponse["printDefaul
     printSettings: {
       mode: "solid",
       sustained: false,
-      ...(defaults?.layerNormal ? { layerNormal: defaults.layerNormal } : {}),
     },
     clamps: [],
     forces: [],
@@ -40,7 +48,10 @@ function makeEmptyScenario(index: number, defaults: SimInitResponse["printDefaul
 
 export function useSimulation({ sessionId, build, active, viewport, onAsk }: Options) {
   const [feaAvailable, setFeaAvailable] = useState(true);
+  const [feaDesktop, setFeaDesktop] = useState(false);
   const [feaHint, setFeaHint] = useState<string | null>(null);
+  const [installingFea, setInstallingFea] = useState(false);
+  const [initTick, setInitTick] = useState(0);
   const [defaults, setDefaults] = useState<SimInitResponse["printDefaults"] | null>(null);
   const [scenarios, setScenarios] = useState<SimScenario[]>(() => [makeEmptyScenario(0, null)]);
   const [activeId, setActiveId] = useState<string>(() => scenarios[0]!.id);
@@ -83,6 +94,7 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
       .then((data) => {
         if (cancelled || !data?.ok) return;
         setFeaAvailable(data.feaAvailable);
+        setFeaDesktop(Boolean(data.feaDesktop));
         setFeaHint(data.feaHint ?? null);
         setDefaults(data.printDefaults);
         declaredRef.current = data.scenarios;
@@ -100,9 +112,8 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
                 ...cur[0]!,
                 material: data.printDefaults.material,
                 printSettings: {
-                  ...cur[0]!.printSettings,
                   mode: "solid",
-                  ...(data.printDefaults.layerNormal ? { layerNormal: data.printDefaults.layerNormal } : {}),
+                  sustained: !!cur[0]!.printSettings.sustained,
                 },
               };
               return [updated];
@@ -115,19 +126,42 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
     return () => {
       cancelled = true;
     };
-  }, [active, sessionId, build]);
+  }, [active, sessionId, build, initTick]);
+
+  const handleInstallFea = useCallback(async () => {
+    if (!sessionId || installingFea) return;
+    setInstallingFea(true);
+    setError(null);
+    try {
+      const res = await sendJson(`/api/session/${encodeURIComponent(sessionId)}/sim`, { action: "install_fea" });
+      const body = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !body.ok) {
+        setError(body.error ?? "Failed to install optional FEA solver layer.");
+        return;
+      }
+      setInitTick((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstallingFea(false);
+    }
+  }, [sessionId, installingFea]);
+
+  const clearSolveState = useCallback(() => {
+    solveReqId.current++;
+    setResult(null);
+    setDecoded(null);
+    setForceScales([]);
+    setRoughPreview(false);
+    setSolving(false);
+    setError(null);
+  }, []);
 
   const runSolve = useCallback(
     async (sc: SimScenario, quality: SimQuality = "standard", isRough = false) => {
       if (!sessionId || !build || !feaAvailable) return;
       if (!sc.clamps.length || !sc.forces.length) {
-        solveReqId.current++;
-        setResult(null);
-        setDecoded(null);
-        setForceScales([]);
-        setSolving(false);
-        setRoughPreview(false);
-        setError(null);
+        clearSolveState();
         return;
       }
       const reqId = ++solveReqId.current;
@@ -148,6 +182,10 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
         const body = (await res.json()) as { ok: boolean; result?: SimResult; error?: string };
         if (solveReqId.current !== reqId) return;
         if (!body.ok || !body.result) {
+          setResult(null);
+          setDecoded(null);
+          setForceScales([]);
+          setRoughPreview(false);
           setError(body.error ?? "Simulation failed");
           return;
         }
@@ -157,12 +195,18 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
         setExaggerateFactor((prev) => (prev === 10 || !isRough ? body.result!.metrics.autoExaggerate : prev));
         setRoughPreview(isRough);
       } catch (e) {
-        if (solveReqId.current === reqId) setError(e instanceof Error ? e.message : String(e));
+        if (solveReqId.current === reqId) {
+          setResult(null);
+          setDecoded(null);
+          setForceScales([]);
+          setRoughPreview(false);
+          setError(e instanceof Error ? e.message : String(e));
+        }
       } finally {
         if (solveReqId.current === reqId) setSolving(false);
       }
     },
-    [sessionId, build, feaAvailable],
+    [sessionId, build, feaAvailable, clearSolveState],
   );
 
   const solveKey = useMemo(
@@ -212,16 +256,47 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
 
   const updateScenario = useCallback(
     (patch: Partial<SimScenario>) => {
+      if (patch.body !== undefined && patch.body !== scenario.body) setError(null);
       setScenarios((cur) =>
-        cur.map((sc) => (sc.id === scenario.id ? { ...sc, ...patch, ...(sc.declared ? { edited: true } : {}) } : sc)),
+        cur.map((sc) => {
+          if (sc.id !== scenario.id) return sc;
+          const bodyChanged = patch.body !== undefined && patch.body !== sc.body;
+          let printSettings = patch.printSettings ?? sc.printSettings;
+          if (bodyChanged && !patch.printSettings) {
+            const { layerNormal: _prevNormal, ...restPrint } = sc.printSettings;
+            const bodyNormal = defaults?.layerNormalsByBody?.[patch.body!];
+            printSettings = bodyNormal ? { ...restPrint, layerNormal: bodyNormal } : restPrint;
+          }
+          return {
+            ...sc,
+            ...patch,
+            printSettings,
+            ...(sc.declared ? { edited: true } : {}),
+          };
+        }),
       );
     },
-    [scenario.id],
+    [scenario.id, scenario.body, defaults],
+  );
+
+  const handleSelectScenario = useCallback(
+    (id: string) => {
+      if (id === activeId) return;
+      clearSolveState();
+      setActiveId(id);
+    },
+    [activeId, clearSolveState],
   );
 
   const handleSurfacePick = useCallback(
     (hit: SurfaceHit) => {
       if (!feaAvailable) return;
+      const hasItems = scenario.clamps.length > 0 || scenario.forces.length > 0;
+      if (hasItems && hit.face.body !== scenario.body) {
+        setError("Single-body FEA: place clamps and loads on the same part, or switch the simulated part above.");
+        return;
+      }
+      setError(null);
       if (tool === "clamp") {
         const idx = scenario.clamps.length + 1;
         const nextClamps = [
@@ -253,7 +328,7 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
         setTool("select");
       }
     },
-    [feaAvailable, tool, scenario.clamps, scenario.forces, updateScenario],
+    [feaAvailable, tool, scenario.body, scenario.clamps, scenario.forces, updateScenario],
   );
 
   const handleLiveScale = useCallback(
@@ -271,28 +346,29 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
 
   const handleCommitScale = useCallback(
     (forceId: string, newVector: Vec3) => {
+      const idx = scenario.forces.findIndex((f) => f.id === forceId);
+      if (idx >= 0 && result) {
+        const solvedMag = solvedForceMagnitude(scenario.forces[idx]!, idx, result);
+        if (solvedMag > 1e-6) {
+          const targetScale = vecLength(newVector) / solvedMag;
+          setForceScales((cur) => {
+            const next = cur.length === result.forces.length ? cur.slice() : result.forces.map(() => 1);
+            next[idx] = targetScale;
+            return next;
+          });
+        }
+      }
       updateScenario({
         forces: scenario.forces.map((f) => (f.id === forceId ? { ...f, vector: newVector } : f)),
       });
     },
-    [scenario.forces, updateScenario],
+    [scenario.forces, result, updateScenario],
   );
 
   const handleMoveForcePreview = useCallback(
     (forceId: string, hit: SurfaceHit) => {
       draggingMoveRef.current = true;
-      const nextForces = scenario.forces.map((f) => {
-        if (f.id !== forceId) return f;
-        const mag = vecLength(f.vector) || 50;
-        return {
-          ...f,
-          faceIds: undefined,
-          regions: undefined,
-          point: hit.point,
-          normal: hit.normal,
-          vector: defaultForceVector(hit.normal, mag),
-        };
-      });
+      const nextForces = scenario.forces.map((f) => (f.id === forceId ? moveForceAnchor(f, hit.point, hit.normal) : f));
       const previewScenario = { ...scenario, forces: nextForces, ...(scenario.declared ? { edited: true } : {}) };
       setScenarios((cur) => cur.map((sc) => (sc.id === scenario.id ? previewScenario : sc)));
       void runSolve(previewScenario, "fast", true);
@@ -303,18 +379,7 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
   const handleMoveForceCommit = useCallback(
     (forceId: string, hit: SurfaceHit) => {
       draggingMoveRef.current = false;
-      const nextForces = scenario.forces.map((f) => {
-        if (f.id !== forceId) return f;
-        const mag = vecLength(f.vector) || 50;
-        return {
-          ...f,
-          faceIds: undefined,
-          regions: undefined,
-          point: hit.point,
-          normal: hit.normal,
-          vector: defaultForceVector(hit.normal, mag),
-        };
-      });
+      const nextForces = scenario.forces.map((f) => (f.id === forceId ? moveForceAnchor(f, hit.point, hit.normal) : f));
       const committed = { ...scenario, forces: nextForces, ...(scenario.declared ? { edited: true } : {}) };
       setScenarios((cur) => cur.map((sc) => (sc.id === scenario.id ? committed : sc)));
       void runSolve(committed, "standard", false);
@@ -324,11 +389,34 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
 
   const handleUpdateForce = useCallback(
     (forceId: string, patch: Partial<SimForce>) => {
+      if (patch.vector && result) {
+        const idx = scenario.forces.findIndex((f) => f.id === forceId);
+        if (idx >= 0) {
+          const prev = scenario.forces[idx]!;
+          const solvedMag = solvedForceMagnitude(prev, idx, result);
+          const prevLen = vecLength(prev.vector);
+          const nextLen = vecLength(patch.vector);
+          if (solvedMag > 1e-6 && prevLen > 1e-6 && nextLen > 1e-6) {
+            const cos =
+              (prev.vector[0] * patch.vector[0] + prev.vector[1] * patch.vector[1] + prev.vector[2] * patch.vector[2]) /
+              (prevLen * nextLen);
+            if (Math.abs(cos) > 0.99) {
+              const curSign = (forceScales[idx] ?? 1) < 0 ? -1 : 1;
+              const nextScale = (cos < 0 ? -curSign : curSign) * (nextLen / solvedMag);
+              setForceScales((cur) => {
+                const next = cur.length === result.forces.length ? cur.slice() : result.forces.map(() => 1);
+                next[idx] = nextScale;
+                return next;
+              });
+            }
+          }
+        }
+      }
       updateScenario({
         forces: scenario.forces.map((f) => (f.id === forceId ? { ...f, ...patch } : f)),
       });
     },
-    [scenario.forces, updateScenario],
+    [scenario.forces, result, forceScales, updateScenario],
   );
 
   const handleRemoveForce = useCallback(
@@ -346,14 +434,16 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
   );
 
   const handleAddScenario = useCallback(() => {
+    clearSolveState();
     const fresh = makeEmptyScenario(scenarios.length, defaults);
     setScenarios((cur) => [...cur, fresh]);
     setActiveId(fresh.id);
     setTool("clamp");
-  }, [scenarios.length, defaults]);
+  }, [scenarios.length, defaults, clearSolveState]);
 
   const handleRemoveScenario = useCallback(
     (id: string) => {
+      if (activeId === id) clearSolveState();
       setScenarios((cur) => {
         const rest = cur.filter((s) => s.id !== id);
         if (!rest.length) {
@@ -365,7 +455,7 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
         return rest;
       });
     },
-    [activeId, defaults],
+    [activeId, defaults, clearSolveState],
   );
 
   const handleResetScenario = useCallback(() => {
@@ -397,10 +487,13 @@ export function useSimulation({ sessionId, build, active, viewport, onAsk }: Opt
 
   return {
     feaAvailable,
+    feaDesktop,
     feaHint,
+    installingFea,
+    handleInstallFea,
     scenarios,
     activeId,
-    setActiveId,
+    handleSelectScenario,
     scenario,
     tool,
     setTool,

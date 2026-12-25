@@ -89,10 +89,10 @@ MATERIAL_MECHANICAL = {
         "id": "PLA",
         "name": "PLA",
         "E_mpa": 3300.0,
-        "nu": 0.36,
+        "nu": 0.35,
         "yield_xy_mpa": 50.0,
         "yield_z_mpa": 26.0,
-        "shear_z_mpa": 20.0,
+        "shear_z_mpa": 18.0,
         "brittle": True,
         "sustained_factor": 0.50,
         "printed": True,
@@ -103,10 +103,10 @@ MATERIAL_MECHANICAL = {
         "id": "PETG",
         "name": "PETG",
         "E_mpa": 2100.0,
-        "nu": 0.38,
+        "nu": 0.37,
         "yield_xy_mpa": 42.0,
         "yield_z_mpa": 27.0,
-        "shear_z_mpa": 21.0,
+        "shear_z_mpa": 19.0,
         "brittle": False,
         "sustained_factor": 0.55,
         "printed": True,
@@ -117,10 +117,10 @@ MATERIAL_MECHANICAL = {
         "id": "ABS",
         "name": "ABS",
         "E_mpa": 2200.0,
-        "nu": 0.35,
+        "nu": 0.36,
         "yield_xy_mpa": 40.0,
         "yield_z_mpa": 22.0,
-        "shear_z_mpa": 18.0,
+        "shear_z_mpa": 16.0,
         "brittle": False,
         "sustained_factor": 0.60,
         "printed": True,
@@ -131,10 +131,10 @@ MATERIAL_MECHANICAL = {
         "id": "ASA",
         "name": "ASA",
         "E_mpa": 2150.0,
-        "nu": 0.35,
+        "nu": 0.36,
         "yield_xy_mpa": 42.0,
         "yield_z_mpa": 23.0,
-        "shear_z_mpa": 18.5,
+        "shear_z_mpa": 17.0,
         "brittle": False,
         "sustained_factor": 0.60,
         "printed": True,
@@ -145,10 +145,10 @@ MATERIAL_MECHANICAL = {
         "id": "PC-ABS",
         "name": "PC-ABS",
         "E_mpa": 2400.0,
-        "nu": 0.36,
+        "nu": 0.37,
         "yield_xy_mpa": 45.0,
         "yield_z_mpa": 27.0,
-        "shear_z_mpa": 21.0,
+        "shear_z_mpa": 19.0,
         "brittle": False,
         "sustained_factor": 0.62,
         "printed": True,
@@ -162,7 +162,7 @@ MATERIAL_MECHANICAL = {
         "nu": 0.39,
         "yield_xy_mpa": 55.0,
         "yield_z_mpa": 36.0,
-        "shear_z_mpa": 26.0,
+        "shear_z_mpa": 24.0,
         "brittle": False,
         "sustained_factor": 0.65,
         "printed": True,
@@ -176,7 +176,7 @@ MATERIAL_MECHANICAL = {
         "nu": 0.37,
         "yield_xy_mpa": 58.0,
         "yield_z_mpa": 30.0,
-        "shear_z_mpa": 24.0,
+        "shear_z_mpa": 21.0,
         "brittle": False,
         "sustained_factor": 0.65,
         "printed": True,
@@ -189,10 +189,10 @@ MATERIAL_MECHANICAL = {
         "E_mpa": 40.0,
         "nu": 0.48,
         "yield_xy_mpa": 25.0,
-        "yield_z_mpa": 18.0,
+        "yield_z_mpa": 20.0,
         "shear_z_mpa": 14.0,
         "brittle": False,
-        "sustained_factor": 0.40,
+        "sustained_factor": 0.50,
         "printed": True,
         "supported": False,
         "notes": "Elastomeric TPU undergoes large nonlinear hyperelastic strain and is out of scope for linear-elastic FEA.",
@@ -227,41 +227,52 @@ MATERIAL_MECHANICAL = {
     },
 }
 
+# Strict whole-token regexes (delimited by non-alphanumerics) so unknown polymers/metals
+# like PCTG, PCL, PP, PEEK, Titanium, or Transparent Resin never silently match a substring.
+_MECHANICAL_PATTERNS = (
+    # Check compound blends before constituent tokens so PC-ABS is not classified as PC or ABS.
+    (re.compile(r"(?<![A-Z0-9])PC[\s/_+-]*ABS(?![A-Z0-9])"), "PC-ABS"),
+    # Elastomers normalize to TPU (supported=False) so linear-elastic solvers refuse them explicitly.
+    (re.compile(r"(?<![A-Z0-9])(TPU(?:\d+[AD]?)?|TPE(?:\d+[AD]?)?|SILICONE|RUBBER|ELASTOMER|FLEX)(?![A-Z0-9])"), "TPU"),
+    (re.compile(r"(?<![A-Z0-9])PETG(?![A-Z0-9])"), "PETG"),
+    (re.compile(r"(?<![A-Z0-9])PLA(?![A-Z0-9])"), "PLA"),
+    (re.compile(r"(?<![A-Z0-9])ASA(?![A-Z0-9])"), "ASA"),
+    (re.compile(r"(?<![A-Z0-9])ABS(?![A-Z0-9])"), "ABS"),
+    (re.compile(r"(?<![A-Z0-9])(PA(?:\d+|HT)?|NYLON\d*)(?![A-Z0-9])"), "PA"),
+    (re.compile(r"(?<![A-Z0-9])(PC|POLYCARBONATE)(?![A-Z0-9])"), "PC"),
+    (re.compile(r"(?<![A-Z0-9])(ALUMINUM|ALUMINIUM|ALU|AL6061|AL7075|AL5052|6061|7075|5052)(?![A-Z0-9])"), "ALUMINUM"),
+    (re.compile(r"(?<![A-Z0-9])(STEEL|STAINLESS|304L?|316L?|1018|A36|4140)(?![A-Z0-9])"), "STEEL"),
+)
+
 
 def _normalize_mechanical_key(material):
-    raw = str(material or "PLA").upper().strip()
+    if not isinstance(material, str):
+        raise ValueError(
+            f"unsupported material {material!r}: expected a material name in {', '.join(MATERIAL_MECHANICAL.keys())}"
+        )
+    raw = material.upper().strip()
     if not raw:
-        return "PLA"
+        raise ValueError(
+            f"unsupported material {material!r}: supported materials are {', '.join(MATERIAL_MECHANICAL.keys())}"
+        )
     if raw in MATERIAL_MECHANICAL:
         return raw
-    # Check compound blends before constituent tokens so PC-ABS is not classified as PC or ABS.
-    if re.search(r"\bPC[\s/_-]*ABS\b", raw):
-        return "PC-ABS"
-    if re.search(r"\bTPU\b", raw) or raw.startswith("TPU"):
-        return "TPU"
-    if re.search(r"\bPETG\b", raw) or raw.startswith("PETG"):
-        return "PETG"
-    if re.search(r"\bPLA\b", raw) or raw.startswith("PLA"):
-        return "PLA"
-    if re.search(r"\bASA\b", raw) or raw.startswith("ASA"):
-        return "ASA"
-    if re.search(r"\bABS\b", raw) or raw.startswith("ABS"):
-        return "ABS"
-    if re.search(r"\b(PA\d*|NYLON)\b", raw) or raw.startswith("PA"):
-        return "PA"
-    if re.search(r"\b(PC|POLYCARBONATE)\b", raw) or raw.startswith("PC"):
-        return "PC"
-    if re.search(r"\b(ALUMINUM|ALUMINIUM|ALU|AL|6061|7075|5052)\b", raw):
+    if raw == "AL":
         return "ALUMINUM"
-    if re.search(r"\b(STEEL|STAINLESS|304|316|1018|A36)\b", raw):
-        return "STEEL"
-    return "PLA"
+    for pattern, key in _MECHANICAL_PATTERNS:
+        if pattern.search(raw):
+            return key
+    raise ValueError(
+        f"unsupported material {material!r}: supported materials are {', '.join(MATERIAL_MECHANICAL.keys())}"
+    )
 
 
 def material_mechanical(material="PLA"):
-    """Return structural mechanical properties for a printed filament or isotropic metal (`PLA`, `PETG`, `ABS`, `ASA`, `PC-ABS`, `PA`, `PC`, `TPU`, `ALUMINUM`, `STEEL`).
+    """Return structural mechanical properties for a supported filament or isotropic metal (`PLA`, `PETG`, `ABS`, `ASA`, `PC-ABS`, `PA`, `PC`, `TPU`, `ALUMINUM`, `STEEL`).
 
-    Normalizes family variants such as `'PETG-CF'` -> `'PETG'`, `'TPU 95A'` -> `'TPU'`, and `'6061'` -> `'ALUMINUM'`.
+    Uses strict whole-token matching for family variants such as `'PETG-CF'` -> `'PETG'`, `'PAHT-CF'` -> `'PA'`,
+    `'TPU 95A'` / `'TPE 85A'` / `'Silicone'` / `'Rubber'` -> `'TPU'` (`supported=False`), and `'6061-T6'` -> `'ALUMINUM'`.
+    Raises `ValueError` for unknown or unsupported materials (such as `'PCTG'`, `'PCL'`, `'PP'`, `'PEEK'`, `'Titanium'`, or `'Transparent Resin'`).
     Returns a dict with `id`, `name`, `E_mpa`, `nu`, `yield_xy_mpa`, `yield_z_mpa`, `shear_z_mpa`, `brittle`,
     `sustained_factor`, `printed`, `supported`, and `notes`.
     """

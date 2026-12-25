@@ -1,17 +1,19 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OK } from "../../commands/commands";
 import { getSession, mutateCode } from "../../document/session";
 import { streamMade } from "../../engine/build/outputs";
 import { cannotRender } from "../../engine/build/runner";
+import { ROOT } from "../../shared/env";
 import { decodeSimFields, evaluateLiveMetrics } from "../../ui/cad/sim/simMath";
 import { CHECK_LOAD } from "../checks/load";
 import { readMesh } from "../mesh/meshbin";
 import { buildMesh } from "../read";
 import { SIM_ROUTE } from "./routes";
-import { disposeFeaWorker, feaPythonUnder, FeaWorkerError, locateFeaPython, simInit, solveLoadSimulation } from "./worker";
+import { SIM_MATERIALS } from "./types";
+import { feaSetupHint, FeaWorkerError, simInit, solveLoadSimulation } from "./worker";
 
 /**
  * Structural load simulation backend tests: isolated FEA runtime discovery,
@@ -32,31 +34,115 @@ thickness = 5  # [3:0.5:12]
 beam = Pos(length / 2, 0, thickness / 2) * Box(length, width, thickness)
 beam.label = "beam"
 clamp(beam.faces().sort_by(Axis.X)[0], label="Wall root", case="Tip load")
-load(beam.faces().sort_by(Axis.X)[-1], (0, 0, -50), label="50 N downward", case="Tip load", max_deflection=15.0)
+load(beam.faces().sort_by(Axis.X)[-1], (0, 0, -50), label="50 N downward", case="Tip load", max_deflection=15.0, safety_factor=20.0)
 show(beam)
 `;
 
-afterAll(() => {
-  disposeFeaWorker();
-});
+/** Parse the `MATERIAL_MECHANICAL = { ... }` dict literal from `build123d/supports.py` without spawning Python. */
+function parseSupportsMaterialMechanical(): Record<
+  string,
+  {
+    id: string;
+    name: string;
+    E_mpa: number;
+    yield_xy_mpa: number;
+    yield_z_mpa: number | null;
+    shear_z_mpa: number | null;
+    printed: boolean;
+    supported: boolean;
+  }
+> {
+  const src = readFileSync(join(ROOT, "build123d", "supports.py"), "utf8");
+  const start = src.indexOf("MATERIAL_MECHANICAL = {");
+  if (start < 0) throw new Error("MATERIAL_MECHANICAL not found in build123d/supports.py");
+  const open = src.indexOf("{", start);
+  let depth = 0;
+  let end = -1;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  const pyDict = src
+    .slice(open, end)
+    .replace(/\bTrue\b/g, "true")
+    .replace(/\bFalse\b/g, "false")
+    .replace(/\bNone\b/g, "null")
+    .replace(/,(\s*[}\]])/g, "$1");
+  return JSON.parse(pyDict);
+}
+
+const HAS_FEA_INSTALL = existsSync(
+  join(ROOT, ".cache", "fea", ".installed"),
+);
 
 describe("FEA runtime discovery and HTTP request validation", () => {
-  it("locates an isolated .cache/fea install only when executable and .installed marker exist", () => {
+  it("locates an isolated .cache/fea install or desktop store fea layer only when executable and .installed marker exist", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fea-locate-"));
+    const home = join(dir, "desktop-home");
+    const dummyDoc = { id: "dummy", code: "", title: "", history: [], report: null } as unknown as Parameters<typeof simInit>[0];
+    vi.resetModules();
+    vi.doMock("../../shared/env", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../shared/env")>()),
+      ROOT: dir,
+    }));
+    vi.stubEnv("APP_DOCS", "");
+    vi.stubEnv("APP_DESKTOP", "");
     try {
-      expect(feaPythonUnder(dir, "linux")).toBeNull();
-      const binDir = join(dir, ".cache", "fea", "python", "bin");
-      mkdirSync(binDir, { recursive: true });
-      const py = join(binDir, "python3");
-      writeFileSync(py, "#!/bin/sh\nexit 0\n");
-      chmodSync(py, 0o755);
+      const { simInit: isolatedInit } = await import("./worker");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
+
+      const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
+      const binPath = join(dir, ".cache", "fea", "python", ...binRel);
+      mkdirSync(join(dir, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
+      writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
+      if (process.platform !== "win32") chmodSync(binPath, 0o755);
       // Still missing .installed marker.
-      expect(feaPythonUnder(dir, "linux")).toBeNull();
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
       writeFileSync(join(dir, ".cache", "fea", ".installed"), "ngsolve 6.2.2608\n");
-      const found = feaPythonUnder(dir, "linux");
-      expect(found?.bin).toContain("python3");
-      expect(found?.stamp).toBe("ngsolve 6.2.2608");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
+
+      // Remove checkout .cache/fea and verify desktop store discovery checks current.json's fea hash first.
+      rmSync(join(dir, ".cache", "fea"), { recursive: true, force: true });
+      vi.stubEnv("APP_DOCS", join(home, "documents"));
+      vi.stubEnv("APP_DESKTOP", "http://127.0.0.1:45555/desktop?key=test");
+      const missingDesktop = await isolatedInit(dummyDoc);
+      expect(missingDesktop.feaAvailable).toBe(false);
+      expect(missingDesktop.feaDesktop).toBe(true);
+      expect(missingDesktop.feaHint).toBe("The optional structural FEA solver layer is not installed yet.");
+
+      const feaHash = "deadbeef1234";
+      const storeBin = join(home, "store", "fea", feaHash, ".cache", "fea", "python", ...binRel);
+      mkdirSync(join(home, "store", "fea", feaHash, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), {
+        recursive: true,
+      });
+      writeFileSync(storeBin, "#!/bin/sh\nexit 0\n");
+      if (process.platform !== "win32") chmodSync(storeBin, 0o755);
+      writeFileSync(join(home, "store", "fea", feaHash, ".cache", "fea", ".installed"), "ngsolve desktop\n");
+      writeFileSync(
+        join(home, "store", "current.json"),
+        JSON.stringify({
+          schema: 1,
+          version: "1.0.0",
+          system: "linux-x64",
+          app: "aaaaaaaaaaaa",
+          shell: "bbbbbbbbbbbb",
+          node: "cccccccccccc",
+          engine: "dddddddddddd",
+          deps: "eeeeeeeeeeee",
+          fea: feaHash,
+        }),
+      );
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
     } finally {
+      vi.doUnmock("../../shared/env");
+      vi.unstubAllEnvs();
+      vi.resetModules();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -97,6 +183,46 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
     });
     expect(tooManyClamps.status).toBe(400);
+
+    const badSafetyFactor = await post({
+      body: 0,
+      clamps: [{ id: "c1", label: "Root", point: [0, 0, 0] }],
+      forces: [{ id: "f1", label: "Push", point: [10, 0, 0], vector: [0, 0, -10] }],
+      limits: { requiredSafetyFactor: -2 },
+    });
+    expect(badSafetyFactor.status).toBe(400);
+  });
+
+  it("keeps SIM_MATERIALS in exact field-for-field parity with build123d/supports.py MATERIAL_MECHANICAL", () => {
+    const pyCatalog = parseSupportsMaterialMechanical();
+    const supportedPy = Object.values(pyCatalog).filter((m) => m.supported);
+    expect(SIM_MATERIALS.map((m) => m.id)).toEqual(supportedPy.map((m) => m.id));
+    for (const mat of SIM_MATERIALS) {
+      const py = pyCatalog[mat.id];
+      expect(py, `missing ${mat.id} in supports.py`).toBeDefined();
+      expect(mat.name).toBe(py!.name);
+      expect(mat.E_mpa).toBe(py!.E_mpa);
+      expect(mat.yieldXyMpa).toBe(py!.yield_xy_mpa);
+      expect(mat.yieldZMpa).toBe(py!.yield_z_mpa);
+      expect(mat.shearZMpa).toBe(py!.shear_z_mpa);
+      expect(mat.printed).toBe(py!.printed);
+    }
+  });
+
+  it("reports a desktop-honest setup hint instead of pnpm setup:fea when running in packaged desktop mode", () => {
+    vi.stubEnv("APP_DESKTOP", "http://127.0.0.1:45555/desktop?key=test");
+    try {
+      expect(feaSetupHint()).toBe("The optional structural FEA solver layer is not installed yet.");
+      expect(feaSetupHint()).not.toContain("pnpm setup:fea");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    vi.stubEnv("APP_DESKTOP", "");
+    try {
+      expect(feaSetupHint()).toContain("pnpm setup:fea");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses TPU elastomer before spawning Python", async () => {
@@ -115,7 +241,7 @@ describe("FEA runtime discovery and HTTP request validation", () => {
   });
 });
 
-describe.skipIf(!!cannotRender() || !locateFeaPython())("load simulation (isolated Netgen + NGSolve P2 FEA)", () => {
+describe.skipIf(!!cannotRender() || !HAS_FEA_INSTALL)("load simulation (isolated Netgen + NGSolve P2 FEA)", () => {
   it("solves declared cantilever beam accurately, verifies reaction balance & Gauss-point superposition, caches factors, and runs advisory check_load", { timeout: 120_000 }, async () => {
     const doc = await getSession(`sim-beam-${Date.now()}`);
     const built = await mutateCode(doc, () => BEAM_WITH_LOADS, "build cantilever beam");
@@ -127,6 +253,7 @@ describe.skipIf(!!cannotRender() || !locateFeaPython())("load simulation (isolat
     expect(init.scenarios[0]!.name).toBe("Tip load");
     expect(init.scenarios[0]!.clamps).toHaveLength(1);
     expect(init.scenarios[0]!.forces).toHaveLength(1);
+    expect(init.scenarios[0]!.limits.requiredSafetyFactor).toBe(20);
 
     const sc = init.scenarios[0]!;
     const res = await solveLoadSimulation(doc, {
@@ -277,6 +404,7 @@ describe.skipIf(!!cannotRender() || !locateFeaPython())("load simulation (isolat
     expect(cmd.exit).toBe(OK);
     const out = cmd.lines.join("\n");
     expect(out).toContain("[Tip load]");
+    expect(out).toContain("below advisory target ratio 20x");
     expect(out).toContain("Reaction equilibrium:");
     expect(out).toContain("Print orientation interlayer ranking");
     expect(out).toContain("does not model printed walls/infill");
@@ -381,5 +509,30 @@ show(beam)
     expect(maxDispRelErr).toBeLessThan(0.01);
     expect(maxP995RelErr).toBeLessThan(0.01);
     expect(maxHotspotDriftMm).toBeLessThanOrEqual(elemH);
+  });
+
+  it("populates distinct per-body print layer normals in simInit.printDefaults.layerNormalsByBody", { timeout: 120_000 }, async () => {
+    const MULTI_BODY = `from build123d import *
+from ocp_vscode import show
+
+flat = Box(30, 10, 6)
+flat.label = "flat"
+side = Pos(40, 0, 0) * Box(30, 10, 6)
+side.label = "side"
+
+show(flat, side)
+
+def printed():
+    side.location = Pos(40, 0, 0) * Rot(0, 90, 0)
+`;
+    const doc = await getSession(`sim-multibody-${Date.now()}`);
+    const built = await mutateCode(doc, () => MULTI_BODY, "build multi-body printed pose");
+    expect(built.ok, built.ok ? "" : built.error).toBe(true);
+    const init = await simInit(doc);
+    const byBody = init.printDefaults.layerNormalsByBody;
+    expect(byBody).toBeDefined();
+    // Body 0 prints flat (not moved in printed(), so defaults to Z), while Body 1 is rotated 90 deg about Y (layer normal ~ X).
+    expect(byBody![0]).toBeUndefined();
+    expect(Math.abs(byBody![1]?.[0] ?? 0)).toBeGreaterThan(0.95);
   });
 });

@@ -859,33 +859,67 @@ show(rect)
     const { madeSaid } = await import("./poses");
     const code = `import json, math
 ${HEAD}
-# 1. Material mechanical single source of truth & family normalization.
+# 1. Material mechanical single source of truth, canonical constants & strict whole-token normalization.
 pla = material_mechanical("PLA")
 petg = material_mechanical("PETG-CF")
+abs_m = material_mechanical("ABS-GF")
+asa = material_mechanical("ASA-CF")
+pcabs = material_mechanical("PC/ABS")
+nylon = material_mechanical("PAHT-CF")
+pc = material_mechanical("Polycarbonate")
 tpu = material_mechanical("TPU 95A")
-alu = material_mechanical("6061")
-steel = material_mechanical("Mild Steel")
-pcabs = material_mechanical("PC-ABS")
-nylon = material_mechanical("PA6-CF")
-assert pla["id"] == "PLA" and pla["brittle"] is True and pla["supported"] is True and pla["sustained_factor"] == 0.5
-assert petg["id"] == "PETG" and petg["brittle"] is False and petg["yield_z_mpa"] > 0
-assert tpu["id"] == "TPU" and tpu["supported"] is False
+alu = material_mechanical("6061-T6")
+steel = material_mechanical("Stainless")
+assert pla["id"] == "PLA" and pla["nu"] == 0.35 and pla["shear_z_mpa"] == 18.0 and pla["brittle"] is True and pla["supported"] is True and pla["sustained_factor"] == 0.50
+assert petg["id"] == "PETG" and petg["nu"] == 0.37 and petg["yield_z_mpa"] == 27.0 and petg["shear_z_mpa"] == 19.0 and petg["brittle"] is False
+assert abs_m["id"] == "ABS" and abs_m["nu"] == 0.36 and abs_m["shear_z_mpa"] == 16.0
+assert asa["id"] == "ASA" and asa["nu"] == 0.36 and asa["shear_z_mpa"] == 17.0
+assert pcabs["id"] == "PC-ABS" and pcabs["nu"] == 0.37 and pcabs["shear_z_mpa"] == 19.0
+assert nylon["id"] == "PA" and nylon["nu"] == 0.39 and nylon["shear_z_mpa"] == 24.0
+assert pc["id"] == "PC" and pc["nu"] == 0.37 and pc["shear_z_mpa"] == 21.0
+assert tpu["id"] == "TPU" and tpu["yield_z_mpa"] == 20.0 and tpu["sustained_factor"] == 0.50 and tpu["supported"] is False
 assert alu["id"] == "ALUMINUM" and alu["printed"] is False and alu["yield_z_mpa"] is None and alu["shear_z_mpa"] is None
 assert steel["id"] == "STEEL" and steel["E_mpa"] == 200000.0 and steel["sustained_factor"] == 1.0
-assert pcabs["id"] == "PC-ABS" and nylon["id"] == "PA"
+
+for alias, expected_id in [
+    ("PLA+", "PLA"), ("PLA-CF", "PLA"), ("PETG", "PETG"), ("ABS", "ABS"), ("ASA", "ASA"),
+    ("PC-ABS", "PC-ABS"), ("PC-CF", "PC"), ("PA", "PA"), ("PA6", "PA"), ("PA12", "PA"),
+    ("PA6-CF", "PA"), ("Nylon", "PA"), ("TPU", "TPU"), ("TPE", "TPU"), ("TPE 85A", "TPU"),
+    ("Silicone", "TPU"), ("Rubber", "TPU"), ("Aluminum", "ALUMINUM"), ("Aluminium", "ALUMINUM"),
+    ("6061", "ALUMINUM"), ("7075", "ALUMINUM"), ("Steel", "STEEL"), ("Mild Steel", "STEEL"),
+    ("304", "STEEL"), ("316", "STEEL"),
+]:
+    assert material_mechanical(alias)["id"] == expected_id, (alias, expected_id)
+
+# Unsupported materials must raise ValueError rather than silently matching substrings or defaulting to PLA.
+for bad_mat in ("PCTG", "PCL", "Transparent Resin", "PP", "PEEK", "Titanium", ""):
+    try:
+        material_mechanical(bad_mat)
+        raise AssertionError(f"expected ValueError for unsupported material {bad_mat!r}")
+    except ValueError as exc:
+        assert "unsupported material" in str(exc).lower(), (bad_mat, exc)
 
 # 2. Cantilever beam (100 x 10 x 10 mm, 10 N end load): exact M = F*L = 1000 N*mm, sigma_bend = 6*F*L/(b*h^2) = 6.0 MPa.
 beam = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
 beam.label = "beam"
 st_x = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
 w = st_x.weakest
-assert w is not None and len(st_x.slices) == 15
+assert st_x.determinate is True and w is not None and len(st_x.slices) == 15
 assert abs(w["moment_nmm"] - 1000.0) / 1000.0 < 0.01, w
 assert abs(w["tension_mpa"] - 6.0) / 6.0 < 0.01, w
+assert abs(w["torsion_shear_mpa"]) < 1e-6, w
 assert abs(w["shear_mpa"] - 0.1) < 1e-3, w
 expected_idx = math.hypot(w["tension_mpa"] / pla["yield_z_mpa"], w["shear_mpa"] / pla["shear_z_mpa"])
 assert abs(w["interaction_index"] - expected_idx) < 1e-3, (w["interaction_index"], expected_idx)
 assert "Solver-free solid-section beam statics estimate" in st_x.assumption
+
+# Elastomers (TPU / TPE) must be explicitly refused by layer_statics instead of running as linear elastic.
+for elastomer in ("TPU", "TPU 95A", "TPE", "TPE 85A"):
+    try:
+        layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", material=elastomer)
+        raise AssertionError(f"expected ValueError for elastomer {elastomer!r}")
+    except ValueError as exc:
+        assert "unsupported material" in str(exc).lower(), (elastomer, exc)
 
 # Sustained creep knockdown doubles PLA interaction index (sustained_factor = 0.50).
 st_sust = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA", sustained=True)
@@ -895,14 +929,75 @@ assert abs(st_sust.weakest["interaction_index"] - 2.0 * w["interaction_index"]) 
 st_auto = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), axis="x", samples=15, material="PLA")
 assert abs(st_auto.weakest["tension_mpa"] - w["tension_mpa"]) < 0.05
 
-# Orientation ranking identifies that printing flat (z or y) avoids cross-layer bending tension (unlike x).
-assert [o["axis"] for o in st_x.orientations][-1] == "x"
-assert st_x.orientations[0]["recommended"] is True and st_x.orientations[0]["axis"] in ("y", "z")
-assert st_x.orientations[0]["interaction_index"] < w["interaction_index"] * 0.1
+# Coplanar axes (y and z share coordinate 0 with clamp and load) are marked indeterminate and never win with a fake 0.0.
+by_ax = {o["axis"]: o for o in st_x.orientations}
+assert by_ax["x"]["determinate"] is True and by_ax["x"]["recommended"] is True
+assert by_ax["y"]["determinate"] is False and by_ax["y"]["interaction_index"] is None and by_ax["y"]["recommended"] is False
+assert by_ax["z"]["determinate"] is False and by_ax["z"]["interaction_index"] is None and by_ax["z"]["recommended"] is False
 # JSON-serializable to_dict()
 assert json.loads(json.dumps(st_x.to_dict()))["weakest"]["tension_mpa"] == w["tension_mpa"]
 
-# 3. Asymmetric T-beam: signed bending tension flips cleanly between top flange and bottom stem tip.
+# Multi-axis determinate L-bracket: both x and z separate clamp from load; stronger axis wins while coplanar y stays indeterminate.
+l_bracket = (
+    Box(20, 10, 50, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 40) * Box(70, 10, 10, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+st_l = layer_statics(l_bracket, load_point=(70, 0, 45), force=(0, 0, -20), clamp_point=(10, 0, 0), axis="z", samples=10, material="PLA")
+l_by_ax = {o["axis"]: o for o in st_l.orientations}
+assert l_by_ax["x"]["determinate"] is True and l_by_ax["z"]["determinate"] is True
+assert l_by_ax["y"]["determinate"] is False and l_by_ax["y"]["interaction_index"] is None and l_by_ax["y"]["recommended"] is False
+assert l_by_ax["z"]["interaction_index"] < l_by_ax["x"]["interaction_index"]
+assert st_l.orientations[0]["axis"] == "z" and st_l.orientations[0]["recommended"] is True
+
+# 3. Pure torsion on a dia-10 rod (R=5, L=50, 3000 N*mm couple): exact tau = T*R/J = 15.2789 MPa despite net F == 0.
+rod = Cylinder(5, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+st_tor = layer_statics(
+    rod,
+    loads=[((0, 5, 50), (300, 0, 0)), ((0, -5, 50), (-300, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=10,
+    material="PLA",
+)
+wt = st_tor.weakest
+expected_tau = 3000.0 * 5.0 / (math.pi * 10.0**4 / 32.0)
+assert st_tor.determinate is True and wt is not None
+assert abs(abs(wt["torsion_nmm"]) - 3000.0) < 1e-2, wt
+assert abs(wt["torsion_shear_mpa"] - expected_tau) / expected_tau < 1e-3, wt
+assert abs(wt["shear_mpa"] - expected_tau) / expected_tau < 1e-3, wt
+assert abs(wt["interaction_index"] - expected_tau / pla["shear_z_mpa"]) < 1e-3, wt
+
+# 4. Portal frame: two feet at z=0, 100 N sideways at top rail -> non-zero stress along z; straddled x & coplanar y are indeterminate.
+portal = (
+    Pos(-30, 0, 0) * Box(10, 10, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(30, 0, 0) * Box(10, 10, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 30) * Box(70, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+portal_feet = portal.faces().group_by(Axis.Z)[0]
+portal_top = portal.faces().sort_by(Axis.Z)[-1]
+clamp(portal_feet[0], label="Left foot", case="Portal")
+clamp(portal_feet[1], label="Right foot", case="Portal")
+load(portal_top, (100, 0, 0), label="Sideways 100N", case="Portal")
+st_portal = layer_statics(portal, case="Portal", axis="z", samples=10, material="PLA")
+assert st_portal.determinate is True and st_portal.weakest is not None and len(st_portal.clamp_points) == 2
+assert st_portal.weakest["tension_mpa"] > 0.5 and st_portal.weakest["shear_mpa"] >= 0.49
+assert st_portal.weakest["interaction_index"] > 0.03, st_portal.weakest
+p_by_ax = {o["axis"]: o for o in st_portal.orientations}
+assert p_by_ax["z"]["determinate"] is True and p_by_ax["z"]["recommended"] is True
+assert p_by_ax["x"]["determinate"] is False and p_by_ax["x"]["interaction_index"] is None and p_by_ax["x"]["recommended"] is False
+assert p_by_ax["y"]["determinate"] is False and p_by_ax["y"]["interaction_index"] is None and p_by_ax["y"]["recommended"] is False
+
+# Explicit multi-clamp list gives the same portal determinacy, and asking for an indeterminate axis reports determinate=False.
+st_portal_x = layer_statics(portal, load_point=(0, 0, 40), force=(100, 0, 0), clamp_point=[(-30, 0, 0), (30, 0, 0)], axis="x", samples=10)
+assert st_portal_x.determinate is False and st_portal_x.weakest is None and st_portal_x.orientations[0]["axis"] == "z"
+
+# Fully indeterminate setup (clamps straddle load on x, coplanar on y and z): no axis recommended, emits warning.
+st_indet = layer_statics(beam, load_point=(50, 0, 0), force=(0, 0, -10), clamp_point=[(0, 0, 0), (100, 0, 0)], axis="x", samples=5)
+assert st_indet.determinate is False and st_indet.weakest is None
+assert all(o["determinate"] is False and o["interaction_index"] is None and o["recommended"] is False for o in st_indet.orientations)
+assert len(st_indet.warnings) >= 1
+
+# 5. Asymmetric T-beam: signed bending tension flips cleanly between top flange and bottom stem tip.
 t_beam = (
     Box(100, 20, 4, align=(Align.MIN, Align.CENTER, Align.MAX))
     + Pos(0, 0, -4) * Box(100, 4, 16, align=(Align.MIN, Align.CENTER, Align.MAX))
@@ -912,13 +1007,19 @@ st_up = layer_statics(t_beam, load_point=(100, 0, -4), force=(0, 0, 10), clamp_p
 # Top flange is closer to centroid than bottom stem tip, so upward load puts the far stem tip in much higher tension.
 assert st_up.weakest["tension_mpa"] > st_down.weakest["tension_mpa"] * 2.0, (st_down.weakest, st_up.weakest)
 
-# 4. clamp() and load() marks return target unchanged, drive layer_statics(case=...), serialize into MADE.loadCases, and warn on empty target.
+# 6. clamp() and load() marks return target unchanged, drive layer_statics(case=...), serialize into MADE.loadCases, and warn on empty target.
 wall_face = beam.faces().sort_by(Axis.X)[0]
 tip_face = beam.faces().sort_by(Axis.X)[-1]
 assert clamp(wall_face, label="Wall mount", case="Shelf") is wall_face
 assert load(tip_face, (0, 0, -10), label="Tip load", case="Shelf", max_deflection=1.5, safety_factor=2.0, sustained=True, material="PETG") is tip_face
 st_case = layer_statics(beam, case="Shelf", axis="x", samples=10, material="PLA")
 assert abs(st_case.weakest["tension_mpa"] - 6.0) / 6.0 < 0.01
+
+# Scalar load on opposing faces emits opposing inward force vectors summing to (0, 0, 0); coplanar faces stay a single entry.
+top_face = beam.faces().sort_by(Axis.Z)[-1]
+bot_face = beam.faces().sort_by(Axis.Z)[0]
+load([top_face, bot_face], 50.0, label="Squeeze", case="Squeeze", radius=4.0, safety_factor=2.5, part="beam")
+load([portal_feet[0], portal_feet[1]], 40.0, label="Coplanar", case="Coplanar", part="beam")
 
 screw1 = Pos(5, 0, 5) * Cylinder(2, 6)
 screw1.bought = "after"
@@ -945,7 +1046,7 @@ show(screw1, screw2, beam)
     expect(kept?.made).toBeDefined();
     // STEP order has [screw1(0), screw2(1), beam(2)]; viewport held order puts printed beam first -> [2, 0, 1].
     expect(kept?.made.stepOrder).toEqual([2, 0, 1]);
-    expect(kept?.made.loadCases).toHaveLength(3);
+    expect(kept?.made.loadCases).toHaveLength(6);
 
     const shelf = kept!.made.loadCases!.find((c) => c.name === "Shelf")!;
     expect(shelf.body).toBe(0);
@@ -960,6 +1061,21 @@ show(screw1, screw2, beam)
     expect(shelf.sustained).toBe(true);
     expect(shelf.material).toBe("PETG");
 
+    const squeeze = kept!.made.loadCases!.find((c) => c.name === "Squeeze")!;
+    expect(squeeze.forces).toHaveLength(2);
+    expect(squeeze.forces[0]!.vector).toEqual([0, 0, -50]);
+    expect(squeeze.forces[1]!.vector).toEqual([0, 0, 50]);
+    expect(squeeze.forces[0]!.radius).toBe(4);
+    expect(squeeze.forces[1]!.radius).toBe(4);
+    expect(squeeze.requiredSafetyFactor).toBe(2.5);
+    const netSqueeze = [0, 1, 2].map((i) => squeeze.forces[0]!.vector[i]! + squeeze.forces[1]!.vector[i]!);
+    expect(netSqueeze).toEqual([0, 0, 0]);
+
+    const coplanar = kept!.made.loadCases!.find((c) => c.name === "Coplanar")!;
+    expect(coplanar.forces).toHaveLength(1);
+    expect(coplanar.forces[0]!.regions).toHaveLength(2);
+    expect(coplanar.forces[0]!.vector).toEqual([0, 0, 40]);
+
     const contact = kept!.made.loadCases!.find((c) => c.name === "Contact")!;
     expect(contact.body).toBe(0);
     expect(contact.clamps[0]!.regions).toHaveLength(2);
@@ -973,6 +1089,7 @@ show(screw1, screw2, beam)
       .map((l) => (JSON.parse(l.slice("WARNING: ".length)) as { message: string }).message);
     expect(warnings.some((w) => w.includes("clamp(Empty clamp): target matched no faces or geometry"))).toBe(true);
     expect(warnings.some((w) => w.includes("load(Empty load): target matched no faces or geometry"))).toBe(true);
+    expect(warnings.some((w) => w.includes("layer_statics: no coordinate axis cleanly separates clamps from loads"))).toBe(true);
 
     const echoes = ran.stderr
       .split("\n")
@@ -981,6 +1098,6 @@ show(screw1, screw2, beam)
     const staticsEcho = echoes.find((e) => e.name === "statics")?.value ?? "";
     expect(staticsEcho).toContain("layer_statics(axis=x, PLA):");
     expect(staticsEcho).toMatch(/tension 5\.99\d+ MPa/);
-    expect(staticsEcho).toContain("best axis: z");
+    expect(staticsEcho).toContain("best axis: x");
   });
 });

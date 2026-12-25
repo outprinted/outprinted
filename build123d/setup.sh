@@ -27,8 +27,8 @@ BUILD123D_VER=$(sed -n 's/^build123d==\([^[:space:]\\]*\).*/\1/p' build123d/requ
 LOCK_HASH=$(sha256sum < build123d/requirements.lock | cut -c1-12)
 STUBS_HASH=$(find build123d/stubs -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; done | sha256sum | cut -c1-12)
 FONTS_HASH=$(sha256sum < build123d/fonts.pin | cut -c1-12)
-# docs.py documents the runner's query, size, link, support, physics, and assembly helpers by their docstrings.
-DOCS_HASH=$(cat build123d/docs.py build123d/queries.py build123d/sizes.py build123d/links.py build123d/supports.py build123d/physics.py build123d/assembly.py | sha256sum | cut -c1-12)
+# docs.py documents the runner's query, size, link, support, load, physics, and assembly helpers by their docstrings.
+DOCS_HASH=$(cat build123d/docs.py build123d/queries.py build123d/sizes.py build123d/links.py build123d/supports.py build123d/loads.py build123d/physics.py build123d/assembly.py | sha256sum | cut -c1-12)
 PY_STAMP="$PYTHON_HASH $LOCK_HASH $STUBS_HASH $PLATFORM"
 DOCS_STAMP="$PY_STAMP $DOCS_HASH"
 INSTALLED="build123d $BUILD123D_VER, python $PYTHON_VER, packages $LOCK_HASH, fonts $FONTS_HASH, system $PLATFORM"

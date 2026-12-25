@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, HandIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
+import { ActivityIcon, CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, HandIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { useUndo } from "@platform/ui/undo.tsx";
 import { cn } from "@platform/ui/utils.ts";
@@ -27,6 +27,9 @@ import { matchesPart, setHoveredPart, useFocusPartAsked, useHoveredPart, type Pa
 import { PartsTree } from "./PartsTree";
 import { PhysicsInspectorPanel, PhysicsStageOverlays } from "./physics/PhysicsHud";
 import { usePhysics } from "./physics/usePhysics";
+import { SimAnnotations } from "./sim/SimAnnotations";
+import { SimResultsPanel, SimStageOverlays } from "./sim/SimHud";
+import { useSimulation } from "./sim/useSimulation";
 import { useTellPicked } from "./picked";
 import { billQuery, slicesQuery } from "./print/job";
 import { useOnHand } from "./print/BoughtParts";
@@ -140,6 +143,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const [fitMapStats, setFitMapStats] = useState<FitMapStats | null>(null);
   const fitShown = useMemo(() => fitMapStats && fitTold(fitMapStats), [fitMapStats]);
   const [bedPose, setBedPose] = useState(false);
+  const [simOn, setSimOn] = useState(false);
+  const [simResultsOpen, setSimResultsOpen] = useState(true);
   const [ortho, setOrthoState] = useState(false);
   const fitMapReq = useRef(0);
   const bedPoseReq = useRef(0);
@@ -410,6 +415,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     setFitMapStats(null);
     setFitMapLoading(false);
     setBedPose(false);
+    setSimOn(false);
   }, [sessionId]);
   useEffect(() => {
     if (!view?.hasPrintedPose && bedPose) setBedPose(false);
@@ -527,6 +533,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const waiting = building || rendering;
   const showBottomLeft =
     !onStage &&
+    !simOn &&
     ((!refused && built && mode !== "draw" && (!!hoveredEntry || (!treeOpen && hiddenIds.size > 0) || (readinessOn && parts.length > 0) || (fitMapOn && (!!fitMapStats || fitMapLoading)))) ||
       (own && mode === "select" && selected.length > 0) ||
       mode === "measure");
@@ -543,6 +550,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     }),
   ];
 
+  const printedParts = useMemo(() => parts.filter((p) => p.kind === "printed"), [parts]);
+
   const physics = usePhysics({
     sessionId,
     build: view?.build ?? null,
@@ -551,9 +560,18 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     onExit: () => undefined,
   });
 
+  const sim = useSimulation({
+    sessionId,
+    build: view?.build,
+    active: simOn && !refused && !onStage,
+    viewport,
+    onAsk: (words) => ask({ words }),
+  });
+
   const switchTryIt = () => {
     if (!physics.active) {
       // Turn off mutually exclusive lenses and turn on Hardware when the assembly has bought context parts.
+      setSimOn(false);
       setReadinessOn(false);
       setXrayOn(false);
       if (fitMapOn) void switchFitMap(false);
@@ -565,6 +583,21 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
       if (view?.panel.hardware && !hardwareOn) setHardware(true);
     }
     physics.toggle();
+  };
+
+  const switchStressTest = () => {
+    if (!simOn) {
+      if (physics.active) physics.close();
+      setReadinessOn(false);
+      setXrayOn(false);
+      if (fitMapOn) void switchFitMap(false);
+      if (bedPose) void switchBedPose(false);
+      setTreeOpen(false);
+      setHiddenIds(new Set());
+      setMode("select");
+      setSimResultsOpen(true);
+    }
+    setSimOn((v) => !v);
   };
 
   return {
@@ -606,9 +639,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                   }
                 : undefined
             }
-            onHoverBody={parts.length && !physics.active ? setHoveredBody : undefined}
+            onSimPick={simOn && (sim.tool === "clamp" || sim.tool === "force") ? sim.handleSurfacePick : undefined}
+            onHoverBody={parts.length && !physics.active && !simOn ? setHoveredBody : undefined}
             onBodyContextMenu={
-              parts.length && !physics.active
+              parts.length && !physics.active && !simOn
                 ? (body, pos) => {
                     const part = bodyToPart.get(body);
                     if (!part || !pane) return;
@@ -620,13 +654,16 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           />
         )}
 
-        {sessionId && !refused && !onStage && built && mode === "select" && !physics.active && <Handles sessionId={sessionId} viewport={viewport} />}
+        {sessionId && !refused && !onStage && built && mode === "select" && !physics.active && !simOn && <Handles sessionId={sessionId} viewport={viewport} />}
 
         <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-2 p-2", (refused || onStage) && "hidden")}>
           <ViewportToolbar
             mode={mode}
             onMode={(m) => {
-              if (m !== "select" && physics.active) physics.close();
+              if (m !== "select") {
+                if (physics.active) physics.close();
+                if (simOn) setSimOn(false);
+              }
               setMode(m);
             }}
             section={section}
@@ -646,12 +683,12 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             boundary={pane}
             // Of the build on screen, the last good one where the latest edit did not build: its own views go on working (the view's panel and CAD's routes are of it).
             has={{
-              explode: built && explodes && !physics.active,
-              speed: built && playOffered(view?.motions) && !physics.active,
-              motion: built && (view?.motions?.length ?? 0) > 1 && !physics.active,
+              explode: built && explodes && !physics.active && !simOn,
+              speed: built && playOffered(view?.motions) && !physics.active && !simOn,
+              motion: built && (view?.motions?.length ?? 0) > 1 && !physics.active && !simOn,
             }}
             controls={
-              sessionId && onScreen && !physics.active
+              sessionId && onScreen && !physics.active && !simOn
                 ? (room) => (
                     <>
                       <HardwareControl available={!!view?.panel.hardware} on={hardwareOn} state={hardwareState} busy={waiting} onChange={setHardware} compact={room.compact} />
@@ -676,7 +713,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                 data-testid="viewport-lens-bar"
                 className="pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border-strong bg-surface/95 p-1 shadow-lg shadow-black/30 backdrop-blur"
               >
-                {!physics.active && (
+                {!physics.active && !simOn && (
                   <>
                     <Button
                       size="xs"
@@ -698,6 +735,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                     aria-checked={readinessOn}
                     onClick={() => {
                       if (physics.active) physics.close();
+                      if (simOn) setSimOn(false);
                       switchReadiness(!readinessOn);
                     }}
                     title="Color each part by build readiness — Have, Shipping, To buy, Printed, and To print"
@@ -715,6 +753,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                     aria-checked={xrayOn}
                     onClick={() => {
                       if (physics.active) physics.close();
+                      if (simOn) setSimOn(false);
                       switchXray(!xrayOn);
                     }}
                     title="Make printed shells translucent so internal cavities and bought hardware show through"
@@ -734,6 +773,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       data-testid="lens-fit-map"
                       onClick={() => {
                         if (physics.active) physics.close();
+                        if (simOn) setSimOn(false);
                         switchFitMap(!fitMapOn);
                       }}
                       title="Color printed surfaces by exact signed clearance to bought hardware (red interfering, amber touching, green close fit, blue clear)"
@@ -766,8 +806,28 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                       </span>
                     ) : null}
                   </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={simOn}
+                    data-testid="lens-stress-test"
+                    onClick={switchStressTest}
+                    title="Run interactive quadratic-tet linear-elastic FEA stress and deflection analysis"
+                    className={cn(
+                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
+                      simOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
+                    )}
+                  >
+                    <ActivityIcon className="size-3.5" />
+                    Stress test
+                    {view?.loadCases ? (
+                      <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
+                        {view.loadCases}
+                      </span>
+                    ) : null}
+                  </button>
                 </div>
-                {view?.hasPrintedPose && !physics.active && (
+                {view?.hasPrintedPose && !physics.active && !simOn && (
                   <>
                     <span className="h-4 w-px bg-border" aria-hidden />
                     <Button
@@ -785,7 +845,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
                 )}
               </div>
 
-              {treeOpen && !physics.active && (
+              {treeOpen && !physics.active && !simOn && (
                 <PartsTree
                   parts={parts}
                   hiddenIds={hiddenIds}
@@ -1155,6 +1215,44 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             onClose={physics.close}
           />
         )}
+        {simOn && !onStage && !refused && (
+          <>
+            <SimAnnotations
+              viewport={viewport}
+              scenario={sim.scenario}
+              result={sim.result}
+              live={sim.live}
+              forceScales={sim.forceScales}
+              exaggerate={sim.exaggerateOn ? sim.exaggerateFactor : 1}
+              onLiveScale={sim.handleLiveScale}
+              onCommitScale={sim.handleCommitScale}
+              onMoveForcePreview={sim.handleMoveForcePreview}
+              onMoveForceCommit={sim.handleMoveForceCommit}
+              onUpdateForce={sim.handleUpdateForce}
+              onRemoveForce={sim.handleRemoveForce}
+              onRemoveClamp={sim.handleRemoveClamp}
+            />
+            <SimStageOverlays
+              scenarios={sim.scenarios}
+              activeId={sim.activeId}
+              scenario={sim.scenario}
+              printedParts={printedParts}
+              feaAvailable={sim.feaAvailable}
+              tool={sim.tool}
+              onTool={sim.setTool}
+              onSelectScenario={sim.setActiveId}
+              onAddScenario={sim.handleAddScenario}
+              onRemoveScenario={sim.handleRemoveScenario}
+              onUpdateScenario={sim.updateScenario}
+              onResetScenario={sim.handleResetScenario}
+              hasResult={!!sim.result}
+              resultsOpen={simResultsOpen}
+              onToggleResults={() => setSimResultsOpen((v) => !v)}
+              onStrengthen={sim.handleStrengthen}
+              onClose={() => setSimOn(false)}
+            />
+          </>
+        )}
       </div>
 
       {physics.active && physics.panelOpen && !onStage && !refused && (
@@ -1179,9 +1277,30 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           onCollapse={() => physics.setPanelOpen(false)}
         />
       )}
+
+      {simOn && simResultsOpen && !onStage && !refused && (
+        <SimResultsPanel
+          scenario={sim.scenario}
+          onUpdateScenario={sim.updateScenario}
+          feaAvailable={sim.feaAvailable}
+          feaHint={sim.feaHint}
+          result={sim.result}
+          live={sim.live}
+          solving={sim.solving}
+          roughPreview={sim.roughPreview}
+          error={sim.error}
+          exaggerateOn={sim.exaggerateOn}
+          exaggerateFactor={sim.exaggerateFactor}
+          onToggleExaggerate={sim.setExaggerateOn}
+          onExaggerateFactor={sim.setExaggerateFactor}
+          onFindWeakPoint={sim.handleFindWeakPoint}
+          onExplain={sim.handleExplain}
+          onCollapse={() => setSimResultsOpen(false)}
+        />
+      )}
       </div>
     ),
-    fullStage: physics.active,
+    fullStage: physics.active || simOn,
     drawing: mode === "draw" || inkVisible,
     savedDrawings: (view?.drawings?.length ?? 0) > 0,
     pointing: {

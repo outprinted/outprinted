@@ -23,6 +23,7 @@
     "setup:engine": "bash engine/setup.sh",
     "setup:orca": "bash scripts/orcaslicer/setup.sh",
     "setup:build123d": "bash build123d/setup.sh",
+    "setup:fea": "bash build123d/fea/setup.sh",
     "pack:runtime": "pnpm --dir apps/product pack:runtime",
     "pack:command": "pnpm --dir apps/product pack:command",
     "write:plugin": "pnpm --dir apps/product write:plugin",

@@ -8,7 +8,7 @@ import { feedOf, notThere, readManifest } from "./feed.ts";
 import { envValue } from "./home.ts";
 import { installerBrand, writeInstallers } from "./installers.ts";
 import type { Descriptor } from "./layers.ts";
-import { type Artifact, type ReleaseManifest, sha256File, type System, type SystemArtifacts, SYSTEMS, allArtifacts } from "./manifest.ts";
+import { type Artifact, type ReleaseManifest, type RequiredSystemLayer, sha256File, type System, type SystemArtifacts, SYSTEMS, allArtifacts } from "./manifest.ts";
 import { checkManifestDir, KEYS, PRIVATE_KEY, PUBLIC_KEY, signManifestDir } from "./signing.ts";
 
 /**
@@ -34,7 +34,7 @@ const APP = join(SOURCE.root, SOURCE.app);
 const S3_CONFIG = join(KEYS, "s3.json");
 const PART_SIZE = 32 * 1024 * 1024;
 
-type LayerSlot = keyof SystemArtifacts;
+type LayerSlot = RequiredSystemLayer;
 const SLOTS: readonly LayerSlot[] = ["shell", "node", "engine", "deps"];
 
 interface ReleasePlan {

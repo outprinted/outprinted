@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { Plugin } from "rolldown";
 
 import type { ShellSource } from "./electronPin.ts";
-import type { System, SystemArtifacts } from "./manifest.ts";
+import type { RequiredSystemLayer, System } from "./manifest.ts";
 
 /**
  * What an app's release module exports, which build.ts, try-report.ts and
@@ -17,7 +17,7 @@ import type { System, SystemArtifacts } from "./manifest.ts";
 export interface AppRelease {
   readonly SOURCE: ShellSource;
   readonly VERSION: string;
-  readonly computeSystemHashes: (system: System) => Promise<Record<keyof SystemArtifacts, string>>;
+  readonly computeSystemHashes: (system: System) => Promise<Record<RequiredSystemLayer, string>>;
   readonly stageSources: (out: string, version: string) => Promise<readonly unknown[]>;
 }
 

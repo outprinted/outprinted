@@ -5,6 +5,7 @@ import { compose, IDENTITY, inverse, type Moments } from "../moves";
 import type { MarkedBought } from "../print/bom/types";
 import type { MotionRange } from "../shared";
 import type { DeclaredPhysics } from "../physics/types";
+import type { DeclaredLoadCase } from "../sim/types";
 
 /**
  * Per-solid rigid transforms (`3×4` row-major matrices in mm, indexed by solid
@@ -46,6 +47,8 @@ export interface Made {
   bought: number;
   /** Solid names in build order (printed first, bought last), matching viewport body indices: of a solid set in a piece of several, the piece's. */
   names?: string[];
+  /** Mapping from viewport body index `h` (printed first, bought last) to STEP solid index `k = stepOrder[h]`. */
+  stepOrder?: number[];
   /** The label of its own each printed solid has in a piece of several (`one_piece`), by its place, where any has one. */
   labels?: Array<string | null>;
   /** BOM names for each bought solid in build order, matching `Bought.name`. */
@@ -76,6 +79,8 @@ export interface Made {
   pauses?: number[];
   /** Per-solid exact mass/inertia and explicit MuJoCo rigid bodies, joints, props, and trials. */
   physics?: DeclaredPhysics;
+  /** Structural load cases declared via `clamp()` and `load()` for `check_load` and the simulation viewport. */
+  loadCases?: DeclaredLoadCase[];
 }
 
 /** The printed solids that are no part of what is made, by their places: the supports made with it and its pause blanks. */

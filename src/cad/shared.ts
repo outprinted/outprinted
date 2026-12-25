@@ -217,6 +217,8 @@ export interface CadView extends DocumentView {
   hasPrintedPose?: boolean;
   /** Number of declared MuJoCo physics trials in main.py (0/omitted when single-solid zero-config). */
   physicsTrials?: number;
+  /** Number of declared structural FEA load cases (`clamp()`/`load()`) in main.py. */
+  loadCases?: number;
   /** The drawings on the part, oldest first, the document's whatever the version (drawings.ts; CAD's key, drawn.ts); none for none. */
   drawings?: Drawing[];
 }

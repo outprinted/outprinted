@@ -1,4 +1,5 @@
 import { LIBRARY_DOCS } from "../cad/build123d/libdocs";
+import { CHECK_LOAD } from "../cad/checks/load";
 import { CHECK_MOTION } from "../cad/checks/motion";
 import { CHECK_PARAMS } from "../cad/checks/parameters";
 import { CHECK_PHYSICS } from "../cad/checks/physics";
@@ -23,6 +24,7 @@ export function allCommands(): Record<string, Command> {
     check_params: CHECK_PARAMS,
     check_motion: CHECK_MOTION,
     check_physics: CHECK_PHYSICS,
+    check_load: CHECK_LOAD,
     check_print: CHECK_PRINT,
     test_print: TEST_PRINT,
     send_print: SEND_PRINT,

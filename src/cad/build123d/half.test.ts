@@ -763,4 +763,224 @@ show(plate)
       "ImportError: TopTools_IndexedMapOfShape is IndexedMap_TopoDS_Shape in OCP 8, which has OpenCascade's collections in OCP.collections, named by their template: `from OCP.collections import IndexedMap_TopoDS_Shape`",
     ]);
   });
+
+  it("computes exact section_info moments, principal axes, and section moduli on rectangles, tubes, L-sections, multi-face sections, and rotated planes", { timeout: 120_000 }, async () => {
+    const code = `import math
+${HEAD}
+# 1. Offset rectangle (b=20 along X, h=10 along Y) on axis="z", plus positive offset on axis="y".
+rect = Pos(7, -3, 15) * Box(20, 10, 30)
+sr = section_info(rect, 15, axis="z")
+assert not sr.empty and sr.faces == 1
+assert abs(sr.area - 200.0) < 1e-3
+assert abs(sr.centroid[0] - 7.0) < 1e-4 and abs(sr.centroid[1] - (-3.0)) < 1e-4 and abs(sr.centroid[2] - 15.0) < 1e-4
+assert abs(sr.Ixx - 20 * 10**3 / 12) < 1e-3 and sr.Ixx == sr.Iuu
+assert abs(sr.Iyy - 10 * 20**3 / 12) < 1e-3 and sr.Iyy == sr.Ivv
+assert abs(sr.Ixy) < 1e-6 and sr.Ixy == sr.Iuv
+assert abs(sr.I1 - 10 * 20**3 / 12) < 1e-3 and abs(sr.I2 - 20 * 10**3 / 12) < 1e-3
+assert abs(sr.polar - (sr.I1 + sr.I2)) < 1e-3
+assert abs(sr.principal_angle_deg - 90.0) < 1e-3
+assert abs(sr.Zxx - 20 * 10**2 / 6) < 1e-3 and sr.Zxx == sr.Zuu
+assert abs(sr.Zyy - 10 * 20**2 / 6) < 1e-3 and sr.Zyy == sr.Zvv
+assert abs(sr.Z1 - sr.Zyy) < 1e-3 and abs(sr.Z2 - sr.Zxx) < 1e-3
+assert abs(sr.r1 - math.sqrt(sr.I1 / sr.area)) < 1e-4 and abs(sr.r2 - math.sqrt(sr.I2 / sr.area)) < 1e-4
+
+y_box = Pos(0, 15, 0) * Box(12, 10, 6)
+sy = section_info(y_box, 15, axis="y")
+assert not sy.empty and abs(sy.centroid[1] - 15.0) < 1e-4 and abs(sy.area - 72.0) < 1e-3
+assert abs(sy.Iuu - 12 * 6**3 / 12) < 1e-3 and abs(sy.Ivv - 6 * 12**3 / 12) < 1e-3
+assert section_info(y_box, -15, axis="y").empty
+
+# 2. Hollow tube (R=10, r=6): exact circle/arc extrema give Z = I/R to < 0.01%.
+tube = Cylinder(10, 30) - Cylinder(6, 40)
+st = section_info(tube, 0, axis="z")
+exact_A = math.pi * (10**2 - 6**2)
+exact_I = math.pi / 4 * (10**4 - 6**4)
+exact_Z = exact_I / 10.0
+assert abs(st.area - exact_A) / exact_A < 1e-4
+assert abs(st.Ixx - exact_I) / exact_I < 1e-4 and abs(st.Iyy - exact_I) / exact_I < 1e-4
+assert abs(st.I1 - exact_I) / exact_I < 1e-4 and abs(st.I2 - exact_I) / exact_I < 1e-4
+assert abs(st.polar - 2 * exact_I) / (2 * exact_I) < 1e-4
+assert abs(st.Zxx - exact_Z) / exact_Z < 1e-4 and abs(st.Z1 - exact_Z) / exact_Z < 1e-4
+assert abs(st.r1 - math.sqrt((10**2 + 6**2) / 4)) < 1e-4
+assert st.principal_angle_deg == 0.0
+
+# 3. Offset asymmetric L-section: verify parallel-axis theorem, negative Ixy sign, and principal axes.
+L_solid = (
+    Pos(10 + 10, -5 + 2, 0) * Box(20, 4, 10)
+    + Pos(10 + 2, -5 + 12, 0) * Box(4, 16, 10)
+)
+sl = section_info(L_solid, 0, axis="z")
+cx0 = (80 * 10 + 64 * 2) / 144.0
+cy0 = (80 * 2 + 64 * 12) / 144.0
+Ixx_L = 20 * 4**3 / 12 + 80 * (2 - cy0) ** 2 + 4 * 16**3 / 12 + 64 * (12 - cy0) ** 2
+Iyy_L = 4 * 20**3 / 12 + 80 * (10 - cx0) ** 2 + 16 * 4**3 / 12 + 64 * (2 - cx0) ** 2
+Ixy_L = 80 * (10 - cx0) * (2 - cy0) + 64 * (2 - cx0) * (12 - cy0)
+assert abs(sl.area - 144.0) < 1e-3
+assert abs(sl.centroid[0] - (10 + cx0)) < 1e-3 and abs(sl.centroid[1] - (-5 + cy0)) < 1e-3
+assert abs(sl.Ixx - Ixx_L) < 1e-2 and abs(sl.Iyy - Iyy_L) < 1e-2
+assert abs(sl.Ixy - Ixy_L) < 1e-2 and sl.Ixy < 0
+assert abs(sl.I1 - (Ixx_L + abs(Ixy_L))) < 1e-2 and abs(sl.I2 - (Ixx_L - abs(Ixy_L))) < 1e-2
+assert abs(sl.principal_angle_deg - 45.0) < 1e-2
+# Corner tips (20, 0) and (0, 20) sit at |(dx - dy)/sqrt(2)| = 20/sqrt(2) perpendicular to axis 1 (+45 deg).
+c2_L = 20.0 / math.sqrt(2.0)
+assert abs(sl.Z1 - sl.I1 / c2_L) / sl.Z1 < 1e-3
+
+# 4. Multi-face separated flanges: verify exact parallel-axis combination across disconnected faces.
+twin = Compound(children=[Pos(-12, 0, 0) * Box(4, 10, 10), Pos(12, 0, 0) * Box(4, 10, 10)])
+sm = section_info(twin, 0, axis="z")
+assert sm.faces == 2 and abs(sm.area - 80.0) < 1e-3
+assert abs(sm.Ixx - 2 * (4 * 10**3 / 12)) < 1e-2
+assert abs(sm.Iyy - 2 * (10 * 4**3 / 12 + 40 * 12**2)) < 1e-2
+assert abs(sm.Zyy - sm.Iyy / 14.0) < 1e-2
+
+# 5. Arbitrary rotated Plane (30 deg in-plane rotation, and 45 deg oblique slice through a cylinder -> exact ellipse).
+rot_plane = Plane.XY.rotated((0, 0, 30))
+s_rot = section_info(Box(20, 10, 20), rot_plane)
+assert abs(s_rot.I1 - 10 * 20**3 / 12) < 1e-2 and abs(s_rot.I2 - 20 * 10**3 / 12) < 1e-2
+assert abs(s_rot.Z1 - 10 * 20**2 / 6) < 1e-2 and abs(s_rot.Z2 - 20 * 10**2 / 6) < 1e-2
+assert abs(s_rot.principal_angle_deg - 60.0) < 1e-2
+
+tilted = Plane(origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 1, 1))
+s_ell = section_info(Cylinder(10, 60), tilted)
+a_ell, b_ell = 10.0 * math.sqrt(2.0), 10.0
+assert abs(s_ell.area - math.pi * a_ell * b_ell) / s_ell.area < 1e-4
+assert abs(s_ell.I1 - math.pi / 4 * b_ell * a_ell**3) / s_ell.I1 < 1e-4
+assert abs(s_ell.I2 - math.pi / 4 * a_ell * b_ell**3) / s_ell.I2 < 1e-4
+assert abs(s_ell.Z1 - s_ell.I1 / a_ell) / s_ell.Z1 < 1e-4
+assert abs(s_ell.Z2 - s_ell.I2 / b_ell) / s_ell.Z2 < 1e-4
+
+show(rect)
+`;
+    const ran = await build(code, { timeout: 30_000 });
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("exposes material_mechanical, solver-free layer_statics with orientation ranking, and clamp()/load() MADE metadata", { timeout: 120_000 }, async () => {
+    const { madeSaid } = await import("./poses");
+    const code = `import json, math
+${HEAD}
+# 1. Material mechanical single source of truth & family normalization.
+pla = material_mechanical("PLA")
+petg = material_mechanical("PETG-CF")
+tpu = material_mechanical("TPU 95A")
+alu = material_mechanical("6061")
+steel = material_mechanical("Mild Steel")
+pcabs = material_mechanical("PC-ABS")
+nylon = material_mechanical("PA6-CF")
+assert pla["id"] == "PLA" and pla["brittle"] is True and pla["supported"] is True and pla["sustained_factor"] == 0.5
+assert petg["id"] == "PETG" and petg["brittle"] is False and petg["yield_z_mpa"] > 0
+assert tpu["id"] == "TPU" and tpu["supported"] is False
+assert alu["id"] == "ALUMINUM" and alu["printed"] is False and alu["yield_z_mpa"] is None and alu["shear_z_mpa"] is None
+assert steel["id"] == "STEEL" and steel["E_mpa"] == 200000.0 and steel["sustained_factor"] == 1.0
+assert pcabs["id"] == "PC-ABS" and nylon["id"] == "PA"
+
+# 2. Cantilever beam (100 x 10 x 10 mm, 10 N end load): exact M = F*L = 1000 N*mm, sigma_bend = 6*F*L/(b*h^2) = 6.0 MPa.
+beam = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+beam.label = "beam"
+st_x = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+w = st_x.weakest
+assert w is not None and len(st_x.slices) == 15
+assert abs(w["moment_nmm"] - 1000.0) / 1000.0 < 0.01, w
+assert abs(w["tension_mpa"] - 6.0) / 6.0 < 0.01, w
+assert abs(w["shear_mpa"] - 0.1) < 1e-3, w
+expected_idx = math.hypot(w["tension_mpa"] / pla["yield_z_mpa"], w["shear_mpa"] / pla["shear_z_mpa"])
+assert abs(w["interaction_index"] - expected_idx) < 1e-3, (w["interaction_index"], expected_idx)
+assert "Solver-free solid-section beam statics estimate" in st_x.assumption
+
+# Sustained creep knockdown doubles PLA interaction index (sustained_factor = 0.50).
+st_sust = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA", sustained=True)
+assert abs(st_sust.weakest["interaction_index"] - 2.0 * w["interaction_index"]) < 1e-3
+
+# Auto clamp inference (clamp_point=None) matches explicit clamp at x=0.
+st_auto = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), axis="x", samples=15, material="PLA")
+assert abs(st_auto.weakest["tension_mpa"] - w["tension_mpa"]) < 0.05
+
+# Orientation ranking identifies that printing flat (z or y) avoids cross-layer bending tension (unlike x).
+assert [o["axis"] for o in st_x.orientations][-1] == "x"
+assert st_x.orientations[0]["recommended"] is True and st_x.orientations[0]["axis"] in ("y", "z")
+assert st_x.orientations[0]["interaction_index"] < w["interaction_index"] * 0.1
+# JSON-serializable to_dict()
+assert json.loads(json.dumps(st_x.to_dict()))["weakest"]["tension_mpa"] == w["tension_mpa"]
+
+# 3. Asymmetric T-beam: signed bending tension flips cleanly between top flange and bottom stem tip.
+t_beam = (
+    Box(100, 20, 4, align=(Align.MIN, Align.CENTER, Align.MAX))
+    + Pos(0, 0, -4) * Box(100, 4, 16, align=(Align.MIN, Align.CENTER, Align.MAX))
+)
+st_down = layer_statics(t_beam, load_point=(100, 0, -4), force=(0, 0, -10), clamp_point=(0, 0, -4), axis="x", samples=5)
+st_up = layer_statics(t_beam, load_point=(100, 0, -4), force=(0, 0, 10), clamp_point=(0, 0, -4), axis="x", samples=5)
+# Top flange is closer to centroid than bottom stem tip, so upward load puts the far stem tip in much higher tension.
+assert st_up.weakest["tension_mpa"] > st_down.weakest["tension_mpa"] * 2.0, (st_down.weakest, st_up.weakest)
+
+# 4. clamp() and load() marks return target unchanged, drive layer_statics(case=...), serialize into MADE.loadCases, and warn on empty target.
+wall_face = beam.faces().sort_by(Axis.X)[0]
+tip_face = beam.faces().sort_by(Axis.X)[-1]
+assert clamp(wall_face, label="Wall mount", case="Shelf") is wall_face
+assert load(tip_face, (0, 0, -10), label="Tip load", case="Shelf", max_deflection=1.5, safety_factor=2.0, sustained=True, material="PETG") is tip_face
+st_case = layer_statics(beam, case="Shelf", axis="x", samples=10, material="PLA")
+assert abs(st_case.weakest["tension_mpa"] - 6.0) / 6.0 < 0.01
+
+screw1 = Pos(5, 0, 5) * Cylinder(2, 6)
+screw1.bought = "after"
+screw1.label = "m4_a"
+screw2 = Pos(95, 0, 5) * Cylinder(2, 6)
+screw2.bought = "after"
+screw2.label = "m4_b"
+clamp([screw1, screw2], label="Screws", case="Contact", part="beam")
+load(tip_face, 25.0, label="Inward push", case="Contact", part="beam")
+
+# Empty targets warn cleanly without failing the build.
+empty_list = ShapeList()
+assert clamp(empty_list, label="Empty clamp") is empty_list
+assert load([], (0, 0, -5), label="Empty load") == []
+
+echo(statics=st_x)
+# Show bought screws BEFORE the printed beam so stepOrder proves printed-first -> STEP-index remapping.
+show(screw1, screw2, beam)
+`;
+    const ran = await build(code, { timeout: 30_000 });
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+
+    const { kept } = madeSaid(ran.stderr);
+    expect(kept?.made).toBeDefined();
+    // STEP order has [screw1(0), screw2(1), beam(2)]; viewport held order puts printed beam first -> [2, 0, 1].
+    expect(kept?.made.stepOrder).toEqual([2, 0, 1]);
+    expect(kept?.made.loadCases).toHaveLength(3);
+
+    const shelf = kept!.made.loadCases!.find((c) => c.name === "Shelf")!;
+    expect(shelf.body).toBe(0);
+    expect(shelf.clamps).toHaveLength(1);
+    expect(shelf.clamps[0]!.label).toBe("Wall mount");
+    expect(shelf.clamps[0]!.regions[0]!.kind).toBe("face");
+    expect(shelf.clamps[0]!.regions[0]!.area).toBeCloseTo(100, 1);
+    expect(shelf.forces).toHaveLength(1);
+    expect(shelf.forces[0]!.vector).toEqual([0, 0, -10]);
+    expect(shelf.maxDeflectionMm).toBe(1.5);
+    expect(shelf.requiredSafetyFactor).toBe(2);
+    expect(shelf.sustained).toBe(true);
+    expect(shelf.material).toBe("PETG");
+
+    const contact = kept!.made.loadCases!.find((c) => c.name === "Contact")!;
+    expect(contact.body).toBe(0);
+    expect(contact.clamps[0]!.regions).toHaveLength(2);
+    expect(contact.clamps[0]!.regions.every((r) => r.kind === "contact")).toBe(true);
+    // Tip face has outward normal (+1, 0, 0), so scalar 25 N pushes inward along (-25, 0, 0).
+    expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
+
+    const warnings = ran.stderr
+      .split("\n")
+      .filter((l) => l.startsWith("WARNING: "))
+      .map((l) => (JSON.parse(l.slice("WARNING: ".length)) as { message: string }).message);
+    expect(warnings.some((w) => w.includes("clamp(Empty clamp): target matched no faces or geometry"))).toBe(true);
+    expect(warnings.some((w) => w.includes("load(Empty load): target matched no faces or geometry"))).toBe(true);
+
+    const echoes = ran.stderr
+      .split("\n")
+      .filter((l) => l.startsWith("ECHO: "))
+      .flatMap((l) => JSON.parse(l.slice("ECHO: ".length)).args as Array<{ name?: string; value: string }>);
+    const staticsEcho = echoes.find((e) => e.name === "statics")?.value ?? "";
+    expect(staticsEcho).toContain("layer_statics(axis=x, PLA):");
+    expect(staticsEcho).toMatch(/tension 5\.99\d+ MPa/);
+    expect(staticsEcho).toContain("best axis: z");
+  });
 });

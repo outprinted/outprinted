@@ -15,6 +15,7 @@ import type { FaceGroup, Lines } from "./mesh";
 import type { StageScene } from "./onStage";
 import type { PartRef } from "./partFocus";
 import type { PhysicsVisualState } from "./physics/physicsView";
+import type { SimRenderInput, SimVisualState, SurfaceHit } from "./sim/simView";
 import type { PhysicsSnapshot } from "../../cad/physics/sim";
 import type { CompiledPhysicsScene, InitialPenetration } from "../../cad/physics/types";
 
@@ -142,6 +143,10 @@ export interface ViewportHandle {
   setPhysicsPenetrations: (penetrations: readonly InitialPenetration[]) => void;
   /** Exit MuJoCo physics mode and restore normal CAD pose/grid behavior. */
   disposePhysics: () => void;
+  /** Sync or clear the interactive 3D FEA stress mesh, ghosted peers, and clamp outlines. */
+  setSimRender: (input: SimRenderInput | null) => void;
+  /** Raycast against the undeformed main mesh while Stress test mode is active. */
+  pickSurface: (clientX: number, clientY: number, bodyFilter?: number) => SurfaceHit | null;
 }
 
 export type StandardView = "iso" | "front" | "back" | "left" | "right" | "top" | "bottom";
@@ -250,6 +255,7 @@ export interface State {
   spotRing: THREE.Group;
   flight: { from: { at: THREE.Vector3; target: THREE.Vector3 }; to: { at: THREE.Vector3; target: THREE.Vector3 }; start: number } | null;
   physics: PhysicsVisualState | null;
+  sim: SimVisualState | null;
 }
 
 /** The tools' colors, drawn as they are: never tone-mapped with the part (`toneMapped: false`). */

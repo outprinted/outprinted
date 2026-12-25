@@ -185,6 +185,7 @@ export const CAD_TOOL_CARDS: Readonly<Record<string, { icon?: LucideIcon; words:
   check_params: { words: ["Checking the parameter ranges", "Checked the parameter ranges"] },
   check_motion: { words: ["Checking the motion", "Checked the motion"] },
   check_physics: { words: ["Running physics trials", "Ran physics trials"] },
+  check_load: { words: ["Running structural FEA", "Ran structural FEA"] },
   export_model: { icon: DownloadIcon, words: ["Exporting", "Exported"] },
   inventory: { icon: PackageIcon, words: ["Reading your inventory", "Read your inventory"] },
   measure: { words: ["Making a measuring sheet", "Made a measuring sheet"] },

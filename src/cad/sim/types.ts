@@ -165,6 +165,7 @@ export interface SimResult {
     peakDisp: Vec3;
     singularitySuspected: boolean;
     refinementChecked: boolean;
+    refinementStatus?: "confirmed_singularity" | "converged" | "not_converged" | "skipped";
     refinementNote?: string;
     refinementSkippedReason?: string;
     referenceRatio: number;

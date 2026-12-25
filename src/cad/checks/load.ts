@@ -60,7 +60,10 @@ function summarizeResult(name: string, r: SimResult, limits?: SimScenario["limit
   const spikeBase = useHotRegionRatio ? hotRegion : m.p995StressMpa;
   const spikeLabel = useHotRegionRatio ? "hot-region" : "p99.5";
   if (m.refinementChecked) {
-    if (m.singularitySuspected) {
+    const confirmedSingularity =
+      m.refinementStatus === "confirmed_singularity" ||
+      (m.refinementStatus === undefined && m.singularitySuspected && !m.refinementNote?.includes("did not converge"));
+    if (confirmedSingularity) {
       lines.push(
         `- Sharp corner advisory: mesh refinement confirmed a stress singularity — raw peak (${m.peakStressMpa.toFixed(1)} MPa) is ${(m.peakStressMpa / Math.max(spikeBase, 0.01)).toFixed(1)}x ${spikeLabel}; use design stress (${m.designStressMpa.toFixed(2)} MPa) and add a fillet near ${formatPoint(m.peakAt)}.${m.refinementNote ? ` ${m.refinementNote}` : ""}`,
       );

@@ -1336,13 +1336,31 @@ class TestFeaValidation(unittest.TestCase):
             )
             self.assertTrue(any(note in w for w in res["warnings"]), f"{lbl} missing refinement warning: {res['warnings']}")
 
-        # Verify specific expected classifications: fast confirms singularity (>20% peak jump), standard flags non-convergence.
+        # Verify specific expected classifications: fast confirms singularity (>20% peak jump), standard flags non-convergence with singularitySuspected=False.
         self.assertIn("confirmed a stress singularity", notes[0][2].lower())
         self.assertTrue(notes[0][1])
         self.assertIn("did not converge", notes[1][2].lower())
+        self.assertFalse(notes[1][1])
         self.assertIn("confirmed a stress singularity", notes[2][2].lower())
         self.assertTrue(notes[2][1])
         print(f"\n  [L-bracket refinement] {[(lbl, sing, n.split(';')[0]) for lbl, sing, n in notes]}")
+
+        # M4: Very small explicit radius=0.5 mm on a 100 mm bar must solve cleanly at fast quality across positions.
+        bar_s = fea_worker.load_step_solid(self.beam_step, 0, None)
+        bar_root = [f for f in bar_s["faces"] if abs(f["bbox"][0]) < 1e-3 and abs(f["bbox"][3]) < 1e-3][0]["name"]
+        for k, xp in enumerate((15.0, 35.0, 55.0, 75.0, 90.0)):
+            rs = fea_worker.solve_request({
+                "id": 1750 + k,
+                "stepFile": self.beam_step,
+                "body": 0,
+                "clamps": [{"id": "c_r", "label": "root", "faceIds": [bar_root]}],
+                "forces": [{"id": "f_sm", "label": "small_r", "point": [xp, 5.0, 10.0], "normal": [0.0, 0.0, 1.0], "radius": 0.5, "vector": [0.0, 0.0, -10.0]}],
+                "material": "PLA",
+                "quality": "fast",
+                "includeFields": False,
+            })
+            self.assertTrue(rs["ok"], f"radius=0.5 failed at fast x={xp}: {rs}")
+            self.assertTrue(rs["reactionBalance"]["balanced"])
 
     # -----------------------------------------------------------------------
     # 18. Round 3 Finding 7: Real bd_warehouse M4x12 screws (Ø3.24 shank in Ø4.2 hole)

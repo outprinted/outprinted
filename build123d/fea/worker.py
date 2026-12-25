@@ -1029,16 +1029,21 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
     hints = []
     face_maxh_map = {}
 
-    def maybe_add(pt, r_val, explicit: bool):
+    def maybe_add(pt, r_val, explicit: bool, is_force: bool = False):
         if pt is None or len(pt) != 3 or r_val <= 0.0:
             return
-        hh = max(diag * 0.008, min(max(r_val * 0.45, base_maxh * 0.45), diag * 0.06))
+        if explicit and is_force:
+            # Allow explicit small force radii (e.g. radius=0.5 mm at fast quality) to refine locally
+            # at the single target point so surface quadrature always resolves the disk.
+            hh = max(0.25, min(r_val * 0.75, max(diag * 0.008, min(base_maxh * 0.45, diag * 0.06))))
+        else:
+            hh = max(diag * 0.008, min(max(r_val * 0.45, base_maxh * 0.45), diag * 0.06))
         # Always refine explicit patches when finer than base mesh; for default-radius
         # point patches only remesh when the baseline mesh is coarser than the patch radius.
         if (explicit and hh < base_maxh * 0.95) or (not explicit and r_val < base_maxh):
             hints.append((float(pt[0]), float(pt[1]), float(pt[2]), float(hh)))
 
-    for item in list(clamps) + list(forces):
+    for is_force, item in [(False, c) for c in clamps] + [(True, f) for f in forces]:
         r_item_raw = item.get("radius")
         r_item = float(r_item_raw) if (r_item_raw is not None and float(r_item_raw) > 0.0) else None
         regions = item.get("regions") or []
@@ -1054,13 +1059,13 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
                 if kind == "face":
                     if r_eff is not None:
                         pt = item.get("point") if (len(regions) == 1 and item.get("point") is not None) else reg.get("center")
-                        maybe_add(pt, r_eff, explicit=True)
+                        maybe_add(pt, r_eff, explicit=True, is_force=is_force)
                 elif kind == "point":
                     pt = reg.get("center")
                     if r_eff is not None:
-                        maybe_add(pt, r_eff, explicit=True)
+                        maybe_add(pt, r_eff, explicit=True, is_force=is_force)
                     else:
-                        maybe_add(pt, r_default, explicit=False)
+                        maybe_add(pt, r_default, explicit=False, is_force=is_force)
                 elif kind == "contact":
                     cyls, boxes = _contact_region_primitives(reg)
                     if cyls or boxes:
@@ -1081,21 +1086,21 @@ def _collect_refinement_hints(clamps, forces, solid_info, mesh_face_lookup, qual
                                 if r_box < base_maxh * 0.85:
                                     maybe_add(c_pt, max(r_box, 1.0), explicit=True)
                     elif reg.get("center") is not None:
-                        maybe_add(reg["center"], r_eff if r_eff is not None else r_default, explicit=(r_eff is not None))
+                        maybe_add(reg["center"], r_eff if r_eff is not None else r_default, explicit=(r_eff is not None), is_force=is_force)
         elif face_ids:
             if r_item is not None:
                 if item.get("point") is not None:
-                    maybe_add(item["point"], r_item, explicit=True)
+                    maybe_add(item["point"], r_item, explicit=True, is_force=is_force)
                 else:
                     for fid in face_ids:
                         pc = _parse_faceid_center(str(fid))
                         if pc is not None:
-                            maybe_add(pc.tolist(), r_item, explicit=True)
+                            maybe_add(pc.tolist(), r_item, explicit=True, is_force=is_force)
         elif item.get("point") is not None:
             if r_item is not None:
-                maybe_add(item["point"], r_item, explicit=True)
+                maybe_add(item["point"], r_item, explicit=True, is_force=is_force)
             else:
-                maybe_add(item["point"], r_default, explicit=False)
+                maybe_add(item["point"], r_default, explicit=False, is_force=is_force)
 
     # Detect genuinely small localized loaded features (thin snap hooks, small pegs/bosses)
     # sitting on larger bodies so Netgen resolves thickness and root bending without ever
@@ -3072,8 +3077,9 @@ def solve_request(req: dict) -> dict:
                 peak_growth = (m1["peakStressMpa"] - m0["peakStressMpa"]) / max(m0["peakStressMpa"], 1e-9)
                 peak_ratio_fine = m1["peakStressMpa"] / max(m1["p995StressMpa"], 1e-6)
                 m0["refinementChecked"] = True
-                if disp_change < 0.05 and p995_change < 0.10 and ((peak_growth > 0.12 and peak_ratio_fine > 2.2) or peak_growth > 0.20):
+                if disp_change < 0.05 and p995_change < 0.10 and peak_growth > 0.20:
                     m0["singularitySuspected"] = True
+                    m0["refinementStatus"] = "confirmed_singularity"
                     if m0["hotRegionStressMpa"] > m0["p995StressMpa"] * 1.15:
                         stress_advice = (
                             f"Governing hot-region ({HOT_REGION_VOL_MM3:g} mm³) stress is "
@@ -3094,22 +3100,25 @@ def solve_request(req: dict) -> dict:
                     res["warnings"].append(note)
                 elif disp_change < 0.05 and p995_change < 0.10 and design_change < 0.10 and abs(peak_growth) < 0.12:
                     m0["singularitySuspected"] = False
+                    m0["refinementStatus"] = "converged"
                     m0["refinementNote"] = (
                         f"Mesh refinement check converged (deflection shifted {disp_change * 100.0:.2f}%, "
                         f"p99.5 shifted {p995_change * 100.0:.2f}%, design stress shifted {design_change * 100.0:.1f}%, "
                         f"peak shifted {peak_growth * 100.0:+.1f}%); no singularity confirmed."
                     )
                 else:
-                    m0["singularitySuspected"] = bool(peak_growth > 0.12 and peak_ratio_fine > 2.0)
+                    m0["singularitySuspected"] = False
+                    m0["refinementStatus"] = "not_converged"
                     note = (
                         f"Mesh refinement check did not converge (deflection shifted {disp_change * 100.0:.2f}%, "
                         f"p99.5 shifted {p995_change * 100.0:.2f}%, design stress shifted {design_change * 100.0:.1f}%, "
-                        f"peak shifted {peak_growth * 100.0:+.1f}%); rerun at higher quality or add a fillet."
+                        f"peak shifted {peak_growth * 100.0:+.1f}%); rerun at higher quality."
                     )
                     m0["refinementNote"] = note
                     res["warnings"].append(note)
             except FeaRefusal as ref_exc:
                 m0["refinementChecked"] = False
+                m0["refinementStatus"] = "skipped"
                 m0["refinementSkippedReason"] = ref_exc.message
                 res["warnings"].append(f"Mesh-refinement check was skipped: {ref_exc.message}")
 

@@ -1162,8 +1162,49 @@ screw2.label = "m4_b"
 clamp([screw1, screw2], label="Screws", case="Contact", part="beam")
 load(tip_face, 25.0, label="Inward push", case="Contact", part="beam")
 
-# Stepped socket-head screw emits compact axial contact sub-boxes and cylinder descriptors separating head from shank.
-from bd_warehouse.fastener import SocketHeadCapScrew
+# Mixed thin plate + solid rod/block sections must fall through to 2D Prandtl PDE (not thin-wall strip approximation).
+plate_rod = (
+    Box(100, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(50, 0, 0) * Cylinder(6, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pr = layer_statics(
+    plate_rod,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pr.determinate is True and 22.0 < st_pr.weakest["torsion_shear_mpa"] < 32.0, st_pr.weakest
+
+plate_blk = (
+    Box(80, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(40, 0, 0) * Box(12, 12, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pb = layer_statics(
+    plate_blk,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pb.determinate is True and 20.0 < st_pb.weakest["torsion_shear_mpa"] < 31.0, st_pb.weakest
+
+# Single load([tipA, tipB], F) spread across both fork prongs preserves per-prong anchors (7.93 MPa, not indeterminate).
+fork_both = (
+    Box(20, 30, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(20, 10, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(20, -10, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+clamp(fork_both.faces().sort_by(Axis.X)[0], label="Fork base", case="ForkBoth", part="beam")
+load(fork_both.faces().filter_by(Axis.X).sort_by(Axis.X)[-2:], (0, 0, -10), label="Both tips", case="ForkBoth", part="beam")
+st_fork_both = layer_statics(fork_both, case="ForkBoth", axis="x", samples=15, material="PLA")
+assert st_fork_both.determinate is True and st_fork_both.weakest is not None
+assert abs(st_fork_both.weakest["tension_mpa"] - 7.933) < 0.15, st_fork_both.weakest
+
+# Stepped socket-head and short button-head screws emit compact axial contact sub-boxes and cylinder descriptors along their revolution axis.
+from bd_warehouse.fastener import ButtonHeadScrew, SocketHeadCapScrew
 
 socket_screw = (
     Cylinder(2.0, 12, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -1171,7 +1212,8 @@ socket_screw = (
 )
 shcs_simple = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=True)
 shcs_threaded = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=False)
-clamp([socket_screw, shcs_simple, shcs_threaded], label="M4 socket screws", case="SocketScrew", part="beam")
+short_button = ButtonHeadScrew("M5-0.8", 6, "iso7380_1", simple=True)
+clamp([socket_screw, shcs_simple, shcs_threaded, short_button], label="M4 socket screws", case="SocketScrew", part="beam")
 load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
 
 # Empty targets warn cleanly without failing the build.
@@ -1190,7 +1232,7 @@ show(screw1, screw2, beam)
     expect(kept?.made).toBeDefined();
     // STEP order has [screw1(0), screw2(1), beam(2)]; viewport held order puts printed beam first -> [2, 0, 1].
     expect(kept?.made.stepOrder).toEqual([2, 0, 1]);
-    expect(kept?.made.loadCases).toHaveLength(7);
+    expect(kept?.made.loadCases).toHaveLength(8);
 
     const shelf = kept!.made.loadCases!.find((c) => c.name === "Shelf")!;
     expect(shelf.body).toBe(0);
@@ -1228,7 +1270,7 @@ show(screw1, screw2, beam)
     expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
 
     const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
-    const [screwReg, shcsSimpleReg, shcsThreadedReg] = socketCase.clamps[0]!.regions;
+    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg] = socketCase.clamps[0]!.regions;
     expect(screwReg!.kind).toBe("contact");
     expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
     expect(screwReg!.boxes).toHaveLength(2);
@@ -1251,6 +1293,13 @@ show(screw1, screw2, beam)
     expect(shcsThreadedReg!.cylinders![0]!.axis).toBe(2);
     expect(shcsThreadedReg!.cylinders![0]!.radius).toBeCloseTo(2.0, 2);
     expect(shcsThreadedReg!.cylinders![1]!.radius).toBeCloseTo(3.61, 2);
+
+    // Short M5x6 button-head screw (head Ø9.5 > length 6) still picks its Z revolution axis (axis 2), not X.
+    expect(shortButtonReg!.cylinders).toHaveLength(2);
+    expect(shortButtonReg!.cylinders![0]!.axis).toBe(2);
+    expect(shortButtonReg!.cylinders![1]!.axis).toBe(2);
+    expect(shortButtonReg!.cylinders![0]!.radius).toBeLessThan(2.6);
+    expect(shortButtonReg!.cylinders![1]!.radius).toBeGreaterThan(4.5);
 
     const warnings = ran.stderr
       .split("\n")

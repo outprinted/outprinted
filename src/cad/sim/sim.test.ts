@@ -659,10 +659,23 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       nextMetrics.current = {
         singularitySuspected: false,
         refinementChecked: true,
+        refinementStatus: "converged",
         refinementNote: "Refinement converged: peak changed 2.1% while deflection changed 0.3%.",
       };
       const converged = await mockedCheckLoad.run(docArg, { check_refinement: true });
       expect(converged.lines.join("\n")).toContain("Refinement check: Refinement converged: peak changed 2.1% while deflection changed 0.3%.");
+
+      // 2b. Non-converged refinement must NEVER say "confirmed a stress singularity" even if peak moved significantly.
+      nextMetrics.current = {
+        singularitySuspected: false,
+        refinementChecked: true,
+        refinementStatus: "not_converged",
+        refinementNote: "Mesh refinement check did not converge (deflection shifted 0.78%, p99.5 shifted 0.28%, design stress shifted 15.8%, peak shifted +18.7%); rerun at higher quality.",
+      };
+      const notConverged = await mockedCheckLoad.run(docArg, { check_refinement: true });
+      const notConvText = notConverged.lines.join("\n");
+      expect(notConvText).toContain("Mesh refinement check did not converge");
+      expect(notConvText.toLowerCase()).not.toContain("confirmed a stress singularity");
 
       // 3. Skipped refinement prints explicit reason.
       nextMetrics.current = {

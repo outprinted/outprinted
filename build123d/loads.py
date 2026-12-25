@@ -143,16 +143,14 @@ def _contact_bands(shape, overall_bbox):
     bmin = (float(overall_bbox[0]), float(overall_bbox[1]), float(overall_bbox[2]))
     bmax = (float(overall_bbox[3]), float(overall_bbox[4]), float(overall_bbox[5]))
     sizes = (bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2])
-    ax = max(range(3), key=lambda k: sizes[k])
-    if sizes[ax] <= 1e-6:
-        return [list(overall_bbox)], []
-
     raw = getattr(shape, "wrapped", None)
     if raw is None or raw.IsNull():
         return [list(overall_bbox)], []
 
-    splits = [bmin[ax], bmax[ax]]
-    face_records = []
+    # First collect faces and detect any dominant axis of revolution (e.g. short button-head screws
+    # whose head diameter exceeds their total length, so longest-bbox-axis would pick a transverse axis).
+    raw_faces = []
+    cyl_votes = [0.0, 0.0, 0.0]
     exp = TopExp_Explorer(raw, TopAbs_FACE)
     while exp.More():
         f = TopoDS.Face(exp.Current())
@@ -166,6 +164,35 @@ def _contact_bands(shape, overall_bbox):
         f_bb = (float(p0.X()), float(p0.Y()), float(p0.Z()), float(p1.X()), float(p1.Y()), float(p1.Z()))
         surf = BRepAdaptor_Surface(f, False)
         stype = surf.GetType()
+        span_w = max(math.hypot(f_bb[3] - f_bb[0], f_bb[4] - f_bb[1], f_bb[5] - f_bb[2]), 1e-3)
+        if stype == GeomAbs_Cylinder:
+            cyl = surf.Cylinder()
+            d = cyl.Axis().Direction()
+            dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
+            for k in range(3):
+                if dvec[k] >= 0.99:
+                    cyl_votes[k] += span_w
+        elif stype == GeomAbs_Cone:
+            cone = surf.Cone()
+            d = cone.Axis().Direction()
+            dvec = (abs(float(d.X())), abs(float(d.Y())), abs(float(d.Z())))
+            for k in range(3):
+                if dvec[k] >= 0.99:
+                    cyl_votes[k] += span_w
+        raw_faces.append((f, f_bb, stype, surf))
+
+    best_cyl_ax = max(range(3), key=lambda k: cyl_votes[k])
+    other_cyl = max(cyl_votes[k] for k in range(3) if k != best_cyl_ax)
+    if cyl_votes[best_cyl_ax] > 0.0 and cyl_votes[best_cyl_ax] > 2.0 * other_cyl and sizes[best_cyl_ax] > 1e-6:
+        ax = best_cyl_ax
+    else:
+        ax = max(range(3), key=lambda k: sizes[k])
+    if sizes[ax] <= 1e-6:
+        return [list(overall_bbox)], []
+
+    splits = [bmin[ax], bmax[ax]]
+    face_records = []
+    for f, f_bb, stype, surf in raw_faces:
         extra = ("other", 0.0)
         if stype == GeomAbs_Plane:
             d = surf.Plane().Axis().Direction()
@@ -1365,20 +1392,30 @@ def _solve_prandtl_face(outer_poly, hole_polys, angle_rad):
                 opp_dot = dx_r * enx[j_best] + dy_r * eny[j_best]
                 max_wall_d = 0.75 * np.minimum(chain_len[s_edge_arr], chain_len[j_best])
                 ok_wall = np.isfinite(d_best) & (opp_dot < -0.85) & (d_best < max_wall_d)
-                if np.any(ok_wall) and float(np.sum(s_ds_arr[ok_wall])) >= 0.35 * perim:
-                    t_meas = d_best[ok_wall]
-                    w_meas = s_ds_arr[ok_wall]
-                    frac_unif = float(np.sum(w_meas[np.abs(t_meas - t_u) <= 0.15 * t_u])) / max(float(np.sum(w_meas)), 1e-9)
-                    if frac_unif < 0.85:
-                        area_meas = float(np.sum(0.5 * w_meas * t_meas))
-                        if area_meas > 1e-9:
-                            scale_a = face_area / area_meas
-                            j_var = (1.0 / 3.0) * scale_a * float(np.sum(0.5 * w_meas * (t_meas ** 3)))
-                            g_var = _weighted_percentile(t_meas, w_meas, 98.0)
-                            return j_var, g_var
+                # Only use the open thin-wall strip formula when the measured thin walls actually
+                # account for the section's perimeter and area without a bulky solid rod/block boss;
+                # mixed thin-sheet + solid-boss sections fall through to the 2D Prandtl PDE solver.
+                if not np.any(ok_wall) or float(np.sum(s_ds_arr[ok_wall])) < 0.72 * perim:
+                    return None
+                t_meas = d_best[ok_wall]
+                w_meas = s_ds_arr[ok_wall]
+                area_meas = float(np.sum(0.5 * w_meas * t_meas))
+                if area_meas <= 1e-9 or not (0.82 <= (area_meas / face_area) <= 1.22):
+                    return None
+                t_min_m = _weighted_percentile(t_meas, w_meas, 5.0)
+                t_max_m = _weighted_percentile(t_meas, w_meas, 95.0)
+                if t_max_m > 3.5 * max(t_min_m, 1e-9) or t_max_m > 0.15 * max(w_span, h_span):
+                    return None
+                frac_unif = float(np.sum(w_meas[np.abs(t_meas - t_u) <= 0.15 * t_u])) / max(float(np.sum(w_meas)), 1e-9)
+                if frac_unif < 0.85:
+                    scale_a = face_area / area_meas
+                    j_var = (1.0 / 3.0) * scale_a * float(np.sum(0.5 * w_meas * (t_meas ** 3)))
+                    g_var = _weighted_percentile(t_meas, w_meas, 98.0)
+                    return j_var, g_var
+                j_open = (1.0 / 3.0) * l_mid * (t_u ** 3) * max(0.5, 1.0 - 0.63 * (t_u / max(l_mid, 1e-6)))
+                return j_open, t_u
 
-            j_open = (1.0 / 3.0) * l_mid * (t_u ** 3) * max(0.5, 1.0 - 0.63 * (t_u / max(l_mid, 1e-6)))
-            return j_open, t_u
+            return None
 
         return None
 
@@ -2163,9 +2200,31 @@ def layer_statics(
         collect_loads = not load_pairs
         for e in matching:
             if collect_loads and e["kind"] == "load":
-                c = _regions_center(e.get("regions", []))
-                if c is not None:
-                    load_pairs.append((c, tuple(e["vector"])))
+                regs = e.get("regions", [])
+                valid_regs = [r for r in regs if r.get("center") and len(r["center"]) == 3]
+                if len(valid_regs) > 1:
+                    # Keep multi-region loads (e.g. load([tipA, tipB], F) across fork prongs or clevis bores)
+                    # anchored on their individual faces weighted by area instead of averaging to a mid-air point.
+                    areas = [
+                        float(r["area"]) if (r.get("area") is not None and float(r["area"]) > 0.0) else 0.0
+                        for r in valid_regs
+                    ]
+                    tot_a = sum(areas)
+                    weights = (
+                        [a / tot_a for a in areas]
+                        if tot_a > 1e-12
+                        else [1.0 / len(valid_regs)] * len(valid_regs)
+                    )
+                    fv = tuple(e["vector"])
+                    for reg, w_r in zip(valid_regs, weights):
+                        rc = reg["center"]
+                        load_pairs.append(
+                            ((float(rc[0]), float(rc[1]), float(rc[2])), (fv[0] * w_r, fv[1] * w_r, fv[2] * w_r))
+                        )
+                else:
+                    c = _regions_center(regs)
+                    if c is not None:
+                        load_pairs.append((c, tuple(e["vector"])))
             elif e["kind"] == "clamp":
                 for reg in e.get("regions", []):
                     c = reg.get("center")

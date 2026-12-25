@@ -282,13 +282,18 @@ it("plans, publishes, and reuses optional fea layers across an app-only release"
   expect(plan4.needMac).toBe(false);
   for (const system of SYSTEMS) expect(plan4.hashes[system].fea).toBeUndefined();
 
-  // finalize rejects a locally staged blob tampered after descriptor generation.
+  // finalize rejects a locally staged blob tampered after descriptor generation, and fails dry runs when a staged blob is missing.
   const tampered = packTarGz(files, stage, "app", "777777777777");
   writeDescriptor(stage, { kind: "app", artifact: tampered });
   writeFileSync(join(stage, tampered.file), Buffer.from("corrupted"));
   const badBlob = await runPublish("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources", "--skip-upload");
   expect(badBlob.exit).toBe(1);
   expect(badBlob.said).toContain("does not match its descriptor");
+
+  rmSync(join(stage, tampered.file), { force: true });
+  const missingBlob = await runPublish("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources", "--skip-upload");
+  expect(missingBlob.exit).toBe(1);
+  expect(missingBlob.said).toContain("is missing from");
 
   // plan succeeds without RUNTIME_SIGNING_KEY on a clean runner (falls back to FEED_PUBLIC_KEY when no manifest is live yet).
   const noKeyEnv = { ...env, DEMO_UPDATES: `${at}/empty/app/`, HOME: join(root, "clean-home") };

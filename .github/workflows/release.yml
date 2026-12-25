@@ -19,6 +19,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: release
   cancel-in-progress: false
@@ -55,6 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: ./.github/actions/packages
 
@@ -146,6 +151,8 @@ jobs:
         os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/packages
 
@@ -206,15 +213,17 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/packages
 
       - name: Apply target release version
         run: node scripts/release/release.ts set-version "${{ needs.plan.outputs.version }}"
 
-      - name: Install Linux EGL runtime library for OrcaSlicer
-        if: ${{ needs.plan.outputs.linux_deps == 'true' }}
-        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends libegl1
+      - name: Install Linux runtime libraries for OrcaSlicer and FEA
+        if: ${{ needs.plan.outputs.linux_deps == 'true' || needs.plan.outputs.linux_fea == 'true' }}
+        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends libegl1 libquadmath0
 
       - name: Build needed Linux layers
         env:
@@ -242,6 +251,13 @@ jobs:
           if [ "${{ needs.plan.outputs.linux_fea }}" = "true" ]; then
             pnpm setup:fea
             node apps/product/runtime/layers.ts fea linux-x64 "$STAGE"
+            FEA_TEST="$RUNNER_TEMP/fea-smoke-linux"
+            rm -rf "$FEA_TEST" && mkdir -p "$FEA_TEST"
+            tar -xzf "$STAGE"/blobs/fea-linux-x64-*.tar.gz -C "$FEA_TEST"
+            test -f "$FEA_TEST"/notices/THIRD_PARTY_NOTICES-fea.txt
+            test -f "$FEA_TEST"/.cache/fea/python/lib/python*/site-packages/ngsolve_openblas/libquadmath.so.0
+            "$FEA_TEST"/.cache/fea/python/bin/python3 -I -c "import netgen, ngsolve; print('packed linux FEA ok:', ngsolve.__version__)"
+            rm -rf "$FEA_TEST"
           fi
 
       - name: Upload Linux layer artifacts
@@ -265,6 +281,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/packages
 
@@ -325,6 +343,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/packages
 
@@ -336,10 +356,17 @@ jobs:
         env:
           APPLE_P12: ${{ secrets.APPLE_P12 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ vars.APPLE_SIGN_IDENTITY || secrets.APPLE_SIGN_IDENTITY }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          if [ -z "$APPLE_P12" ] || [ -z "$APPLE_P12_PASSWORD" ]; then
-            echo "::error::APPLE_P12 and APPLE_P12_PASSWORD secrets are required in the release environment"
+          if [ -z "$APPLE_P12" ] || [ -z "$APPLE_P12_PASSWORD" ] || [ -z "$APPLE_SIGN_IDENTITY" ]; then
+            echo "::error::APPLE_P12, APPLE_P12_PASSWORD, and APPLE_SIGN_IDENTITY are required in the release environment"
+            exit 1
+          fi
+          if [ "${{ needs.plan.outputs.mac_shell }}" = "true" ] && { [ -z "$APPLE_API_KEY_P8" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; }; then
+            echo "::error::APPLE_API_KEY_P8, APPLE_API_KEY_ID, and APPLE_API_ISSUER are required to notarize the macOS DMG"
             exit 1
           fi
           KC="$RUNNER_TEMP/sign.keychain-db"
@@ -388,6 +415,12 @@ jobs:
           if [ "${{ needs.plan.outputs.mac_fea }}" = "true" ]; then
             pnpm setup:fea
             node apps/product/runtime/layers.ts fea darwin-arm64 "$STAGE"
+            FEA_TEST="$RUNNER_TEMP/fea-smoke-mac"
+            rm -rf "$FEA_TEST" && mkdir -p "$FEA_TEST"
+            tar -xzf "$STAGE"/blobs/fea-darwin-arm64-*.tar.gz -C "$FEA_TEST"
+            test -f "$FEA_TEST"/notices/THIRD_PARTY_NOTICES-fea.txt
+            "$FEA_TEST"/.cache/fea/python/bin/python3 -I -c "import netgen, ngsolve; print('packed macOS FEA ok:', ngsolve.__version__)"
+            rm -rf "$FEA_TEST"
           fi
 
       - name: Delete ephemeral signing keychain and notary key
@@ -419,10 +452,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Verify release deploy key is configured before publishing
+        if: ${{ !inputs.skip_publish }}
+        env:
+          APP_DEPLOY_KEY: ${{ secrets.APP_DEPLOY_KEY }}
+        run: |
+          if [ -z "$APP_DEPLOY_KEY" ]; then
+            echo "::error::APP_DEPLOY_KEY secret is required in the release environment so pushing the tag triggers publish.yml"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ssh-key: ${{ inputs.skip_publish && '' || secrets.APP_DEPLOY_KEY }}
+          ssh-key: ${{ !inputs.skip_publish && secrets.APP_DEPLOY_KEY || '' }}
 
       - name: Set up pinned Node without installing npm packages
         id: node
@@ -431,6 +474,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
 
       - name: Link workspace modules locally (no pnpm install beside signing key)
         run: |

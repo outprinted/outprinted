@@ -31,4 +31,4 @@ gh release create "$TAG" "$ARCHIVES"/* \
   --verify-tag \
   --repo "$REPO" \
   --title "$TAG" \
-  --notes "Corresponding AGPL-3.0 and LGPL-2.1 source archives and SHA256SUMS for release $TAG."
+  --notes "Corresponding AGPL-3.0, GPL-2.0, and LGPL-2.1 source archives and SHA256SUMS for release $TAG."

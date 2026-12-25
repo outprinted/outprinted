@@ -448,10 +448,13 @@ async function finalize(
   if (problems.length) fail(`manifest verification failed:\n  ${problems.join("\n  ")}`);
 
   const stageRoot = resolve(descriptorsDir, "..");
-  // Verify every newly built blob present locally matches its descriptor before uploading or publishing.
+  // Verify every newly built blob matches its descriptor (and require local presence on dry runs where R2 isn't checked).
   for (const d of descriptors) {
     const file = join(stageRoot, d.artifact.file);
-    if (!existsSync(file)) continue;
+    if (!existsSync(file)) {
+      if (skipUpload) fail(`staged blob ${d.artifact.file} is missing from ${stageRoot}`);
+      continue;
+    }
     const size = statSync(file).size;
     if (size !== d.artifact.size || sha256File(file) !== d.artifact.sha256) {
       fail(`staged blob ${d.artifact.file} does not match its descriptor (size or SHA-256 mismatch)`);

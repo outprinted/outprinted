@@ -181,7 +181,7 @@ function occtArchive(root: string, cacheDirs: readonly string[]): MirroredArchiv
   };
 }
 
-/** FEA LGPL source archives by `build123d/fea/sources.pin`, checked against `build123d/fea/requirements.lock`. */
+/** FEA GPL/LGPL source archives by `build123d/fea/sources.pin`, checked against `build123d/fea/requirements.lock`. */
 function feaArchives(root: string, cacheDirs: readonly string[]): MirroredArchive[] {
   const lockFile = join(root, "build123d", "fea", "requirements.lock");
   const pinFile = join(root, "build123d", "fea", "sources.pin");
@@ -192,7 +192,7 @@ function feaArchives(root: string, cacheDirs: readonly string[]): MirroredArchiv
     { key: "ngsolve", label: "NGSolve", pkg: "ngsolve", tagPrefix: "v", dot: "." },
     { key: "occt", label: "FEA OCCT", pkg: "netgen-occt", tagPrefix: "V", dot: "_" },
   ] as const;
-  return specs.map(({ key, label, pkg, tagPrefix, dot }) => {
+  const versioned = specs.map(({ key, label, pkg, tagPrefix, dot }) => {
     const version = new RegExp(`^${pkg}==(\\d+\\.\\d+\\.\\d+)`, "m").exec(lock)?.[1];
     if (!version) throw new Error(`${lockFile} pins no ${pkg}`);
     const [url, sha256] = new RegExp(`^${key} (\\S+) (\\S+)$`, "m").exec(pinText)?.slice(1) ?? [];
@@ -211,6 +211,23 @@ function feaArchives(root: string, cacheDirs: readonly string[]): MirroredArchiv
       cached: cacheDirs.flatMap((d) => [join(d, fileName), join(d, urlBase)]),
     };
   });
+  // SuiteSparse + METIS source commit compiled into NGSolve/Netgen wheels (UMFPACK is GPL-2.0-or-later).
+  const [ssUrl, ssSha] = /^suitesparse (\S+) (\S+)$/m.exec(pinText)?.slice(1) ?? [];
+  if (!ssUrl || !isSha256(ssSha)) throw new Error(`${pinFile}: no "suitesparse <url> <sha256>" line`);
+  const ssCommit = /\/([0-9a-f]{40})\.tar\.gz$/i.exec(ssUrl)?.[1];
+  if (!ssCommit) throw new Error(`${pinFile}: suitesparse URL must pin a 40-hex commit archive, got ${ssUrl}`);
+  const ssFile = `suitesparse-${ssCommit.slice(0, 12)}.tar.gz`;
+  const ssBase = basename(new URL(ssUrl).pathname);
+  return [
+    ...versioned,
+    {
+      label: "SuiteSparse/METIS",
+      fileName: ssFile,
+      url: ssUrl,
+      sha256: ssSha.toLowerCase(),
+      cached: cacheDirs.flatMap((d) => [join(d, ssFile), join(d, ssBase)]),
+    },
+  ];
 }
 
 /** Stage a mirrored archive from where it was kept or by fetching (and SHA-256 verifying when pinned) its URL. */

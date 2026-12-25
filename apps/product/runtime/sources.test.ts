@@ -33,13 +33,14 @@ function makeFakeRepo(
       netgen: Buffer.from("fake-netgen-tar-gz-bytes"),
       ngsolve: Buffer.from("fake-ngsolve-tar-gz-bytes"),
       occt: Buffer.from("fake-fea-occt-tar-gz-bytes"),
+      suitesparse: Buffer.from("fake-suitesparse-tar-gz-bytes"),
     },
     withStubs = true,
   }: {
     occtVersion?: string;
     feaOcctVersion?: string;
     feaBaseUrl?: string;
-    feaBytes?: { netgen: Buffer; ngsolve: Buffer; occt: Buffer };
+    feaBytes?: { netgen: Buffer; ngsolve: Buffer; occt: Buffer; suitesparse: Buffer };
     withStubs?: boolean;
   } = {},
 ) {
@@ -56,7 +57,7 @@ function makeFakeRepo(
   );
   writeFileSync(
     join(root, "build123d", "fea", "sources.pin"),
-    `netgen ${feaBaseUrl}/netgen-v6.2.2608.tar.gz ${sha256(feaBytes.netgen)}\nngsolve ${feaBaseUrl}/ngsolve-v6.2.2608.tar.gz ${sha256(feaBytes.ngsolve)}\nocct ${feaBaseUrl}/V7_8_1.tar.gz ${sha256(feaBytes.occt)}\n`,
+    `netgen ${feaBaseUrl}/netgen-v6.2.2608.tar.gz ${sha256(feaBytes.netgen)}\nngsolve ${feaBaseUrl}/ngsolve-v6.2.2608.tar.gz ${sha256(feaBytes.ngsolve)}\nocct ${feaBaseUrl}/V7_8_1.tar.gz ${sha256(feaBytes.occt)}\nsuitesparse ${feaBaseUrl}/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz ${sha256(feaBytes.suitesparse)}\n`,
   );
 
   writeFileSync(join(root, "agpl", "CMakeLists.txt"), "cmake_minimum_required(VERSION 3.29)\n");
@@ -88,6 +89,7 @@ describe("source archive staging", () => {
       netgen: Buffer.from("fake-netgen-tar-gz-bytes"),
       ngsolve: Buffer.from("fake-ngsolve-tar-gz-bytes"),
       occt: Buffer.from("fake-fea-occt-tar-gz-bytes"),
+      suitesparse: Buffer.from("fake-suitesparse-tar-gz-bytes"),
     };
     const root = makeFakeRepo("cached", "https://occt.example/archive/refs/tags/V8_0_1.tar.gz", occtBytes, { feaBytes });
     const kept = join(scratch, "kept");
@@ -97,6 +99,7 @@ describe("source archive staging", () => {
     writeFileSync(join(kept, "netgen-6.2.2608.tar.gz"), feaBytes.netgen);
     writeFileSync(join(kept, "ngsolve-6.2.2608.tar.gz"), feaBytes.ngsolve);
     writeFileSync(join(kept, "occt-7.8.1.tar.gz"), feaBytes.occt);
+    writeFileSync(join(kept, "suitesparse-1618fd16ea34.tar.gz"), feaBytes.suitesparse);
 
     const outA = join(scratch, "out-a");
     const outB = join(scratch, "out-b");
@@ -111,6 +114,7 @@ describe("source archive staging", () => {
       "source/occt-8.0.1.tar.gz",
       "source/orcaslicer-2.4.2.tar.gz",
       "source/print-agpl-0.0.16.tar.gz",
+      "source/suitesparse-1618fd16ea34.tar.gz",
       "source/SHA256SUMS",
     ]);
     expect(existsSync(join(outA, "source", "print-agpl-latest.tar.gz"))).toBe(false);
@@ -143,7 +147,7 @@ describe("source archive staging", () => {
     expect(readFileSync(join(outA, "source", "occt-8.0.1.tar.gz")).equals(occtBytes)).toBe(true);
 
     const sums = readFileSync(join(outA, "source", "SHA256SUMS"), "utf8");
-    for (const d of first.slice(0, 6)) {
+    for (const d of first.slice(0, 7)) {
       expect(sums).toContain(`${d.sha256}  ${d.file.replace("source/", "")}\n`);
     }
   });
@@ -155,6 +159,7 @@ describe("source archive staging", () => {
       netgen: Buffer.from("netgen-no-stubs"),
       ngsolve: Buffer.from("ngsolve-no-stubs"),
       occt: Buffer.from("fea-occt-no-stubs"),
+      suitesparse: Buffer.from("suitesparse-no-stubs"),
     };
     const root = makeFakeRepo("no-stubs", "https://occt.example/archive/refs/tags/V8_0_1.tar.gz", occtBytes, { feaBytes, withStubs: false });
     const kept = join(scratch, "kept-no-stubs");
@@ -164,6 +169,7 @@ describe("source archive staging", () => {
     writeFileSync(join(kept, "netgen-6.2.2608.tar.gz"), feaBytes.netgen);
     writeFileSync(join(kept, "ngsolve-6.2.2608.tar.gz"), feaBytes.ngsolve);
     writeFileSync(join(kept, "occt-7.8.1.tar.gz"), feaBytes.occt);
+    writeFileSync(join(kept, "suitesparse-1618fd16ea34.tar.gz"), feaBytes.suitesparse);
 
     const out = join(scratch, "out-no-stubs");
     await stageSourceArchives(out, { root, version: "0.1.7", cacheDirs: [kept] });
@@ -188,6 +194,7 @@ describe("source archive staging", () => {
       netgen: Buffer.from("verified-netgen-archive"),
       ngsolve: Buffer.from("verified-ngsolve-archive"),
       occt: Buffer.from("verified-fea-occt-archive"),
+      suitesparse: Buffer.from("verified-suitesparse-archive"),
     };
     let served: Record<string, Buffer> = {
       "/v2.4.2.tar.gz": goodOrca,
@@ -195,6 +202,7 @@ describe("source archive staging", () => {
       "/netgen-v6.2.2608.tar.gz": feaBytes.netgen,
       "/ngsolve-v6.2.2608.tar.gz": feaBytes.ngsolve,
       "/V7_8_1.tar.gz": feaBytes.occt,
+      "/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz": feaBytes.suitesparse,
     };
     const server = createServer((req, res) => {
       res.writeHead(200);
@@ -211,6 +219,7 @@ describe("source archive staging", () => {
       expect(staged.find((d) => d.file === "source/netgen-6.2.2608.tar.gz")?.sha256).toBe(sha256(feaBytes.netgen));
       expect(staged.find((d) => d.file === "source/ngsolve-6.2.2608.tar.gz")?.sha256).toBe(sha256(feaBytes.ngsolve));
       expect(staged.find((d) => d.file === "source/occt-7.8.1.tar.gz")?.sha256).toBe(sha256(feaBytes.occt));
+      expect(staged.find((d) => d.file === "source/suitesparse-1618fd16ea34.tar.gz")?.sha256).toBe(sha256(feaBytes.suitesparse));
 
       served = { ...served, "/V8_0_1.tar.gz": Buffer.from("corrupted-occt-archive") };
       const outBad = join(scratch, "out-fetched-bad");
@@ -250,5 +259,6 @@ describe("source archive staging", () => {
     expect(pin).toMatch(new RegExp(`^netgen \\S+/v${netgen!.replaceAll(".", "\\.")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
     expect(pin).toMatch(new RegExp(`^ngsolve \\S+/v${ngsolve!.replaceAll(".", "\\.")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
     expect(pin).toMatch(new RegExp(`^occt \\S+/V${occt!.replaceAll(".", "_")}\\.tar\\.gz [0-9a-f]{64}$`, "m"));
+    expect(pin).toMatch(/^suitesparse \S+\/[0-9a-f]{40}\.tar\.gz [0-9a-f]{64}$/m);
   });
 });

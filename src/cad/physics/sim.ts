@@ -141,6 +141,7 @@ interface ActiveMotorDrive {
   ticksLeft: number;
   saturatedTicks: number;
   stallAnchorQ: number;
+  startedOutsideTol: boolean;
   reachedTargetOnce: boolean;
   stalled: boolean;
 }
@@ -481,11 +482,7 @@ function closestHolderSurfaceGapMm(model: MjModel, mjBody: number, locBot: Vec3,
     }
   }
   if (Number.isFinite(best)) return best;
-  return locBot[2] < bodyBounds.minZ
-    ? bodyBounds.minZ - locBot[2]
-    : locBot[2] > bodyBounds.maxZ
-      ? locBot[2] - bodyBounds.maxZ
-      : 0;
+  return Math.abs(bodyBounds.maxZ - locBot[2]);
 }
 
 /** Exact lowest world Z point (mm) of a prop primitive from its live orientation matrix. */
@@ -1468,7 +1465,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           const stallWindowMs = Math.max(300, Math.min(1000, (stallMoveTol / Math.max(1e-4, 0.25 * md.speedSi)) * 1000));
           const toTarget = md.targetQ - q;
           if (Math.abs(toTarget) <= stallErrTol) {
-            md.reachedTargetOnce = true;
+            if (md.startedOutsideTol) md.reachedTargetOnce = true;
             md.saturatedTicks = 0;
             md.stallAnchorQ = q;
             md.stalled = false;
@@ -1986,6 +1983,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     const targetQ = clampJointTarget(jb, targetUser * scale);
     const speedSi = Math.max(1e-4, Math.abs(speedUser) * scale);
     const ticks = Math.max(1, Math.round(durationMs / (baseDt * 1000)));
+    const stallErrTol = jb.decl.kind === "hinge" ? 4 * DEG_TO_RAD : 1.0 * MM;
     motorDriveState = {
       jb,
       targetQ,
@@ -1996,6 +1994,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       ticksLeft: ticks,
       saturatedTicks: 0,
       stallAnchorQ: q0,
+      startedOutsideTol: Math.abs(targetQ - q0) > stallErrTol,
       reachedTargetOnce: false,
       stalled: false,
     };

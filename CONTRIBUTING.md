@@ -43,6 +43,6 @@ pnpm dev
 
 [AGENTS.md](AGENTS.md) has the few rules no test can hold, for people and agents alike. An agent may write your change. You answer for it.
 
-It lands as one commit on `main`. Where that changes what the app ships, a release follows, built and signed on the maintainers' own machines, and installed apps update themselves.
+It lands as one commit on `main`. Where that changes what the app ships, a release follows, built and signed in GitHub Actions, and installed apps update themselves.
 
 What you contribute is under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only), except in `engine/manifold/decompose.cmake` (Apache-2.0) and `src/fonts/space-grotesk-OFL.txt` (SIL OFL-1.1).

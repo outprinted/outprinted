@@ -10,7 +10,7 @@ import { type System, SYSTEMS } from "@platform/desktop/manifest.ts";
 import { writeNotices } from "@platform/desktop/notices.ts";
 import { readPin } from "@platform/desktop/pins.ts";
 import { sourcesOf } from "../../../src/engine/build/sources.ts";
-import { appAssetNotices, npmNotices, printComponents, runtimeComponents } from "./notices.ts";
+import { appAssetNotices, feaNotices, npmNotices, printComponents, runtimeComponents } from "./notices.ts";
 import { APP, brandInfo, buildServer, depsNotices, fetchPinnedNode, installsDirFor, linksCopied, relocateTree, run, stageApp, stageDeps, stageEngine, verifyEngine, walk } from "./pack.ts";
 import { desktopVersion, NODE_PIN, ROOT } from "./pins.ts";
 import { type SourceArchive, type StageSourcesOptions, stageSourceArchives } from "./sources.ts";
@@ -87,6 +87,8 @@ function depsHashFor(system: System): string {
     "build123d/links.py",
     "build123d/queries.py",
     "build123d/supports.py",
+    "build123d/loads.py",
+    "build123d/physics.py",
     "build123d/assembly.py",
     "build123d/setup.sh",
     "scripts/setup-helpers.sh",
@@ -126,7 +128,12 @@ export function feaHashFor(system: System): string {
   const files = [
     "build123d/python.pin",
     "build123d/fea/requirements.lock",
+    "build123d/fea/sources.pin",
     "build123d/fea/setup.sh",
+    "packages/desktop/elf.ts",
+    "packages/desktop/macho.ts",
+    "packages/desktop/notices.ts",
+    "apps/product/runtime/notices.ts",
   ];
   return createHash("sha256").update(`fea-v1\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
 }
@@ -276,8 +283,11 @@ function buildFeaLayer(system: System, outDir: string) {
     mkdirSync(dirname(dest), { recursive: true });
     run("cp", ["-a", join(feaSrc, part), dest]);
   }
+  if (system === "win32-x64") linksCopied(stage);
   const cut = relocateTree(stage, system, installs);
   if (system !== "win32-x64") say(`fea (${system}): rewrote search paths in ${cut} files`);
+  const brand = brandInfo();
+  writeNotices(join(stage, "notices"), "THIRD_PARTY_NOTICES-fea", `Third-party software notices for ${brand.name} optional FEA runtime (${system})`, feaNotices(ROOT, installs, system, brand.repo));
   const artifact = packTarGz(stage, outDir, `fea-${system}`, hash);
   rmSync(stage, { recursive: true, force: true });
   const desc: Descriptor = { kind: "fea", system, artifact };

@@ -9,8 +9,9 @@ import { desktopVersion, ROOT } from "./pins.ts";
  * `brand.json`'s `repo`: writes versioned
  * `print-agpl-<version>.tar.gz` containing `agpl/`,
  * `scripts/orcaslicer/orca-slicer-cli.c`, and `scripts/orcaslicer/stubs/`
- * (when present); mirrors the pinned OrcaSlicer (`scripts/orcaslicer/source.pin`)
- * and Open CASCADE Technology (`build123d/occt.pin`) source archives; and
+ * (when present); mirrors the pinned OrcaSlicer (`scripts/orcaslicer/source.pin`),
+ * Open CASCADE Technology (`build123d/occt.pin`), and isolated FEA
+ * (`build123d/fea/sources.pin`: Netgen, NGSolve, OCCT) source archives; and
  * writes `SHA256SUMS` under `<outDir>/source/`.
  */
 
@@ -180,6 +181,38 @@ function occtArchive(root: string, cacheDirs: readonly string[]): MirroredArchiv
   };
 }
 
+/** FEA LGPL source archives by `build123d/fea/sources.pin`, checked against `build123d/fea/requirements.lock`. */
+function feaArchives(root: string, cacheDirs: readonly string[]): MirroredArchive[] {
+  const lockFile = join(root, "build123d", "fea", "requirements.lock");
+  const pinFile = join(root, "build123d", "fea", "sources.pin");
+  const lock = readFileSync(lockFile, "utf8");
+  const pinText = readFileSync(pinFile, "utf8");
+  const specs = [
+    { key: "netgen", label: "Netgen", pkg: "netgen-mesher", tagPrefix: "v", dot: "." },
+    { key: "ngsolve", label: "NGSolve", pkg: "ngsolve", tagPrefix: "v", dot: "." },
+    { key: "occt", label: "FEA OCCT", pkg: "netgen-occt", tagPrefix: "V", dot: "_" },
+  ] as const;
+  return specs.map(({ key, label, pkg, tagPrefix, dot }) => {
+    const version = new RegExp(`^${pkg}==(\\d+\\.\\d+\\.\\d+)`, "m").exec(lock)?.[1];
+    if (!version) throw new Error(`${lockFile} pins no ${pkg}`);
+    const [url, sha256] = new RegExp(`^${key} (\\S+) (\\S+)$`, "m").exec(pinText)?.slice(1) ?? [];
+    if (!url || !isSha256(sha256)) throw new Error(`${pinFile}: no "${key} <url> <sha256>" line`);
+    const tag = `${tagPrefix}${version.replaceAll(".", dot)}`;
+    if (!url.includes(`${tag}.`)) {
+      throw new Error(`${pinFile} names ${url}, but ${pkg} in ${lockFile} pins ${version}: pin that version's source archive`);
+    }
+    const fileName = `${key}-${version}.tar.gz`;
+    const urlBase = basename(new URL(url).pathname);
+    return {
+      label,
+      fileName,
+      url,
+      sha256: sha256.toLowerCase(),
+      cached: cacheDirs.flatMap((d) => [join(d, fileName), join(d, urlBase)]),
+    };
+  });
+}
+
 /** Stage a mirrored archive from where it was kept or by fetching (and SHA-256 verifying when pinned) its URL. */
 async function stageMirrored(sourceDir: string, archive: MirroredArchive): Promise<string> {
   const target = join(sourceDir, archive.fileName);
@@ -239,6 +272,7 @@ export async function stageSourceArchives(outDir: string, opts: StageSourcesOpti
   const mirrored = [
     orcaslicerArchive(root, cacheDirs, opts.orcaslicerSource),
     occtArchive(root, cacheDirs),
+    ...feaArchives(root, cacheDirs),
   ];
   const sourceDir = join(outDir, "source");
   mkdirSync(sourceDir, { recursive: true });

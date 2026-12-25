@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { NoticesMissing } from "@platform/desktop/notices.ts";
 import { brandOf } from "@platform/shared/brand.ts";
-import { appAssetNotices, condaNotices, npmNotices, printComponents, pythonNotices, runtimeComponents, windowsLibraries } from "./notices.ts";
+import { appAssetNotices, condaNotices, feaNotices, npmNotices, printComponents, pythonNotices, runtimeComponents, windowsLibraries } from "./notices.ts";
 
 const REPO = brandOf(join(import.meta.dirname, "..")).brand.repo!;
 
@@ -213,5 +213,52 @@ describe("the notices of build123d's Python runtime", () => {
     for (const expected of ["CPython", "Open CASCADE Technology", "Liberation Fonts", "build123d", "bd_warehouse", "pypdfium2"]) expect(names).toContain(expected);
     expect(notices.every((n) => n.texts.length > 0 && n.texts.every((t) => t.text.length > 0))).toBe(true);
     expect(notices.find((n) => n.name === "Open CASCADE Technology")!.asks).toMatch(/LGPL-2\.1/);
+  });
+});
+
+describe("the notices of the optional FEA runtime", () => {
+  it("cover CPython, Netgen, NGSolve, OCCT, installed FEA wheels, and bundled libgfortran", () => {
+    const root = join(scratch, "fea-root");
+    const installs = join(root, ".cache");
+    mkdirSync(join(root, "build123d", "fea"), { recursive: true });
+    mkdirSync(join(root, "apps", "product", "desktop"), { recursive: true });
+    writeFileSync(join(root, "apps", "product", "desktop", "package.json"), JSON.stringify({ version: "2026.12.9" }));
+    writeFileSync(join(root, "build123d", "python.pin"), "version 3.13.11\n");
+    writeFileSync(
+      join(root, "build123d", "fea", "requirements.lock"),
+      "netgen-mesher==6.2.2608\nnetgen-occt==7.8.1\nngsolve==6.2.2608\n",
+    );
+    const site = join(installs, "fea", "python", "lib", "python3.13", "site-packages");
+    mkdirSync(join(site, "ngsolve_openblas-0.3.33.dist-info"), { recursive: true });
+    writeFileSync(
+      join(site, "ngsolve_openblas-0.3.33.dist-info", "METADATA"),
+      "Name: ngsolve_openblas\nVersion: 0.3.33\nLicense-Expression: BSD-3-Clause\n\n",
+    );
+    mkdirSync(join(site, "ngsolve_openblas"), { recursive: true });
+    writeFileSync(join(site, "ngsolve_openblas", "libgfortran.so.5.0.0"), "");
+
+    const notices = feaNotices(root, installs, "linux-x64");
+    expect(notices.map((n) => [n.name, n.version, n.license])).toEqual([
+      ["CPython", "3.13.11", "PSF-2.0"],
+      ["Netgen", "6.2.2608", "LGPL-2.1-only"],
+      ["NGSolve", "6.2.2608", "LGPL-2.1-only"],
+      ["Open CASCADE Technology", "7.8.1", "LGPL-2.1-only WITH OCCT-exception-1.0"],
+      ["ngsolve_openblas", "0.3.33", "BSD-3-Clause"],
+      ["libgfortran (GCC Fortran Runtime)", "", "GPL-3.0-only WITH GCC-exception-3.1"],
+    ]);
+    expect(notices.find((n) => n.name === "Netgen")!.source).toBe(`${REPO}/releases/download/v2026.12.9/netgen-6.2.2608.tar.gz`);
+    expect(notices.find((n) => n.name === "NGSolve")!.source).toBe(`${REPO}/releases/download/v2026.12.9/ngsolve-6.2.2608.tar.gz`);
+    expect(notices.find((n) => n.name === "Open CASCADE Technology")!.source).toBe(`${REPO}/releases/download/v2026.12.9/occt-7.8.1.tar.gz`);
+    expect(notices.every((n) => n.texts.length > 0)).toBe(true);
+  });
+
+  const repoRoot = join(import.meta.dirname, "..", "..", "..");
+  const feaInstalled = existsSync(join(repoRoot, ".cache", "fea", ".installed"));
+  it.runIf(feaInstalled)("cover every wheel installed in .cache/fea with license text", () => {
+    const sys = process.platform === "win32" ? "win32-x64" : (`${process.platform}-${process.arch}` as "linux-x64" | "darwin-arm64");
+    const notices = feaNotices(repoRoot, join(repoRoot, ".cache"), sys);
+    const names = new Set(notices.map((n) => n.name));
+    for (const expected of ["CPython", "Netgen", "NGSolve", "Open CASCADE Technology", "numpy"]) expect(names).toContain(expected);
+    expect(notices.every((n) => n.texts.length > 0 && n.texts.every((t) => t.text.length > 0))).toBe(true);
   });
 });

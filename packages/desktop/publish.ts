@@ -1,10 +1,10 @@
-import { createHash, createHmac, createPublicKey } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
 
 import { brandOf } from "@platform/shared/brand.ts";
 import { appRelease } from "./release.ts";
-import { feedOf, notThere, readManifest } from "./feed.ts";
+import { FEED_PUBLIC_KEY, feedOf, notThere, readManifest } from "./feed.ts";
 import { envValue } from "./home.ts";
 import { installerBrand, writeInstallers } from "./installers.ts";
 import type { Descriptor } from "./layers.ts";
@@ -15,7 +15,7 @@ import { checkManifestDir, KEYS, PRIVATE_KEY, PUBLIC_KEY, signManifestDir } from
  * Incremental content-addressed desktop release planner and S3/R2 publisher, for the
  * app whose release module (release.ts `AppRelease`) it is given first:
  *
- *   node publish.ts <release-module> plan <plan.json> [--force] [--bucket <name>]
+ *   node publish.ts <release-module> plan <plan.json> [--force] [--bucket <name>] [--skip-optional-fea]
  *     Computes deterministic hashes for all systems, checks live R2 blobs via HEAD,
  *     and emits which layers must be built vs reused from R2.
  *
@@ -77,7 +77,7 @@ function privateKeyPem(): string {
 function publicKeyPem(): string {
   if (process.env.RUNTIME_SIGNING_PUBLIC_KEY?.trim()) return process.env.RUNTIME_SIGNING_PUBLIC_KEY;
   if (existsSync(PUBLIC_KEY)) return readFileSync(PUBLIC_KEY, "utf8");
-  return createPublicKey(privateKeyPem()).export({ type: "spki", format: "pem" }) as string;
+  return FEED_PUBLIC_KEY;
 }
 
 interface S3Config {
@@ -291,7 +291,7 @@ async function putObject(cfg: S3Config, bucket: string, key: string, file: strin
   }
 }
 
-async function planRelease(outFile: string, bucket: string, force: boolean): Promise<void> {
+async function planRelease(outFile: string, bucket: string, force: boolean, skipOptionalFea: boolean): Promise<void> {
   const version = VERSION;
   let live: ReleaseManifest | undefined;
   if (!force) {
@@ -315,7 +315,7 @@ async function planRelease(outFile: string, bucket: string, force: boolean): Pro
 
   for (const sys of SYSTEMS) {
     const reqHashes = await computeSystemHashes(sys);
-    const optHashes = computeOptionalHashes ? await computeOptionalHashes(sys) : {};
+    const optHashes = !skipOptionalFea && computeOptionalHashes ? await computeOptionalHashes(sys) : {};
     hashes[sys] = { ...reqHashes, ...optHashes };
     reused[sys] = {};
     build[sys] = { shell: true, node: true, engine: true, deps: true };
@@ -448,6 +448,15 @@ async function finalize(
   if (problems.length) fail(`manifest verification failed:\n  ${problems.join("\n  ")}`);
 
   const stageRoot = resolve(descriptorsDir, "..");
+  // Verify every newly built blob present locally matches its descriptor before uploading or publishing.
+  for (const d of descriptors) {
+    const file = join(stageRoot, d.artifact.file);
+    if (!existsSync(file)) continue;
+    const size = statSync(file).size;
+    if (size !== d.artifact.size || sha256File(file) !== d.artifact.sha256) {
+      fail(`staged blob ${d.artifact.file} does not match its descriptor (size or SHA-256 mismatch)`);
+    }
+  }
   const dmgDir = join(stageRoot, "dmg");
   const dmgFiles = existsSync(dmgDir)
     ? readdirSync(dmgDir)
@@ -526,8 +535,8 @@ async function main([command, ...args]: string[]) {
   const bucket = flagValue(args, "--bucket") ?? defaultBucket();
   if (command === "plan") {
     const out = args[0];
-    if (!out) fail("usage: publish.ts plan <plan.json> [--force] [--bucket <name>]");
-    await planRelease(resolve(cwd, out), bucket, args.includes("--force"));
+    if (!out) fail("usage: publish.ts plan <plan.json> [--force] [--bucket <name>] [--skip-optional-fea]");
+    await planRelease(resolve(cwd, out), bucket, args.includes("--force"), args.includes("--skip-optional-fea"));
     return;
   }
   if (command === "upload-blobs") {

@@ -8,8 +8,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
-import { build } from "rolldown";
-
 import { brandOf } from "@platform/shared/brand.ts";
 import { sha256File, type System } from "./manifest.ts";
 import { readPin } from "./pins.ts";
@@ -83,6 +81,8 @@ const OWN_MADE_WITH = ["build.ts", "electron.pin", "electronPin.ts", "entitlemen
 
 /** Every file of the checkout the shell's programs import, as Rolldown bundles them, by its path from there. */
 async function shellImports(source: ShellSource): Promise<string[]> {
+  // Imported lazily so `publish.ts finalize` runs without installing npm packages beside the signing key.
+  const { build } = await import("rolldown");
   const bundles = await Promise.all(
     Object.values(programs(source)).map(({ input, plugin }) =>
       build({

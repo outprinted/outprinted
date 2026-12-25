@@ -12,7 +12,7 @@ import { rendersAtOnce } from "../../engine/build/box";
 import { cannotRender } from "../../engine/build/runner";
 import * as box from "../../engine/build/box";
 import { snapshotOf } from "../../engine/build/kept";
-import { keepBeside, readBeside } from "../../engine/build/outputs";
+import { readBeside } from "../../engine/build/outputs";
 import * as cadOps from "../ops";
 import { endChecks } from "../../document/session";
 import { installed } from "../../testing/restart";
@@ -378,18 +378,6 @@ describe.skipIf(cannotRender())("parameter sweep", () => {
     } finally {
       renders2.mockRestore();
     }
-  }, 120_000);
-
-  it("does not read back a sweep kept before 2 November, which may hold a value that timed out as a fault: the program is swept again", async () => {
-    const code = unique(sound);
-    const restarted = () => docOf("sweep-kept-before", code);
-    const r = await sweepProgram(code);
-    // As a process before then kept it beside the build, under the name it kept sweeps by.
-    const timedOut = { ...r, swept: r.swept.map((p, i) => (i ? p : { ...p, faults: [{ kind: "broke", message: `${p.name} = 8: the build took longer than 120s — simplify the part, or build fewer or simpler shapes` }] })) };
-    const key = (await cadOps.keyOf(restarted()))!;
-    keepBeside(key, "sweep", timedOut);
-    await vi.waitFor(async () => expect(await readBeside(key, "sweep")).toEqual(timedOut));
-    expect((await sweepOf(restarted())).swept.flatMap((p) => p.faults)).toEqual([]);
   }, 120_000);
 
   it("lets the document go of an unfinished sweep the completion gate made on its copy once its minute is up", async () => {

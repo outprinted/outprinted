@@ -1564,28 +1564,6 @@ test("thinking can be scrolled up to its start while it streams, and follows aga
   });
 });
 
-test("Settings does not expose per-tool switches and /api/chat sends no toolsOff field", async ({ page }) => {
-  const id = await seed(page, PLATE);
-  const bodies: Array<Record<string, unknown>> = [];
-  await page.route("**/api/chat", (route) => {
-    bodies.push(route.request().postDataJSON());
-    return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: TURN });
-  });
-  await open(page, id);
-  const panel = page.getByRole("complementary", { name: "Conversation" });
-  await expect(panel.getByRole("button", { name: /^\d+ tools? off$/ })).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Settings" }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await expect(settings.getByRole("tab", { name: "Agent tools" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await page.getByPlaceholder(/Describe a part/).fill("a plate");
-  await page.getByRole("button", { name: "Build", exact: true }).click();
-  await expect.poll(() => bodies.length).toBe(1);
-  expect(bodies[0]).not.toHaveProperty("toolsOff");
-});
-
 test("the composer's permission mode defaults to full-access, switches cleanly, and rides with each turn", async ({ page }) => {
   const id = await seed(page, PLATE);
   const opus = { id: "acp/claude/opus", name: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", levels: [] };

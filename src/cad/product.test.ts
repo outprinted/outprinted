@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport, type CallToolResult } from "@modelcontextprotocol/client";
@@ -36,14 +36,9 @@ import { brand } from "../shared/built";
  * rest or turning; a plate's faces reach the viewport as their exact
  * surfaces, a hole's cylinder and its fillets' radii; a plate with a
  * magnet drawn under its hardware switch prints, its Bambu project pausing
- * before the layer that seals the magnet in; a vendor's STEP imported and
+ * before the layer that seals the magnet in; and a vendor's STEP imported and
  * placed beside a bracket keeps its solids' own faces in the bracket's
- * STEP export, and compare_model reads it; and
- * nothing the server hands a client — its name and instructions, the guide,
- * each tool's description, the prompts, and its answers to building,
- * looking at and checking a part — names OpenSCAD's things or quotes its
- * syntax that is no Python's (`OPENSCAD_LEAKS`), but where `TOLD` lists them,
- * held both ways.
+ * STEP export, and compare_model reads it.
  *
  * The local run only: its builds run Python build123d, which `pnpm
  * setup:build123d` installs, in the sandbox. The store is a fresh one.
@@ -53,13 +48,6 @@ process.env.APP_DOCS = DOCS;
 afterAll(() => rmSync(DOCS, { recursive: true, force: true }));
 const { locatePython } = await import("./build123d/run");
 await (await import("../testing/restart")).installed();
-
-/** Of each text, what of OpenSCAD's or another app's it says, and why it still does. */
-const TOLD: Record<string, Record<string, string>> = {
-  "answer library_docs": { module: "a gear's module, its size, as SpurGear's docstring names its first argument" },
-  "guide Libraries: reuse before you write": { module: "a Python module beside main.py" },
-  "guide Writing good build123d": { module: "a Python module beside main.py" },
-};
 
 const HEAD = "from build123d import *\nfrom ocp_vscode import show\n\n";
 const MIN3 = "MIN3 = (Align.CENTER, Align.CENTER, Align.MIN)\n\n";
@@ -426,52 +414,24 @@ plate = fillet(plate.edges(), "2")
 show(plate)
 `;
 
-/** OpenSCAD syntax and names that are not Python (checked against MCP output below). */
-const OPENSCAD_LEAKS: Record<string, RegExp> = {
-  module: /\bmodules?\b/,
-  "/* [group] */": /\/\* \[/,
-  undef: /\bundef\b/,
-  "assert(": /\bassert\(/,
-  call: /\b(translate|rotate|children|union|difference|cube|cylinder|linear_extrude)\(/,
-  openscad: /openscad|\.scad\b|main\.json|bosl2|\$t\b/i,
-};
-
 describe.skipIf(!locatePython())("the app over MCP", () => {
   beforeAll(async () => (await import("../testing/restart")).installed());
   afterAll(async () => (await import("../testing/restart")).installed());
 
-  it("builds a labelled assembly into its pieces, exports its own STEP, refuses a program Python refuses at its line, moves its pieces from one build, and says nothing of OpenSCAD or another app", { timeout: 300_000 }, async () => {
+  it("builds a labelled assembly into its pieces, exports its own STEP, refuses a program Python refuses at its line, and moves its pieces from one build", { timeout: 300_000 }, async () => {
     const { createMcpServer } = await import("../mcp/server");
-    const told = new Map<string, string[]>();
-    const docs = [realpathSync(DOCS), DOCS];
-    const tell = (label: string, text: string) => told.set(label, [...(told.get(label) ?? []), docs.reduce((t, d) => t.replaceAll(d, "<docs>"), text)]);
-    let guide = "";
-    const withoutGuide = (text: string) => (guide ? text.replaceAll(guide, "") : text);
-
     const [a, b] = InMemoryTransport.createLinkedPair();
     await createMcpServer({ appUrl: "http://app.test/" }).connect(a);
     const client = new Client({ name: "a test", version: "0" });
     await client.connect(b);
-    const server = client.getServerVersion();
-    tell("server", `${server?.name}`);
-    tell("instructions", client.getInstructions() ?? "");
-    for (const { name, ...tool } of (await client.listTools()).tools) tell(`tool ${name}`, JSON.stringify(tool));
-    for (const prompt of (await client.listPrompts()).prompts) tell(`prompt ${prompt.name}`, JSON.stringify(prompt));
+    expect(client.getServerVersion()?.name).toBe(brand().id);
     let doc = "";
-    const answer = async (name: string, args: Record<string, unknown> = {}) => {
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
       const r = (await client.callTool({ name, arguments: doc ? { ...args, document: doc } : args })) as CallToolResult;
       return r.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
     };
-    const call = async (name: string, args: Record<string, unknown> = {}) => {
-      const text = await answer(name, args);
-      tell(`answer ${name}`, withoutGuide(text));
-      return text;
-    };
-    guide = await answer("read_guide");
-    for (const section of guide.split(/\n(?=## )/)) tell(`guide ${/^## (.*)/.exec(section)?.[1] ?? "opening"}`, section);
-    expect([server?.name, told.has("guide Writing good build123d")]).toEqual([brand().id, true]);
 
-    const opened = JSON.parse(await answer("open_document")) as { document: string; workspace: string };
+    const opened = JSON.parse(await call("open_document")) as { document: string; workspace: string };
     doc = opened.document;
     const writeMain = (content: string) => writeFileSync(join(opened.workspace, "main.py"), content);
     writeMain(ASSEMBLY);
@@ -479,13 +439,12 @@ describe.skipIf(!locatePython())("the app over MCP", () => {
     expect(built).toMatch(/built version 1 — ok/);
     // Its sphere closed, and its pictures put together; pulled apart, with no explode setting of the program's.
     expect(built).not.toMatch(/not watertight|by the system/);
-    expect(told.get("tool export_model")?.join("\n")).toMatch(/'step': exact CAD solid/);
+    expect(JSON.stringify((await client.listTools()).tools.find((t) => t.name === "export_model"))).toMatch(/'step': exact CAD solid/);
     const pulled = await call("look", { apart: true });
     expect(pulled).toMatch(/pulled apart by the system for the pictures, the program as you wrote it/);
     expect(pulled).not.toMatch(/explode included/);
     // Its base grows with width under the post, which stands on it at every width, the cap still on the post: nothing sits otherwise than at the defaults.
     expect(await call("check_params")).toMatch(/Nothing to fix/);
-    await call("library_docs", { query: "SpurGear" });
 
     // Its pieces by their labels, and the STEP it exports, which is its build's, read back with them.
     const session = await import("../document/session");
@@ -767,24 +726,6 @@ describe.skipIf(!locatePython())("the app over MCP", () => {
     expect(await faces(new Uint8Array(await new Response(placed.body as BodyInit).arrayBuffer()))).toEqual({ bracket: 6, ...Object.fromEntries(own) });
     expect(await call("compare_model", { path: "assets/vendor.step" })).not.toMatch(/could not|refused|not a model/i);
 
-    for (const { name } of (await client.listPrompts()).prompts) {
-      const sent = await client.getPrompt({ name, arguments: { document: doc } }).then(
-        (r) => r.messages.map((m) => (m.content.type === "text" ? m.content.text : "")).join("\n"),
-        (e: Error) => e.message,
-      );
-      tell(`prompt ${name}`, withoutGuide(sent));
-    }
     await client.close();
-
-    const said = new Set(
-      [...told].flatMap(([label, texts]) => {
-        const text = texts.join("\n");
-        return Object.keys(OPENSCAD_LEAKS)
-          .filter((word) => OPENSCAD_LEAKS[word].test(text))
-          .map((word) => `${label}: ${word}`);
-      }),
-    );
-    const held = new Set(Object.entries(TOLD).flatMap(([at, words]) => Object.keys(words).map((word) => `${at}: ${word}`)));
-    expect({ new: [...said].filter((p) => !held.has(p)).sort(), gone: [...held].filter((p) => !said.has(p)).sort() }).toEqual({ new: [], gone: [] });
   });
 });

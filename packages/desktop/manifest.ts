@@ -12,7 +12,7 @@ import { compareVersions } from "./version.ts";
  * - `systems[sys].node`: pinned Node.js binary + LICENSE
  * - `systems[sys].engine`: the app's own native program and its libraries, which change with its code
  * - `systems[sys].deps`: what the native program runs with that changes with pins alone (toolchains, interpreters, fonts, programs) + notices
- * - `systems[sys].fea` (optional): isolated Netgen/NGSolve Python runtime installed on demand for structural load checks
+ * - `systems[sys].fea` (optional): Netgen/NGSolve FEA site-packages installed on demand for structural load checks
  *
  * Every artifact is immutable and named by what it holds (layers.ts `packTarGz`),
  * so CI skips building and uploading unchanged layers and clients download only the

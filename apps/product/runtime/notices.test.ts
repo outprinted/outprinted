@@ -253,7 +253,7 @@ describe("the notices of the optional FEA packages", () => {
       ["Open CASCADE Technology", "8.0.1", "LGPL-2.1-only WITH OCCT-exception-1.0"],
       ["UMFPACK (SuiteSparse)", "1618fd16ea34", "GPL-2.0-or-later"],
       ["CHOLMOD (SuiteSparse)", "1618fd16ea34", "LGPL-2.1-or-later AND GPL-2.0-or-later"],
-      ["METIS", "1618fd16ea34", "Apache-2.0"],
+      ["METIS", "5.1.0-p12", "Apache-2.0"],
       ["ngsolve_openblas", "0.3.33", "BSD-3-Clause"],
       ["libgfortran (GCC Fortran Runtime)", "", "GPL-3.0-only WITH GCC-exception-3.1"],
       ["libquadmath (GCC Quad-Precision Math Library)", "", "LGPL-2.1-or-later"],

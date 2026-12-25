@@ -111,7 +111,13 @@ describe("FEA runtime discovery and HTTP request validation", () => {
       mkdirSync(join(dir, ".cache", "fea", "site-packages"), { recursive: true });
       // Still missing .installed marker.
       expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
-      writeFileSync(join(dir, ".cache", "fea", ".installed"), "ngsolve 6.2.2608.post471.dev0\n");
+      writeFileSync(join(dir, ".cache", "fea", ".installed"), "ngsolve 6.2.2608.post471.dev0, python 3.13.11\n");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
+
+      // A stale FEA layer built for an older CPython minor version is treated as not installed.
+      writeFileSync(join(dir, ".cache", "build123d", ".installed"), "build123d 0.13.0, python 3.14.0\n");
+      expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(false);
+      writeFileSync(join(dir, ".cache", "build123d", ".installed"), "build123d 0.13.0, python 3.13.11\n");
       expect((await isolatedInit(dummyDoc)).feaAvailable).toBe(true);
 
       // Remove checkout .cache/fea and verify desktop store discovery checks current.json's fea hash first.
@@ -325,10 +331,12 @@ describe("FEA runtime discovery and HTTP request validation", () => {
   it("queues concurrent unscoped and distinct-client requests without 499s while superseding same-client queued jobs and dropping aborts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fea-queue-"));
     const binRel = process.platform === "win32" ? ["python.exe"] : ["bin", "python3"];
-    const binPath = join(dir, ".cache", "fea", "python", ...binRel);
-    mkdirSync(join(dir, ".cache", "fea", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
+    const binPath = join(dir, ".cache", "build123d", "python", ...binRel);
+    mkdirSync(join(dir, ".cache", "build123d", "python", ...(process.platform === "win32" ? [] : ["bin"])), { recursive: true });
     writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
     if (process.platform !== "win32") chmodSync(binPath, 0o755);
+    writeFileSync(join(dir, ".cache", "build123d", ".installed"), "mock\n");
+    mkdirSync(join(dir, ".cache", "fea", "site-packages"), { recursive: true });
     writeFileSync(join(dir, ".cache", "fea", ".installed"), "mock\n");
 
     const received: Array<{ id: number; forceLabel: string }> = [];

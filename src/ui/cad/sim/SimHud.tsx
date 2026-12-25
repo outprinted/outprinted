@@ -351,7 +351,7 @@ export function SimResultsPanel({
             <div className="flex flex-col gap-1">
               <span className="font-semibold">FEA solver not installed</span>
               <span className="text-[11px] leading-relaxed text-foreground/85">
-                {feaHint ?? "Install the optional isolated Netgen + NGSolve runtime to run structural load checks."}
+                {feaHint ?? "Install the optional Netgen + NGSolve FEA packages to run structural load checks."}
               </span>
             </div>
           </div>

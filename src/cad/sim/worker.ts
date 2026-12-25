@@ -51,8 +51,7 @@ const REFUSED_ELASTOMER = /\b(TPU|TPE|SILICONE|RUBBER|ELASTOMER)\b|^TPU/i;
 
 /** Overlay `.cache/fea/site-packages` and preload `supports` from bundled `build123d/supports.py` so `worker.py` reads the single-source `MATERIAL_MECHANICAL` catalog. */
 const FEA_PRELOAD_PY = [
-  "import os, sys, types",
-  "os.environ.setdefault('PATH', '')",
+  "import sys, types",
   "if _FEA_BOOT.get('site'): sys.path.insert(0, _FEA_BOOT['site'])",
   "_sup = types.ModuleType('supports')",
   "_sup.__file__ = '<build123d/supports.py>'",
@@ -138,12 +137,27 @@ function locateFeaSite(): FeaSiteInstall | null {
   return null;
 }
 
-/** Locate the shared build123d Python interpreter paired with the optional FEA site-packages overlay. */
+/** Extract `python X.Y` major.minor from an `.installed` stamp, if present. */
+function pythonMinorFromStamp(stamp: string | undefined): string | undefined {
+  return /\bpython (\d+\.\d+)/.exec(stamp ?? "")?.[1];
+}
+
+/** Locate the shared build123d Python interpreter paired with a compatible optional FEA site-packages overlay. */
 function locateFeaPython(platform: string = process.platform): FeaPythonInstall | null {
   const py = pythonUnder(ROOT, platform);
   if (!py) return null;
   const fea = locateFeaSite();
   if (!fea) return null;
+  let pyStamp: string | undefined;
+  try {
+    pyStamp = readFileSync(join(py.dir, ".installed"), "utf8").trim() || undefined;
+  } catch {
+    pyStamp = undefined;
+  }
+  const pyMinor = pythonMinorFromStamp(pyStamp);
+  const feaMinor = pythonMinorFromStamp(fea.stamp);
+  // Reject a stale FEA layer compiled for a different CPython minor version so desktop offers a fresh install.
+  if (pyMinor && feaMinor && pyMinor !== feaMinor) return null;
   return { bin: py.bin, ...fea };
 }
 

@@ -25,7 +25,8 @@ PYTHON_HASH=$(sha256sum < build123d/python.pin | cut -c1-12)
 NGSOLVE_VER=$(sed -n 's/^ngsolve==\([^[:space:]\\]*\).*/\1/p' build123d/fea/requirements.lock)
 OCCT_VER=$(sed -n 's/^netgen-occt==\([^[:space:]\\]*\).*/\1/p' build123d/fea/requirements.lock)
 LOCK_HASH=$(sha256sum < build123d/fea/requirements.lock | cut -c1-12)
-SITE_STAMP="$PYTHON_HASH $LOCK_HASH $PLATFORM"
+SETUP_HASH=$(sha256sum < build123d/fea/setup.sh | cut -c1-12)
+SITE_STAMP="$PYTHON_HASH $LOCK_HASH $SETUP_HASH $PLATFORM"
 INSTALLED="ngsolve $NGSOLVE_VER, occt $OCCT_VER, python $PYTHON_VER, packages $LOCK_HASH, system $PLATFORM"
 SITE="$DIR/site-packages"
 
@@ -67,8 +68,11 @@ if [ "$(cat "$DIR/.site" 2>/dev/null)" != "$SITE_STAMP" ] || [ ! -d "$SITE/ngsol
   mkdir -p "$SITE"
   "$UV_BIN" pip install --require-hashes --no-deps --only-binary :all: --target "$SITE" \
     --python-version "${PYTHON_VER%.*}" --python-platform "$UV_PLATFORM" -r build123d/fea/requirements.lock
-  # Drop C++ headers, CMake configs, and wheel test suites that are unused at runtime.
-  rm -rf "$SITE/include" "$SITE/netgen/include" "$SITE/netgen/cmake" "$SITE/lib/cmake"
+  # Drop C++ headers, CMake configs, link-only Windows .lib archives, Linux GUI-only X11/OpenGL libs, and wheel test suites.
+  rm -rf "$SITE/include" "$SITE/netgen/include" "$SITE/netgen/cmake" "$SITE/ngsolve/cmake" "$SITE/lib/cmake"
+  find "$SITE" -type f -name '*.lib' -delete
+  rm -f "$SITE"/netgen/libngguipy*.so* "$SITE"/netgen_mesher.libs/libnggui*.so* \
+    "$SITE"/netgen_mesher.libs/libXmu*.so* "$SITE"/netgen_mesher.libs/libXt*.so* "$SITE"/netgen_mesher.libs/libGLU*.so*
   find "$SITE" -type d -name tests -prune -exec rm -rf {} +
   # Pre-compile .pyc bytecode with the shared build123d interpreter so read-only packs write nothing.
   COMPILE_PY=.cache/build123d/python/bin/python3

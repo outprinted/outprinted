@@ -1,7 +1,7 @@
 # Corresponding GPL-2.0 and LGPL-2.1 source archives for the optional FEA packages
-# (build123d/fea/requirements.lock): Netgen, NGSolve, and SuiteSparse/METIS
-# (UMFPACK/CHOLMOD/METIS compiled into the NGSolve and Netgen wheels). Open CASCADE
-# Technology 8.0.1 is shared with build123d/occt.pin (verified by apps/product/runtime/sources.ts).
+# (build123d/fea/requirements.lock): Netgen, NGSolve, and SuiteSparse
+# (UMFPACK/CHOLMOD compiled into the NGSolve wheels). Open CASCADE Technology
+# 8.0.1 is shared with build123d/occt.pin (verified by apps/product/runtime/sources.ts).
 netgen https://github.com/NGSolve/netgen/archive/cf0b2238086bdfe37826b8d22279f1af03968dd0.tar.gz 34e63e9b000a2e6e5e5faa1ea53aed0f4232ed246d5f2a9ef39850f04349deb8
 ngsolve https://github.com/NGSolve/ngsolve/archive/4861194badb7fe49ccf0fca72544450462be5984.tar.gz 8690d9a0c14b3f5b2a318b115a22d9ac5745ced412e2f17ad7d4c02e49c47c66
 suitesparse https://github.com/jlblancoc/suitesparse-metis-for-windows/archive/1618fd16ea34be287c0fbc32789ca280012a9280.tar.gz 63b85f648c637587529335586eb3e1966c39717b52a20b180d1c4dac36b7ae0d

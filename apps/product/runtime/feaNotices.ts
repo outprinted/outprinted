@@ -98,10 +98,10 @@ export function feaNotices(root: string, installs: string, repo = defaultRepo())
     },
     {
       name: "METIS",
-      version: ssShort,
+      version: "5.1.0-p12",
       license: "Apache-2.0",
       part: "the optional FEA packages (compiled into netgen's libnglib)",
-      source: ssSource,
+      source: "https://bitbucket.org/petsc/pkg-metis",
       texts: [],
     },
   ];

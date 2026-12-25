@@ -149,3 +149,127 @@ it("a release whose live one cannot be read stops at its plan, and builds nothin
   expect(said).toContain("answered 500 for manifest.json");
   expect(existsSync(plan)).toBe(false);
 });
+
+it("plans, publishes, and reuses optional fea layers across an app-only release", async () => {
+  const root = mkdtempSync(join(tmpdir(), "publish-fea-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const bucket = new Map<string, Buffer>();
+  const put: string[] = [];
+  const server = createServer(async (request, response) => {
+    const key = decodeURIComponent(new URL(request.url!, "http://bucket").pathname).slice("/downloads/".length);
+    if (request.method === "PUT") {
+      const parts: Buffer[] = [];
+      for await (const part of request) parts.push(part as Buffer);
+      bucket.set(key, Buffer.concat(parts));
+      put.push(key);
+      return void response.writeHead(200).end();
+    }
+    const kept = bucket.get(key);
+    if (!kept) return void response.writeHead(404).end();
+    response.writeHead(200, { "content-length": kept.length }).end(request.method === "HEAD" ? undefined : kept);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => void (server.closeAllConnections(), server.close()));
+  const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  writeFileSync(join(root, "logo.svg"), '<svg viewBox="0 0 1 1"><path d="M0 0h1"/></svg>');
+  writeFileSync(join(root, "brand.json"), JSON.stringify({ name: "Demo", id: "demo", domain: "demo.example", logo: "logo.svg", icon: "logo.svg" }));
+  const module = join(root, "release.mjs");
+  const writeMod = (version: string, feaHash = "333333333333") =>
+    writeFileSync(
+      module,
+      `export const SOURCE = { root: ${JSON.stringify(root)}, app: "." };\nexport const VERSION = "${version}";\nexport const computeSystemHashes = async () => ({ shell: "111111111111", node: "111111111111", engine: "111111111111", deps: "111111111111" });\nexport const computeOptionalHashes = async () => ({ fea: "${feaHash}" });\nexport const stageSources = async () => [];\n`,
+    );
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const env = {
+    ...process.env,
+    S3_ENDPOINT: at,
+    S3_ACCESS_KEY_ID: "key",
+    S3_SECRET_ACCESS_KEY: "secret",
+    R2_BUCKET: "downloads",
+    DEMO_UPDATES: `${at}/downloads/app/`,
+    RUNTIME_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    RUNTIME_SIGNING_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
+  };
+  const stage = join(root, "stage");
+  const plan = join(stage, "plan.json");
+  const runPublish = (...args: string[]) =>
+    new Promise<{ exit: number | null; said: string }>((resolve) => {
+      const child = spawn(process.execPath, [join(import.meta.dirname, "publish.ts"), module, ...args], { env });
+      let said = "";
+      for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (said += part));
+      child.once("close", (exit) => resolve({ exit, said }));
+    });
+  const step = async (...args: string[]) => {
+    const res = await runPublish(...args);
+    if (res.exit !== 0) throw new Error(res.said);
+  };
+  const files = join(root, "files");
+  mkdirSync(files, { recursive: true });
+  writeFileSync(join(files, "program"), "the same program");
+  for (const path of [join(files, "program"), files]) utimesSync(path, ONCE, ONCE);
+
+  writeMod("1.0.0");
+  await step("plan", plan);
+  const plan1 = JSON.parse(readFileSync(plan, "utf8")) as { build: Record<System, Record<string, boolean>> };
+  for (const system of SYSTEMS) {
+    for (const kind of LAYERS) writeDescriptor(stage, { kind, system, artifact: packTarGz(files, stage, `${kind}-${system}`, "111111111111") });
+    expect(plan1.build[system].fea).toBe(true);
+    writeDescriptor(stage, { kind: "fea", system, artifact: packTarGz(files, stage, `fea-${system}`, "333333333333") });
+  }
+  writeDescriptor(stage, { kind: "app", artifact: packTarGz(files, stage, "app", "222222222222") });
+  await step("upload-blobs", stage);
+  await step("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources");
+
+  const live1 = parseManifest(JSON.parse(bucket.get("app/manifest.json")!.toString("utf8")));
+  for (const system of SYSTEMS) expect(live1.systems[system]?.fea?.hash).toBe("333333333333");
+
+  // Second release updates only app: fea layers must be reused automatically without re-uploading.
+  rmSync(stage, { recursive: true, force: true });
+  put.length = 0;
+  writeMod("1.0.1");
+  await step("plan", plan);
+  const plan2 = JSON.parse(readFileSync(plan, "utf8")) as {
+    build: Record<System, Record<string, boolean>>;
+    needLinuxWin: boolean;
+    needMac: boolean;
+  };
+  for (const system of SYSTEMS) expect(plan2.build[system].fea).toBe(false);
+  expect(plan2.needLinuxWin).toBe(false);
+  expect(plan2.needMac).toBe(false);
+  writeDescriptor(stage, { kind: "app", artifact: packTarGz(files, stage, "app", "444444444444") });
+  await step("upload-blobs", stage);
+  await step("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources");
+
+  const live2 = parseManifest(JSON.parse(bucket.get("app/manifest.json")!.toString("utf8")));
+  for (const system of SYSTEMS) expect(live2.systems[system]?.fea).toEqual(live1.systems[system]?.fea);
+  expect(put.filter((key) => key.startsWith("app/blobs/"))).toEqual([`app/${live2.app.file}`]);
+
+  // Third release changes ONLY the optional fea layer: both runner flags must be true, and omitting fea fails unless --skip-optional-fea is passed.
+  rmSync(stage, { recursive: true, force: true });
+  writeMod("1.0.2", "555555555555");
+  await step("plan", plan);
+  const plan3 = JSON.parse(readFileSync(plan, "utf8")) as {
+    build: Record<System, Record<string, boolean>>;
+    needLinuxWin: boolean;
+    needMac: boolean;
+  };
+  for (const system of SYSTEMS) {
+    for (const kind of LAYERS) expect(plan3.build[system][kind]).toBe(false);
+    expect(plan3.build[system].fea).toBe(true);
+  }
+  expect(plan3.needLinuxWin).toBe(true);
+  expect(plan3.needMac).toBe(true);
+
+  writeDescriptor(stage, { kind: "app", artifact: packTarGz(files, stage, "app", "666666666666") });
+  await step("upload-blobs", stage);
+  const missingFea = await runPublish("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources");
+  expect(missingFea.exit).toBe(1);
+  expect(missingFea.said).toContain("fea artifact (neither reused nor built); pass --skip-optional-fea to omit it");
+
+  // Explicit --skip-optional-fea allows omitting the planned fea layer intentionally.
+  await step("finalize", plan, join(stage, "descriptors"), join(root, "out"), "--no-sources", "--skip-optional-fea");
+  const live3 = parseManifest(JSON.parse(bucket.get("app/manifest.json")!.toString("utf8")));
+  expect(live3.version).toBe("1.0.2");
+  for (const system of SYSTEMS) expect(live3.systems[system]?.fea).toBeUndefined();
+});

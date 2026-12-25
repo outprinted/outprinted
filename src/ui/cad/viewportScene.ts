@@ -7,6 +7,7 @@ import { featureLines, type V3 } from "./measure";
 import type { DerivedMesh, FaceGroup, Lines } from "./mesh";
 import { bodyIndicesFor, matchesPart } from "./partFocus";
 import { disposePhysicsScene } from "./physics/physicsView";
+import { disposeSimRender, syncSimSection } from "./sim/simView";
 import { activeCamera, aimSectionPlane, CAMERA_FOV, GLIDE_REST, GRID_CELL, GRID_MIN, STANDARD, token, type Aabb, type BodyXform, type PartDisplay, type Recolor, type State, type View } from "./viewportState";
 
 const PLASTIC = { metalness: 0.05, roughness: 0.54 };
@@ -418,6 +419,7 @@ export function buildView(s: State, geometry: THREE.BufferGeometry, groups: Face
 /** Remove all views except optional `keep` from the scene and reset view pointers. */
 export function dropViews(s: State, keep?: View) {
   disposePhysicsScene(s);
+  disposeSimRender(s);
   for (const v of s.views) if (v !== keep) dropView(s, v);
   s.shown = null;
   s.main = null;
@@ -805,6 +807,7 @@ export function applySection(s: State, on: boolean) {
     }
     for (const m of [v.edges.material].flat()) m.clippingPlanes = clip;
   }
+  syncSimSection(s);
   s.redraw();
 }
 

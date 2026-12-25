@@ -8,7 +8,7 @@ import { feedOf, notThere, readManifest } from "./feed.ts";
 import { envValue } from "./home.ts";
 import { installerBrand, writeInstallers } from "./installers.ts";
 import type { Descriptor } from "./layers.ts";
-import { type Artifact, type ReleaseManifest, sha256File, type System, type SystemArtifacts, SYSTEMS, allArtifacts } from "./manifest.ts";
+import { type Artifact, type ReleaseManifest, type RequiredSystemLayer, sha256File, type System, type SystemArtifacts, SYSTEMS, allArtifacts } from "./manifest.ts";
 import { checkManifestDir, KEYS, PRIVATE_KEY, PUBLIC_KEY, signManifestDir } from "./signing.ts";
 
 /**
@@ -23,25 +23,29 @@ import { checkManifestDir, KEYS, PRIVATE_KEY, PUBLIC_KEY, signManifestDir } from
  *     Uploads every file under `<stage-dir>/blobs/` to `app/blobs/...` (multipart > 32 MiB),
  *     skipping those already there.
  *
- *   node publish.ts <release-module> finalize <plan.json> <descriptors-dir> <out-dir> [--bucket <name>] [--skip-upload] [--no-sources]
+ *   node publish.ts <release-module> finalize <plan.json> <descriptors-dir> <out-dir> [--bucket <name>] [--skip-upload] [--no-sources] [--skip-optional-fea]
  *     Merges reused + newly built descriptors into `app/manifest.json`, verifies every
  *     referenced blob exists in R2, signs `manifest.json` -> `manifest.json.sig`, writes
  *     `app/SHA256SUMS` + `install.sh` + `install.ps1`, and uploads pointers atomically.
  */
 
-const { SOURCE, VERSION, computeSystemHashes, stageSources } = await appRelease(process.argv[2]);
+const { SOURCE, VERSION, computeSystemHashes, computeOptionalHashes, stageSources } = await appRelease(process.argv[2]);
 const APP = join(SOURCE.root, SOURCE.app);
 const S3_CONFIG = join(KEYS, "s3.json");
 const PART_SIZE = 32 * 1024 * 1024;
 
-type LayerSlot = keyof SystemArtifacts;
+type LayerSlot = RequiredSystemLayer;
+type OptionalLayerSlot = "fea";
+type AnySystemLayerSlot = LayerSlot | OptionalLayerSlot;
 const SLOTS: readonly LayerSlot[] = ["shell", "node", "engine", "deps"];
+const OPTIONAL_SLOTS: readonly OptionalLayerSlot[] = ["fea"];
+const ALL_SLOTS: readonly AnySystemLayerSlot[] = [...SLOTS, ...OPTIONAL_SLOTS];
 
 interface ReleasePlan {
   readonly version: string;
-  readonly hashes: Record<System, Record<LayerSlot, string>>;
-  readonly reused: Record<System, Partial<Record<LayerSlot, Artifact>>>;
-  readonly build: Record<System, Record<LayerSlot, boolean>>;
+  readonly hashes: Record<System, Record<LayerSlot, string> & Partial<Record<OptionalLayerSlot, string>>>;
+  readonly reused: Record<System, Partial<Record<AnySystemLayerSlot, Artifact>>>;
+  readonly build: Record<System, Record<LayerSlot, boolean> & Partial<Record<OptionalLayerSlot, boolean>>>;
   readonly needLinuxWin: boolean;
   readonly needMac: boolean;
 }
@@ -305,12 +309,14 @@ async function planRelease(outFile: string, bucket: string, force: boolean): Pro
   const cfg = live ? s3Credentials() : undefined;
   if (live && !cfg) say("no S3 credentials available during plan; verifying reuse against live manifest only");
 
-  const hashes = {} as Record<System, Record<LayerSlot, string>>;
-  const reused = {} as Record<System, Partial<Record<LayerSlot, Artifact>>>;
-  const build = {} as Record<System, Record<LayerSlot, boolean>>;
+  const hashes = {} as Record<System, Record<LayerSlot, string> & Partial<Record<OptionalLayerSlot, string>>>;
+  const reused = {} as Record<System, Partial<Record<AnySystemLayerSlot, Artifact>>>;
+  const build = {} as Record<System, Record<LayerSlot, boolean> & Partial<Record<OptionalLayerSlot, boolean>>>;
 
   for (const sys of SYSTEMS) {
-    hashes[sys] = await computeSystemHashes(sys);
+    const reqHashes = await computeSystemHashes(sys);
+    const optHashes = computeOptionalHashes ? await computeOptionalHashes(sys) : {};
+    hashes[sys] = { ...reqHashes, ...optHashes };
     reused[sys] = {};
     build[sys] = { shell: true, node: true, engine: true, deps: true };
     const prevSys = live?.systems[sys];
@@ -330,10 +336,28 @@ async function planRelease(outFile: string, bucket: string, force: boolean): Pro
         say(`  ${sys.padEnd(13)} ${slot.padEnd(7)} BUILD ${targetHash}`);
       }
     }
+    for (const slot of OPTIONAL_SLOTS) {
+      const targetHash = optHashes[slot];
+      if (!targetHash) continue;
+      const candidate = prevSys?.[slot];
+      let ok = Boolean(!force && candidate && candidate.hash === targetHash);
+      if (ok && candidate && cfg) {
+        const head = await headObject(cfg, bucket, `app/${candidate.file}`);
+        ok = head !== null && head.size === candidate.size;
+      }
+      if (ok && candidate) {
+        reused[sys][slot] = candidate;
+        build[sys][slot] = false;
+        say(`  ${sys.padEnd(13)} ${slot.padEnd(7)} REUSE ${targetHash} (${(candidate.size / 1e6).toFixed(1)} MB)`);
+      } else {
+        build[sys][slot] = true;
+        say(`  ${sys.padEnd(13)} ${slot.padEnd(7)} BUILD ${targetHash} (optional)`);
+      }
+    }
   }
 
-  const needLinuxWin = SLOTS.some((s) => build["linux-x64"][s] || build["win32-x64"][s]);
-  const needMac = SLOTS.some((s) => build["darwin-arm64"][s]);
+  const needLinuxWin = ALL_SLOTS.some((s) => Boolean(build["linux-x64"][s] || build["win32-x64"][s]));
+  const needMac = ALL_SLOTS.some((s) => Boolean(build["darwin-arm64"][s]));
   const plan: ReleasePlan = { version, hashes, reused, build, needLinuxWin, needMac };
   mkdirSync(resolve(outFile, ".."), { recursive: true });
   writeFileSync(outFile, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
@@ -369,12 +393,20 @@ function loadDescriptors(dir: string): Descriptor[] {
     .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as Descriptor);
 }
 
-async function finalize(planFile: string, descriptorsDir: string, outDir: string, bucket: string, skipUpload: boolean, skipSources: boolean): Promise<void> {
+async function finalize(
+  planFile: string,
+  descriptorsDir: string,
+  outDir: string,
+  bucket: string,
+  skipUpload: boolean,
+  skipSources: boolean,
+  skipOptionalFea: boolean,
+): Promise<void> {
   const plan = JSON.parse(readFileSync(planFile, "utf8")) as ReleasePlan;
   const descriptors = loadDescriptors(descriptorsDir);
 
   let appArtifact: Artifact | undefined;
-  const systems: Partial<Record<System, Partial<Record<LayerSlot, Artifact>>>> = {};
+  const systems: Partial<Record<System, Partial<Record<AnySystemLayerSlot, Artifact>>>> = {};
   for (const sys of SYSTEMS) systems[sys] = { ...plan.reused[sys] };
 
   for (const d of descriptors) {
@@ -388,6 +420,9 @@ async function finalize(planFile: string, descriptorsDir: string, outDir: string
     const entry = systems[sys]!;
     for (const slot of SLOTS) {
       if (!entry[slot]) fail(`missing ${sys} ${slot} artifact (neither reused nor built)`);
+    }
+    if (plan.hashes[sys]?.fea && !entry.fea && !skipOptionalFea) {
+      fail(`missing ${sys} fea artifact (neither reused nor built); pass --skip-optional-fea to omit it`);
     }
     completeSystems[sys] = entry as SystemArtifacts;
   }
@@ -503,8 +538,18 @@ async function main([command, ...args]: string[]) {
   }
   if (command === "finalize") {
     const [planFile, descDir, outDir] = args;
-    if (!planFile || !descDir || !outDir) fail("usage: publish.ts finalize <plan.json> <descriptors-dir> <out-dir> [--bucket <name>] [--skip-upload] [--no-sources]");
-    await finalize(resolve(cwd, planFile), resolve(cwd, descDir), resolve(cwd, outDir), bucket, args.includes("--skip-upload"), args.includes("--no-sources"));
+    if (!planFile || !descDir || !outDir) {
+      fail("usage: publish.ts finalize <plan.json> <descriptors-dir> <out-dir> [--bucket <name>] [--skip-upload] [--no-sources] [--skip-optional-fea]");
+    }
+    await finalize(
+      resolve(cwd, planFile),
+      resolve(cwd, descDir),
+      resolve(cwd, outDir),
+      bucket,
+      args.includes("--skip-upload"),
+      args.includes("--no-sources"),
+      args.includes("--skip-optional-fea"),
+    );
     return;
   }
   fail("usage: publish.ts <plan | upload-blobs | finalize> ...");

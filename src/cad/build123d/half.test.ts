@@ -763,4 +763,714 @@ show(plate)
       "ImportError: TopTools_IndexedMapOfShape is IndexedMap_TopoDS_Shape in OCP 8, which has OpenCascade's collections in OCP.collections, named by their template: `from OCP.collections import IndexedMap_TopoDS_Shape`",
     ]);
   });
+
+  it("computes exact section_info moments, principal axes, and section moduli on rectangles, tubes, L-sections, multi-face sections, and rotated planes", { timeout: 120_000 }, async () => {
+    const code = `import math
+${HEAD}
+# 1. Offset rectangle (b=20 along X, h=10 along Y) on axis="z", plus positive offset on axis="y".
+rect = Pos(7, -3, 15) * Box(20, 10, 30)
+sr = section_info(rect, 15, axis="z")
+assert not sr.empty and sr.faces == 1
+assert abs(sr.area - 200.0) < 1e-3
+assert abs(sr.centroid[0] - 7.0) < 1e-4 and abs(sr.centroid[1] - (-3.0)) < 1e-4 and abs(sr.centroid[2] - 15.0) < 1e-4
+assert abs(sr.Ixx - 20 * 10**3 / 12) < 1e-3 and sr.Ixx == sr.Iuu
+assert abs(sr.Iyy - 10 * 20**3 / 12) < 1e-3 and sr.Iyy == sr.Ivv
+assert abs(sr.Ixy) < 1e-6 and sr.Ixy == sr.Iuv
+assert abs(sr.I1 - 10 * 20**3 / 12) < 1e-3 and abs(sr.I2 - 20 * 10**3 / 12) < 1e-3
+assert abs(sr.polar - (sr.I1 + sr.I2)) < 1e-3
+assert abs(sr.principal_angle_deg - 90.0) < 1e-3
+assert abs(sr.Zxx - 20 * 10**2 / 6) < 1e-3 and sr.Zxx == sr.Zuu
+assert abs(sr.Zyy - 10 * 20**2 / 6) < 1e-3 and sr.Zyy == sr.Zvv
+assert abs(sr.Z1 - sr.Zyy) < 1e-3 and abs(sr.Z2 - sr.Zxx) < 1e-3
+assert abs(sr.r1 - math.sqrt(sr.I1 / sr.area)) < 1e-4 and abs(sr.r2 - math.sqrt(sr.I2 / sr.area)) < 1e-4
+
+y_box = Pos(0, 15, 0) * Box(12, 10, 6)
+sy = section_info(y_box, 15, axis="y")
+assert not sy.empty and abs(sy.centroid[1] - 15.0) < 1e-4 and abs(sy.area - 72.0) < 1e-3
+assert abs(sy.Iuu - 12 * 6**3 / 12) < 1e-3 and abs(sy.Ivv - 6 * 12**3 / 12) < 1e-3
+assert section_info(y_box, -15, axis="y").empty
+
+# 2. Hollow tube (R=10, r=6): exact circle/arc extrema give Z = I/R to < 0.01%.
+tube = Cylinder(10, 30) - Cylinder(6, 40)
+st = section_info(tube, 0, axis="z")
+exact_A = math.pi * (10**2 - 6**2)
+exact_I = math.pi / 4 * (10**4 - 6**4)
+exact_Z = exact_I / 10.0
+assert abs(st.area - exact_A) / exact_A < 1e-4
+assert abs(st.Ixx - exact_I) / exact_I < 1e-4 and abs(st.Iyy - exact_I) / exact_I < 1e-4
+assert abs(st.I1 - exact_I) / exact_I < 1e-4 and abs(st.I2 - exact_I) / exact_I < 1e-4
+assert abs(st.polar - 2 * exact_I) / (2 * exact_I) < 1e-4
+assert abs(st.Zxx - exact_Z) / exact_Z < 1e-4 and abs(st.Z1 - exact_Z) / exact_Z < 1e-4
+assert abs(st.r1 - math.sqrt((10**2 + 6**2) / 4)) < 1e-4
+assert st.principal_angle_deg == 0.0
+
+# 3. Offset asymmetric L-section: verify parallel-axis theorem, negative Ixy sign, and principal axes.
+L_solid = (
+    Pos(10 + 10, -5 + 2, 0) * Box(20, 4, 10)
+    + Pos(10 + 2, -5 + 12, 0) * Box(4, 16, 10)
+)
+sl = section_info(L_solid, 0, axis="z")
+cx0 = (80 * 10 + 64 * 2) / 144.0
+cy0 = (80 * 2 + 64 * 12) / 144.0
+Ixx_L = 20 * 4**3 / 12 + 80 * (2 - cy0) ** 2 + 4 * 16**3 / 12 + 64 * (12 - cy0) ** 2
+Iyy_L = 4 * 20**3 / 12 + 80 * (10 - cx0) ** 2 + 16 * 4**3 / 12 + 64 * (2 - cx0) ** 2
+Ixy_L = 80 * (10 - cx0) * (2 - cy0) + 64 * (2 - cx0) * (12 - cy0)
+assert abs(sl.area - 144.0) < 1e-3
+assert abs(sl.centroid[0] - (10 + cx0)) < 1e-3 and abs(sl.centroid[1] - (-5 + cy0)) < 1e-3
+assert abs(sl.Ixx - Ixx_L) < 1e-2 and abs(sl.Iyy - Iyy_L) < 1e-2
+assert abs(sl.Ixy - Ixy_L) < 1e-2 and sl.Ixy < 0
+assert abs(sl.I1 - (Ixx_L + abs(Ixy_L))) < 1e-2 and abs(sl.I2 - (Ixx_L - abs(Ixy_L))) < 1e-2
+assert abs(sl.principal_angle_deg - 45.0) < 1e-2
+# Corner tips (20, 0) and (0, 20) sit at |(dx - dy)/sqrt(2)| = 20/sqrt(2) perpendicular to axis 1 (+45 deg).
+c2_L = 20.0 / math.sqrt(2.0)
+assert abs(sl.Z1 - sl.I1 / c2_L) / sl.Z1 < 1e-3
+
+# 4. Multi-face separated flanges: verify exact parallel-axis combination across disconnected faces.
+twin = Compound(children=[Pos(-12, 0, 0) * Box(4, 10, 10), Pos(12, 0, 0) * Box(4, 10, 10)])
+sm = section_info(twin, 0, axis="z")
+assert sm.faces == 2 and abs(sm.area - 80.0) < 1e-3
+assert abs(sm.Ixx - 2 * (4 * 10**3 / 12)) < 1e-2
+assert abs(sm.Iyy - 2 * (10 * 4**3 / 12 + 40 * 12**2)) < 1e-2
+assert abs(sm.Zyy - sm.Iyy / 14.0) < 1e-2
+
+# 5. Arbitrary rotated Plane (30 deg in-plane rotation, and 45 deg oblique slice through a cylinder -> exact ellipse).
+rot_plane = Plane.XY.rotated((0, 0, 30))
+s_rot = section_info(Box(20, 10, 20), rot_plane)
+assert abs(s_rot.I1 - 10 * 20**3 / 12) < 1e-2 and abs(s_rot.I2 - 20 * 10**3 / 12) < 1e-2
+assert abs(s_rot.Z1 - 10 * 20**2 / 6) < 1e-2 and abs(s_rot.Z2 - 20 * 10**2 / 6) < 1e-2
+assert abs(s_rot.principal_angle_deg - 60.0) < 1e-2
+
+tilted = Plane(origin=(0, 0, 0), x_dir=(1, 0, 0), z_dir=(0, 1, 1))
+s_ell = section_info(Cylinder(10, 60), tilted)
+a_ell, b_ell = 10.0 * math.sqrt(2.0), 10.0
+assert abs(s_ell.area - math.pi * a_ell * b_ell) / s_ell.area < 1e-4
+assert abs(s_ell.I1 - math.pi / 4 * b_ell * a_ell**3) / s_ell.I1 < 1e-4
+assert abs(s_ell.I2 - math.pi / 4 * a_ell * b_ell**3) / s_ell.I2 < 1e-4
+assert abs(s_ell.Z1 - s_ell.I1 / a_ell) / s_ell.Z1 < 1e-4
+assert abs(s_ell.Z2 - s_ell.I2 / b_ell) / s_ell.Z2 < 1e-4
+
+show(rect)
+`;
+    const ran = await build(code, { timeout: 30_000 });
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+  });
+
+  it("exposes material_mechanical, solver-free layer_statics with orientation ranking, and clamp()/load() MADE metadata", { timeout: 120_000 }, async () => {
+    const { madeSaid } = await import("./poses");
+    const code = `import json, math
+${HEAD}
+# 1. Material mechanical single source of truth, canonical constants & strict whole-token normalization.
+pla = material_mechanical("PLA")
+petg = material_mechanical("PETG-CF")
+abs_m = material_mechanical("ABS-GF")
+asa = material_mechanical("ASA-CF")
+pcabs = material_mechanical("PC/ABS")
+nylon = material_mechanical("PAHT-CF")
+pc = material_mechanical("Polycarbonate")
+tpu = material_mechanical("TPU 95A")
+alu = material_mechanical("6061-T6")
+steel = material_mechanical("Stainless")
+assert pla["id"] == "PLA" and pla["nu"] == 0.35 and pla["shear_z_mpa"] == 18.0 and pla["brittle"] is True and pla["supported"] is True and pla["sustained_factor"] == 0.50
+assert petg["id"] == "PETG" and petg["nu"] == 0.37 and petg["yield_z_mpa"] == 27.0 and petg["shear_z_mpa"] == 19.0 and petg["brittle"] is False
+assert abs_m["id"] == "ABS" and abs_m["nu"] == 0.36 and abs_m["shear_z_mpa"] == 16.0
+assert asa["id"] == "ASA" and asa["nu"] == 0.36 and asa["shear_z_mpa"] == 17.0
+assert pcabs["id"] == "PC-ABS" and pcabs["nu"] == 0.37 and pcabs["shear_z_mpa"] == 19.0
+assert nylon["id"] == "PA" and nylon["nu"] == 0.39 and nylon["shear_z_mpa"] == 24.0
+assert pc["id"] == "PC" and pc["nu"] == 0.37 and pc["shear_z_mpa"] == 21.0
+assert tpu["id"] == "TPU" and tpu["yield_z_mpa"] == 20.0 and tpu["sustained_factor"] == 0.50 and tpu["supported"] is False
+assert alu["id"] == "ALUMINUM" and alu["printed"] is False and alu["yield_z_mpa"] is None and alu["shear_z_mpa"] is None
+assert steel["id"] == "STEEL" and steel["E_mpa"] == 200000.0 and steel["sustained_factor"] == 1.0
+
+for alias, expected_id in [
+    ("PLA+", "PLA"), ("PLA-CF", "PLA"), ("PETG", "PETG"), ("ABS", "ABS"), ("ASA", "ASA"),
+    ("PC-ABS", "PC-ABS"), ("PC-CF", "PC"), ("PA", "PA"), ("PA6", "PA"), ("PA12", "PA"),
+    ("PA6-CF", "PA"), ("Nylon", "PA"), ("TPU", "TPU"), ("TPE", "TPU"), ("TPE 85A", "TPU"),
+    ("Silicone", "TPU"), ("Rubber", "TPU"), ("Aluminum", "ALUMINUM"), ("Aluminium", "ALUMINUM"),
+    ("6061", "ALUMINUM"), ("7075", "ALUMINUM"), ("Steel", "STEEL"), ("Mild Steel", "STEEL"),
+    ("304", "STEEL"), ("316", "STEEL"),
+]:
+    assert material_mechanical(alias)["id"] == expected_id, (alias, expected_id)
+
+# Unsupported materials must raise ValueError rather than silently matching substrings or defaulting to PLA.
+for bad_mat in ("PCTG", "PCL", "Transparent Resin", "PP", "PEEK", "Titanium", ""):
+    try:
+        material_mechanical(bad_mat)
+        raise AssertionError(f"expected ValueError for unsupported material {bad_mat!r}")
+    except ValueError as exc:
+        assert "unsupported material" in str(exc).lower(), (bad_mat, exc)
+
+# 2. Cantilever beam (100 x 10 x 10 mm, 10 N end load): exact M = F*L = 1000 N*mm, sigma_bend = 6*F*L/(b*h^2) = 6.0 MPa.
+beam = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+beam.label = "beam"
+st_x = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+w = st_x.weakest
+assert st_x.determinate is True and w is not None and len(st_x.slices) == 15
+assert abs(w["moment_nmm"] - 1000.0) / 1000.0 < 0.01, w
+assert abs(w["tension_mpa"] - 6.0) / 6.0 < 0.01, w
+assert abs(w["torsion_shear_mpa"]) < 1e-6, w
+assert abs(w["shear_mpa"] - 0.1) < 1e-3, w
+expected_idx = math.hypot(w["tension_mpa"] / pla["yield_z_mpa"], w["shear_mpa"] / pla["shear_z_mpa"])
+assert abs(w["interaction_index"] - expected_idx) < 1e-3, (w["interaction_index"], expected_idx)
+assert "Solver-free solid-section beam statics estimate" in st_x.assumption
+
+# Elastomers (TPU / TPE) must be explicitly refused by layer_statics instead of running as linear elastic.
+for elastomer in ("TPU", "TPU 95A", "TPE", "TPE 85A"):
+    try:
+        layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", material=elastomer)
+        raise AssertionError(f"expected ValueError for elastomer {elastomer!r}")
+    except ValueError as exc:
+        assert "unsupported material" in str(exc).lower(), (elastomer, exc)
+
+# Sustained creep knockdown doubles PLA interaction index (sustained_factor = 0.50).
+st_sust = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA", sustained=True)
+assert abs(st_sust.weakest["interaction_index"] - 2.0 * w["interaction_index"]) < 1e-3
+
+# Auto clamp inference (clamp_point=None) matches explicit clamp at x=0.
+st_auto = layer_statics(beam, load_point=(100, 0, 0), force=(0, 0, -10), axis="x", samples=15, material="PLA")
+assert abs(st_auto.weakest["tension_mpa"] - w["tension_mpa"]) < 0.05
+
+# Coplanar axes (y and z share coordinate 0 with clamp and load) are marked indeterminate and never win with a fake 0.0.
+by_ax = {o["axis"]: o for o in st_x.orientations}
+assert by_ax["x"]["determinate"] is True and by_ax["x"]["recommended"] is True
+assert by_ax["y"]["determinate"] is False and by_ax["y"]["interaction_index"] is None and by_ax["y"]["recommended"] is False
+assert by_ax["z"]["determinate"] is False and by_ax["z"]["interaction_index"] is None and by_ax["z"]["recommended"] is False
+# JSON-serializable to_dict()
+assert json.loads(json.dumps(st_x.to_dict()))["weakest"]["tension_mpa"] == w["tension_mpa"]
+
+# Multi-axis determinate L-bracket: both x and z separate clamp from load; stronger axis wins while coplanar y stays indeterminate.
+l_bracket = (
+    Box(20, 10, 50, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 40) * Box(70, 10, 10, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+st_l = layer_statics(l_bracket, load_point=(70, 0, 45), force=(0, 0, -20), clamp_point=(10, 0, 0), axis="z", samples=10, material="PLA")
+l_by_ax = {o["axis"]: o for o in st_l.orientations}
+assert l_by_ax["x"]["determinate"] is True and l_by_ax["z"]["determinate"] is True
+assert l_by_ax["y"]["determinate"] is False and l_by_ax["y"]["interaction_index"] is None and l_by_ax["y"]["recommended"] is False
+assert l_by_ax["z"]["interaction_index"] < l_by_ax["x"]["interaction_index"]
+assert st_l.orientations[0]["axis"] == "z" and st_l.orientations[0]["recommended"] is True
+
+# 3. Saint-Venant torsion: exact circle, concentric tube, rectangles (incl. 45-deg rotated), open C-channel, and hollow closed box.
+rod = Cylinder(5, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+st_tor = layer_statics(
+    rod,
+    loads=[((0, 5, 50), (300, 0, 0)), ((0, -5, 50), (-300, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=10,
+    material="PLA",
+)
+wt = st_tor.weakest
+expected_tau = 3000.0 * 5.0 / (math.pi * 10.0**4 / 32.0)
+assert st_tor.determinate is True and wt is not None
+assert abs(abs(wt["torsion_nmm"]) - 3000.0) < 1e-2, wt
+assert abs(wt["torsion_shear_mpa"] - expected_tau) / expected_tau < 1e-3, wt
+assert abs(wt["shear_mpa"] - expected_tau) / expected_tau < 1e-3, wt
+assert abs(wt["interaction_index"] - expected_tau / pla["shear_z_mpa"]) < 1e-3, wt
+
+# Concentric hollow tube stays determinate (1 face with 1 inner hole wire) and exact annulus torsion.
+hollow_tube = (
+    Cylinder(10, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Cylinder(6, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_tube_tor = layer_statics(
+    hollow_tube,
+    loads=[((0, 10, 50), (150, 0, 0)), ((0, -10, 50), (-150, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=6,
+    material="PLA",
+)
+expected_tube_tau = 3000.0 * 10.0 / (math.pi / 2.0 * (10.0**4 - 6.0**4))
+assert st_tube_tor.determinate is True and st_tube_tor.weakest is not None
+assert abs(st_tube_tor.weakest["torsion_shear_mpa"] - expected_tube_tau) / expected_tube_tau < 1e-3, st_tube_tor.weakest
+
+# 40x2 strip (T = 1000 N*mm, both axis-aligned and 45-deg rotated): exact Timoshenko/Roark 19.36 MPa.
+strip_40x2 = Box(40, 2, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+for strip_part in (strip_40x2, Rot(0, 0, 45) * strip_40x2):
+    st_strip = layer_statics(
+        strip_part,
+        loads=[((0, 10, 50), (50, 0, 0)), ((0, -10, 50), (-50, 0, 0))],
+        clamp_point=(0, 0, 0),
+        axis="z",
+        samples=6,
+        material="PLA",
+    )
+    assert st_strip.determinate is True and st_strip.weakest is not None
+    assert abs(st_strip.weakest["torsion_shear_mpa"] - 19.36) / 19.36 < 0.02, st_strip.weakest
+
+# 10x10 square (T = 3000 N*mm): exact Timoshenko/Roark 14.41 MPa.
+sq_10x10 = Box(10, 10, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+st_sq = layer_statics(
+    sq_10x10,
+    loads=[((0, 10, 50), (150, 0, 0)), ((0, -10, 50), (-150, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=6,
+    material="PLA",
+)
+assert st_sq.determinate is True and st_sq.weakest is not None
+assert abs(st_sq.weakest["torsion_shear_mpa"] - 14.41) / 14.41 < 0.02, st_sq.weakest
+
+# Open C-channel (20x15 outer, 2 mm wall, T = 1000 N*mm): 2D Prandtl torsion (~1.00-1.10x flat-wall 16.30 MPa due to sharp outer bend).
+c_channel = (
+    Box(20, 15, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 1, -5) * Box(16, 13, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_c = layer_statics(
+    c_channel,
+    loads=[((0, 10, 50), (50, 0, 0)), ((0, -10, 50), (-50, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=6,
+    material="PLA",
+)
+assert st_c.determinate is True and st_c.weakest is not None
+assert 1.0 <= st_c.weakest["torsion_shear_mpa"] / 16.3043 <= 1.10, st_c.weakest
+
+# Slender thin-walled closed box (200x150x0.8 mm, T = 100000 N*mm): Bredt-Batho analytical branch (~2.10 MPa within 3%).
+thin_closed_box = (
+    Box(200, 150, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 0, -5) * Box(198.4, 148.4, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_thin_box = layer_statics(
+    thin_closed_box,
+    loads=[((0, 10, 50), (5000, 0, 0)), ((0, -10, 50), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=4,
+    material="PLA",
+)
+exact_bredt_200 = 100000.0 / (2.0 * 199.2 * 149.2 * 0.8)
+assert st_thin_box.determinate is True and st_thin_box.weakest is not None
+assert abs(st_thin_box.weakest["torsion_shear_mpa"] - exact_bredt_200) / exact_bredt_200 < 0.03, st_thin_box.weakest
+
+# Slender thin-walled open C-channels (120x80x1.2, 200x100x1.6, 60x40x1.2): 2D Prandtl torsion (~1.00-1.10x thin-strip).
+for cw, ch, ct in ((120.0, 80.0, 1.2), (200.0, 100.0, 1.6), (60.0, 40.0, 1.2)):
+    open_c = (
+        Box(cw, ch, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        - Pos(0, ct / 2.0 + 0.5, -5) * Box(cw - 2.0 * ct, ch - ct + 1.0, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    )
+    st_oc = layer_statics(
+        open_c,
+        loads=[((0, 10, 50), (50, 0, 0)), ((0, -10, 50), (-50, 0, 0))],
+        clamp_point=(0, 0, 0),
+        axis="z",
+        samples=4,
+        material="PLA",
+    )
+    l_mid_c = cw + 2.0 * ch - 2.0 * ct
+    tau_sv_c = 1000.0 * ct / ((1.0 / 3.0) * l_mid_c * (ct ** 3))
+    assert st_oc.determinate is True and st_oc.weakest is not None
+    assert 1.0 <= st_oc.weakest["torsion_shear_mpa"] / tau_sv_c <= 1.10, ((cw, ch, ct), st_oc.weakest, tau_sv_c)
+
+# Hollow closed square box (20x20 outer, 2 mm wall, T = 1000 N*mm): Bredt closed-section torsion (~0.75-1.1 MPa, not open ~15 MPa).
+hollow_box = (
+    Box(20, 20, 50, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 0, -5) * Box(16, 16, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_box = layer_statics(
+    hollow_box,
+    loads=[((0, 10, 50), (50, 0, 0)), ((0, -10, 50), (-50, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=6,
+    material="PLA",
+)
+assert st_box.determinate is True and st_box.weakest is not None
+assert 0.75 <= st_box.weakest["torsion_shear_mpa"] <= 1.1, st_box.weakest
+
+# Two-prong fork loaded on ONE prong (base 20x30x6 clamped at x=0, two 6x6x60 prongs, 10 N on prong 1):
+# isolates the loaded prong's own 6x6 section (~15.87 MPa, zero fake torsion) instead of splitting across both prongs (7.93 MPa).
+fork = (
+    Box(20, 30, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+    + Pos(20, 9, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+    + Pos(20, -9, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.CENTER))
+)
+st_fork = layer_statics(fork, load_point=(80, 9, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+assert st_fork.determinate is True and st_fork.weakest is not None
+wf = st_fork.weakest
+exact_fork_sigma = 10.0 * (80.0 - wf["offset"]) / 36.0
+assert abs(wf["tension_mpa"] - exact_fork_sigma) / exact_fork_sigma < 0.02, wf
+assert abs(wf["tension_mpa"] - 15.87) / 15.87 < 0.02, wf
+assert abs(wf["torsion_nmm"]) < 1e-3, wf
+
+# Plate with a central bolt hole bent about its thickness axis rejoins past the cut and stays determinate.
+hole_plate = Box(100, 30, 6, align=(Align.MIN, Align.CENTER, Align.CENTER)) - Pos(50, 0, 0) * Cylinder(8, 20)
+st_hp = layer_statics(hole_plate, load_point=(100, 0, 0), force=(0, 0, -10), clamp_point=(0, 0, 0), axis="x", samples=15, material="PLA")
+assert st_hp.determinate is True and st_hp.weakest is not None and abs(st_hp.weakest["tension_mpa"] - 500.0 / 84.0) < 0.05, st_hp.weakest
+
+# 4. Portal frame: two clamped feet at z=0, top crossbar, 100 N sideways -> statically indeterminate on ALL 3 axes (x, y, z).
+portal = (
+    Pos(-30, 0, 0) * Box(10, 10, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(30, 0, 0) * Box(10, 10, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 30) * Box(70, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+portal_feet = portal.faces().group_by(Axis.Z)[0]
+portal_top = portal.faces().sort_by(Axis.Z)[-1]
+clamp(portal_feet[0], label="Left foot", case="Portal")
+clamp(portal_feet[1], label="Right foot", case="Portal")
+load(portal_top, (100, 0, 0), label="Sideways 100N", case="Portal")
+st_portal = layer_statics(portal, case="Portal", axis="z", samples=10, material="PLA")
+assert st_portal.determinate is False and st_portal.weakest is None and len(st_portal.clamp_points) == 2
+assert len(st_portal.warnings) >= 1 and any("check_load" in w for w in st_portal.warnings), st_portal.warnings
+assert any("disconnected" in w or "portal" in w for w in st_portal.warnings), st_portal.warnings
+p_by_ax = {o["axis"]: o for o in st_portal.orientations}
+for ax_k in ("x", "y", "z"):
+    assert p_by_ax[ax_k]["determinate"] is False and p_by_ax[ax_k]["interaction_index"] is None and p_by_ax[ax_k]["recommended"] is False, p_by_ax
+
+# Explicit multi-clamp list on portal frame is also indeterminate on all 3 axes.
+st_portal_x = layer_statics(portal, load_point=(0, 0, 40), force=(100, 0, 0), clamp_point=[(-30, 0, 0), (30, 0, 0)], axis="x", samples=10)
+assert st_portal_x.determinate is False and st_portal_x.weakest is None
+assert all(o["determinate"] is False and o["recommended"] is False for o in st_portal_x.orientations)
+
+# Fully indeterminate setup (clamps straddle load on x, coplanar on y and z): no axis recommended, emits warning.
+st_indet = layer_statics(beam, load_point=(50, 0, 0), force=(0, 0, -10), clamp_point=[(0, 0, 0), (100, 0, 0)], axis="x", samples=5)
+assert st_indet.determinate is False and st_indet.weakest is None
+assert all(o["determinate"] is False and o["interaction_index"] is None and o["recommended"] is False for o in st_indet.orientations)
+assert len(st_indet.warnings) >= 1
+
+# 5. Asymmetric T-beam: signed bending tension flips cleanly between top flange and bottom stem tip.
+t_beam = (
+    Box(100, 20, 4, align=(Align.MIN, Align.CENTER, Align.MAX))
+    + Pos(0, 0, -4) * Box(100, 4, 16, align=(Align.MIN, Align.CENTER, Align.MAX))
+)
+st_down = layer_statics(t_beam, load_point=(100, 0, -4), force=(0, 0, -10), clamp_point=(0, 0, -4), axis="x", samples=5)
+st_up = layer_statics(t_beam, load_point=(100, 0, -4), force=(0, 0, 10), clamp_point=(0, 0, -4), axis="x", samples=5)
+# Top flange is closer to centroid than bottom stem tip, so upward load puts the far stem tip in much higher tension.
+assert st_up.weakest["tension_mpa"] > st_down.weakest["tension_mpa"] * 2.0, (st_down.weakest, st_up.weakest)
+
+# 6. clamp() and load() marks return target unchanged, drive layer_statics(case=...), serialize into MADE.loadCases, and warn on empty target.
+wall_face = beam.faces().sort_by(Axis.X)[0]
+tip_face = beam.faces().sort_by(Axis.X)[-1]
+assert clamp(wall_face, label="Wall mount", case="Shelf") is wall_face
+assert load(tip_face, (0, 0, -10), label="Tip load", case="Shelf", max_deflection=1.5, safety_factor=2.0, sustained=True, material="PETG") is tip_face
+st_case = layer_statics(beam, case="Shelf", axis="x", samples=10, material="PLA")
+assert abs(st_case.weakest["tension_mpa"] - 6.0) / 6.0 < 0.01
+
+# Scalar load on opposing faces emits opposing inward force vectors summing to (0, 0, 0); coplanar faces stay a single entry.
+top_face = beam.faces().sort_by(Axis.Z)[-1]
+bot_face = beam.faces().sort_by(Axis.Z)[0]
+load([top_face, bot_face], 50.0, label="Squeeze", case="Squeeze", radius=4.0, safety_factor=2.5, part="beam")
+load([portal_feet[0], portal_feet[1]], 40.0, label="Coplanar", case="Coplanar", part="beam")
+
+screw1 = Pos(5, 0, 5) * Cylinder(2, 6)
+screw1.bought = "after"
+screw1.label = "m4_a"
+screw2 = Pos(95, 0, 5) * Cylinder(2, 6)
+screw2.bought = "after"
+screw2.label = "m4_b"
+clamp([screw1, screw2], label="Screws", case="Contact", part="beam")
+load(tip_face, 25.0, label="Inward push", case="Contact", part="beam")
+
+# Mixed thin plate + solid rod/block sections must fall through to 2D Prandtl PDE (not thin-wall strip approximation).
+plate_rod = (
+    Box(100, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(50, 0, 0) * Cylinder(6, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pr = layer_statics(
+    plate_rod,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pr.determinate is True and 22.0 < st_pr.weakest["torsion_shear_mpa"] < 32.0, st_pr.weakest
+
+plate_blk = (
+    Box(80, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(40, 0, 0) * Box(12, 12, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pb = layer_statics(
+    plate_blk,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pb.determinate is True and 20.0 < st_pb.weakest["torsion_shear_mpa"] < 31.0, st_pb.weakest
+
+# Single load([tipA, tipB], F) spread across both fork prongs preserves per-prong anchors (7.93 MPa, not indeterminate).
+fork_both = (
+    Box(20, 30, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(20, 10, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Pos(20, -10, 0) * Box(60, 6, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+clamp(fork_both.faces().sort_by(Axis.X)[0], label="Fork base", case="ForkBoth", part="beam")
+load(fork_both.faces().filter_by(Axis.X).sort_by(Axis.X)[-2:], (0, 0, -10), label="Both tips", case="ForkBoth", part="beam")
+st_fork_both = layer_statics(fork_both, case="ForkBoth", axis="x", samples=15, material="PLA")
+assert st_fork_both.determinate is True and st_fork_both.weakest is not None
+assert abs(st_fork_both.weakest["tension_mpa"] - 7.933) < 0.15, st_fork_both.weakest
+
+# High flange-to-web ratio T, I (rotated), and ribbed sections stay resolved on the feature-aligned non-uniform grid.
+t_5_12 = (
+    Box(100, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 5, 0) * Box(1.2, 195, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_t = layer_statics(
+    t_5_12,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_t.determinate is True and 11.2 < st_t.weakest["torsion_shear_mpa"] < 12.8, st_t.weakest
+
+i_rot45 = Rot(0, 0, 45) * (
+    Box(50, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 5, 0) * Box(1.2, 190, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 195, 0) * Box(50, 5, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_i45 = layer_statics(
+    i_rot45,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_i45.determinate is True and 11.5 < st_i45.weakest["torsion_shear_mpa"] < 13.3, st_i45.weakest
+
+rib_plate = (
+    Box(150, 4, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+    + Pos(0, 4, 0) * Box(1.0, 80, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+)
+st_rib = layer_statics(
+    rib_plate,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_rib.determinate is True and 11.8 < st_rib.weakest["torsion_shear_mpa"] < 13.4, st_rib.weakest
+
+# Small rods/blocks on wide plates or equal-leg L-angles also use the 2D Prandtl PDE (and align walls at any rotation).
+plate_rod6 = (
+    Box(100, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(50, 0, 0) * Cylinder(3, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_pr6 = layer_statics(
+    plate_rod6,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_pr6.determinate is True and 76.0 < st_pr6.weakest["torsion_shear_mpa"] < 88.0, st_pr6.weakest
+
+l_blk_rot17 = Rot(0, 0, 17) * (
+    Box(200, 1.6, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+    + Box(1.6, 200, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+    + Pos(-0.5, -0.5, 0) * Box(8, 8, 40, align=(Align.MIN, Align.MIN, Align.MIN))
+)
+st_lb17 = layer_statics(
+    l_blk_rot17,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_lb17.determinate is True and 46.0 < st_lb17.weakest["torsion_shear_mpa"] < 53.0, st_lb17.weakest
+
+# Central blocks and densely ribbed/finned plates preserve boss/plate peaks without masking or merging thin ribs.
+plate_central_blk = (
+    Box(80, 2, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Box(12, 12, 40, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+st_cblk = layer_statics(
+    plate_central_blk,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=5,
+    material="PLA",
+)
+assert st_cblk.determinate is True and 23.0 < st_cblk.weakest["torsion_shear_mpa"] < 28.0, st_cblk.weakest
+
+plate_24ribs = Box(200, 3, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+for rx in (-98.4 + 196.8 * k / 23.0 for k in range(24)):
+    plate_24ribs = plate_24ribs + Pos(rx, 3, 0) * Box(1.2, 20, 40, align=(Align.CENTER, Align.MIN, Align.MIN))
+st_24r = layer_statics(
+    plate_24ribs,
+    loads=[((0, 1, 40), (5000, 0, 0)), ((0, -1, 40), (-5000, 0, 0))],
+    clamp_point=(0, 0, 0),
+    axis="z",
+    samples=3,
+    material="PLA",
+)
+assert st_24r.determinate is True and 13.5 < st_24r.weakest["torsion_shear_mpa"] < 16.0, st_24r.weakest
+
+# Mixed face + bought-part load splits force across both targets instead of dropping the zero-area hardware contact.
+pad_face = (beam + Pos(20, 0, 10) * Box(10, 10, 1, align=(Align.CENTER, Align.CENTER, Align.MIN))).faces().sort_by(Axis.Z)[-1]
+tip_pin = Pos(90, 0, 5) * Cylinder(2, 12, align=(Align.CENTER, Align.CENTER, Align.CENTER))
+tip_pin.bought = "after"
+clamp(beam.faces().sort_by(Axis.X)[0], label="MixBase", case="MixedLoad", part="beam")
+load([pad_face, tip_pin], (0, 0, -10), label="PadAndPin", case="MixedLoad", part="beam")
+st_mix = layer_statics(beam, case="MixedLoad", axis="x", samples=15, material="PLA")
+assert st_mix.determinate is True and 3.0 < st_mix.weakest["tension_mpa"] < 3.5, st_mix.weakest
+
+# Stepped socket-head and short button-head screws emit compact axial contact sub-boxes and cylinder descriptors along their revolution axis;
+# a small cross-hole on a square stepped block must not flip its band axis away from its longest axis.
+from bd_warehouse.fastener import ButtonHeadScrew, SocketHeadCapScrew
+
+socket_screw = (
+    Cylinder(2.0, 12, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 12) * Cylinder(4.25, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+shcs_simple = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=True)
+shcs_threaded = SocketHeadCapScrew("M4-0.7", 12, "iso4762", simple=False)
+short_button = ButtonHeadScrew("M5-0.8", 6, "iso7380_1", simple=True)
+stepped_pin = (
+    Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 10) * Box(4, 4, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    - Pos(0, 0, 14) * Rot(0, 90, 0) * Cylinder(1.0, 12)
+)
+sq_bolt = (
+    Box(14, 14, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 4) * Cylinder(2.0, 6, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+# Bent steel angle bracket (30x30x20x2 with 3 mm bend radius) and filleted stepped key must NOT flip to their bend/fillet axis.
+l_raw = (
+    Box(30, 20, 2, align=(Align.MIN, Align.CENTER, Align.MIN))
+    + Box(2, 20, 30, align=(Align.MIN, Align.CENTER, Align.MIN))
+)
+outer_bend_edge = [e for e in l_raw.edges().filter_by(Axis.Y) if abs(e.center().X) < 0.1 and abs(e.center().Z) < 0.1]
+bent_bracket = fillet(outer_bend_edge, 3.0)
+key_raw = (
+    Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    + Pos(0, 0, 10) * Box(4, 4, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+)
+filleted_key = fillet(key_raw.edges().filter_by(Axis.X).sort_by(Axis.Z)[:2], 1.0)
+clamp([socket_screw, shcs_simple, shcs_threaded, short_button, stepped_pin, sq_bolt, bent_bracket, filleted_key], label="M4 socket screws", case="SocketScrew", part="beam")
+load(tip_face, (0, 0, -10), label="Tip", case="SocketScrew", part="beam")
+
+# Empty targets warn cleanly without failing the build.
+empty_list = ShapeList()
+assert clamp(empty_list, label="Empty clamp") is empty_list
+assert load([], (0, 0, -5), label="Empty load") == []
+
+echo(statics=st_x)
+# Show bought screws BEFORE the printed beam so stepOrder proves printed-first -> STEP-index remapping.
+show(screw1, screw2, beam)
+`;
+    const ran = await build(code, { timeout: 60_000 });
+    expect([ran.end, ran.code], ran.stderr).toEqual(["exited", 0]);
+
+    const { kept } = madeSaid(ran.stderr);
+    expect(kept?.made).toBeDefined();
+    // STEP order has [screw1(0), screw2(1), beam(2)]; viewport held order puts printed beam first -> [2, 0, 1].
+    expect(kept?.made.stepOrder).toEqual([2, 0, 1]);
+    expect(kept?.made.loadCases).toHaveLength(9);
+
+    const shelf = kept!.made.loadCases!.find((c) => c.name === "Shelf")!;
+    expect(shelf.body).toBe(0);
+    expect(shelf.clamps).toHaveLength(1);
+    expect(shelf.clamps[0]!.label).toBe("Wall mount");
+    expect(shelf.clamps[0]!.regions[0]!.kind).toBe("face");
+    expect(shelf.clamps[0]!.regions[0]!.area).toBeCloseTo(100, 1);
+    expect(shelf.forces).toHaveLength(1);
+    expect(shelf.forces[0]!.vector).toEqual([0, 0, -10]);
+    expect(shelf.maxDeflectionMm).toBe(1.5);
+    expect(shelf.requiredSafetyFactor).toBe(2);
+    expect(shelf.sustained).toBe(true);
+    expect(shelf.material).toBe("PETG");
+
+    const squeeze = kept!.made.loadCases!.find((c) => c.name === "Squeeze")!;
+    expect(squeeze.forces).toHaveLength(2);
+    expect(squeeze.forces[0]!.vector).toEqual([0, 0, -50]);
+    expect(squeeze.forces[1]!.vector).toEqual([0, 0, 50]);
+    expect(squeeze.forces[0]!.radius).toBe(4);
+    expect(squeeze.forces[1]!.radius).toBe(4);
+    expect(squeeze.requiredSafetyFactor).toBe(2.5);
+    const netSqueeze = [0, 1, 2].map((i) => squeeze.forces[0]!.vector[i]! + squeeze.forces[1]!.vector[i]!);
+    expect(netSqueeze).toEqual([0, 0, 0]);
+
+    const coplanar = kept!.made.loadCases!.find((c) => c.name === "Coplanar")!;
+    expect(coplanar.forces).toHaveLength(1);
+    expect(coplanar.forces[0]!.regions).toHaveLength(2);
+    expect(coplanar.forces[0]!.vector).toEqual([0, 0, 40]);
+
+    const contact = kept!.made.loadCases!.find((c) => c.name === "Contact")!;
+    expect(contact.body).toBe(0);
+    expect(contact.clamps[0]!.regions).toHaveLength(2);
+    expect(contact.clamps[0]!.regions.every((r) => r.kind === "contact")).toBe(true);
+    // Tip face has outward normal (+1, 0, 0), so scalar 25 N pushes inward along (-25, 0, 0).
+    expect(contact.forces[0]!.vector).toEqual([-25, 0, 0]);
+
+    const socketCase = kept!.made.loadCases!.find((c) => c.name === "SocketScrew")!;
+    const [screwReg, shcsSimpleReg, shcsThreadedReg, shortButtonReg, steppedPinReg, sqBoltReg, bentBracketReg, filletedKeyReg] = socketCase.clamps[0]!.regions;
+    expect(screwReg!.kind).toBe("contact");
+    expect(screwReg!.bbox).toEqual([-4.25, -4.25, 0, 4.25, 4.25, 16]);
+    expect(screwReg!.boxes).toHaveLength(2);
+    const bandSizes = screwReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
+    expect(bandSizes).toEqual([
+      [4, 4, 12],
+      [8.5, 8.5, 4],
+    ]);
+    expect(screwReg!.cylinders).toEqual([
+      { center: [0, 0, 6], axis: 2, radius: 2, min: 0, max: 12 },
+      { center: [0, 0, 14], axis: 2, radius: 4.25, min: 12, max: 16 },
+    ]);
+
+    expect(shcsSimpleReg!.cylinders).toHaveLength(2);
+    expect(shcsSimpleReg!.cylinders![0]!.axis).toBe(2);
+    expect(shcsSimpleReg!.cylinders![0]!.radius).toBeCloseTo(1.6211, 2);
+    expect(shcsSimpleReg!.cylinders![1]!.radius).toBeCloseTo(3.61, 2);
+
+    expect(shcsThreadedReg!.cylinders).toHaveLength(2);
+    expect(shcsThreadedReg!.cylinders![0]!.axis).toBe(2);
+    expect(shcsThreadedReg!.cylinders![0]!.radius).toBeCloseTo(2.0, 2);
+    expect(shcsThreadedReg!.cylinders![1]!.radius).toBeCloseTo(3.61, 2);
+
+    // Short M5x6 button-head screw (head Ø9.5 > length 6) still picks its Z revolution axis (axis 2), not X.
+    expect(shortButtonReg!.cylinders).toHaveLength(2);
+    expect(shortButtonReg!.cylinders![0]!.axis).toBe(2);
+    expect(shortButtonReg!.cylinders![1]!.axis).toBe(2);
+    expect(shortButtonReg!.cylinders![0]!.radius).toBeLessThan(2.6);
+    expect(shortButtonReg!.cylinders![1]!.radius).toBeGreaterThan(4.5);
+
+    // Square stepped part with a small Ø2 pin cross-hole stays split along its longest axis (Z), not X.
+    expect(steppedPinReg!.boxes).toHaveLength(2);
+    const steppedSizes = steppedPinReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
+    expect(steppedSizes).toEqual([
+      [10, 10, 10],
+      [4, 4, 8],
+    ]);
+
+    // Short square-head bolt (14x14x4 head + Ø4x6 exterior shank) splits along its convex Z shank axis.
+    expect(sqBoltReg!.boxes).toHaveLength(2);
+    expect(sqBoltReg!.cylinders).toEqual([{ center: [0, 0, 7], axis: 2, radius: 2, min: 4, max: 10 }]);
+
+    // Bent steel L-bracket (R3 bend) and filleted stepped key stay split along their L/step axis, not the 90-deg bend/fillet axis.
+    expect(bentBracketReg!.boxes!.length).toBeGreaterThanOrEqual(2);
+    expect(bentBracketReg!.boxes!.some((b) => b[3] - b[0] < 10 || b[5] - b[2] < 10)).toBe(true);
+    expect(filletedKeyReg!.boxes).toHaveLength(2);
+    expect(filletedKeyReg!.boxes!.map((b) => [b[3] - b[0], b[4] - b[1], b[5] - b[2]])).toEqual([
+      [10, 10, 10],
+      [4, 4, 8],
+    ]);
+
+    const warnings = ran.stderr
+      .split("\n")
+      .filter((l) => l.startsWith("WARNING: "))
+      .map((l) => (JSON.parse(l.slice("WARNING: ".length)) as { message: string }).message);
+    expect(warnings.some((w) => w.includes("clamp(Empty clamp): target matched no faces or geometry"))).toBe(true);
+    expect(warnings.some((w) => w.includes("load(Empty load): target matched no faces or geometry"))).toBe(true);
+    expect(warnings.some((w) => w.includes("disconnected multi-support/portal legs") && w.includes("check_load"))).toBe(true);
+    expect(warnings.some((w) => w.includes("layer_statics: no coordinate axis cleanly separates clamps from loads"))).toBe(true);
+
+    const echoes = ran.stderr
+      .split("\n")
+      .filter((l) => l.startsWith("ECHO: "))
+      .flatMap((l) => JSON.parse(l.slice("ECHO: ".length)).args as Array<{ name?: string; value: string }>);
+    const staticsEcho = echoes.find((e) => e.name === "statics")?.value ?? "";
+    expect(staticsEcho).toContain("layer_statics(axis=x, PLA):");
+    expect(staticsEcho).toMatch(/tension 5\.99\d+ MPa/);
+    expect(staticsEcho).toContain("best axis: x");
+  });
 });

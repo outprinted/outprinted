@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 
 import { electronShellHashFor, type ShellSource } from "@platform/desktop/electronPin.ts";
 import type { AppRelease } from "@platform/desktop/release.ts";
@@ -22,6 +22,7 @@ import { type SourceArchive, type StageSourcesOptions, stageSourceArchives } fro
  *   node apps/product/runtime/layers.ts node <system> <out-dir>        # pinned Node binary
  *   node apps/product/runtime/layers.ts deps <system> <out-dir>        # Engine libs/Python build123d/OrcaSlicer
  *   node apps/product/runtime/layers.ts engine <system> <out-dir>      # cad-engine
+ *   node apps/product/runtime/layers.ts fea <system> <out-dir>         # optional isolated Netgen/NGSolve FEA runtime
  *   node apps/product/runtime/layers.ts sources <out-dir> [--version]  # AGPL/GPL/LGPL source archives + SHA256SUMS (`source/*`)
  *
  * A layer goes into `<out-dir>/blobs/`, named by @platform/desktop/layers.ts `packTarGz`.
@@ -120,6 +121,16 @@ function engineHashFor(system: System): string {
     .slice(0, 12);
 }
 
+/** Deterministic input hash for the optional isolated FEA runtime layer (Netgen + NGSolve); never alters core release hashes. */
+export function feaHashFor(system: System): string {
+  const files = [
+    "build123d/python.pin",
+    "build123d/fea/requirements.lock",
+    "build123d/fea/setup.sh",
+  ];
+  return createHash("sha256").update(`fea-v1\0${system}\0`).update(hashFiles(files)).digest("hex").slice(0, 12);
+}
+
 /**
  * What the desktop shell is built from: the app's folder, what it tells the
  * shell of itself (desktop/shell.ts), the checkout's LICENSE and copyright
@@ -152,6 +163,10 @@ export async function computeSystemHashes(system: System): Promise<SystemHashes>
     engine: engineHashFor(system),
     deps: depsHashFor(system),
   };
+}
+
+export async function computeOptionalHashes(system: System): Promise<{ readonly fea: string }> {
+  return { fea: feaHashFor(system) };
 }
 
 function packLayer(stage: string, outDir: string, kind: "app" | "node" | "deps" | "engine", system: System | undefined, hash: string): Descriptor {
@@ -246,6 +261,31 @@ function buildEngineLayer(system: System, outDir: string): Descriptor {
   return packLayer(stage, outDir, "engine", system, hash);
 }
 
+/** Pack optional isolated FEA Python runtime (`.cache/fea`) for `system` into `<outDir>/blobs/fea-<system>-...tar.gz`. */
+function buildFeaLayer(system: System, outDir: string) {
+  const hash = feaHashFor(system);
+  const installs = installsDirFor(system);
+  const feaSrc = join(installs, "fea");
+  if (!existsSync(join(feaSrc, ".installed")) || !existsSync(join(feaSrc, "python"))) {
+    throw new Error(`optional FEA runtime is not installed in ${feaSrc}: run ${system === "win32-x64" ? "APP_SYSTEM=win-64 " : ""}pnpm setup:fea`);
+  }
+  const stage = join(outDir, `.stage-fea-${system}`);
+  rmSync(stage, { recursive: true, force: true });
+  for (const part of ["python", ".installed"]) {
+    const dest = join(stage, ".cache", "fea", part);
+    mkdirSync(dirname(dest), { recursive: true });
+    run("cp", ["-a", join(feaSrc, part), dest]);
+  }
+  const cut = relocateTree(stage, system, installs);
+  if (system !== "win32-x64") say(`fea (${system}): rewrote search paths in ${cut} files`);
+  const artifact = packTarGz(stage, outDir, `fea-${system}`, hash);
+  rmSync(stage, { recursive: true, force: true });
+  const desc: Descriptor = { kind: "fea", system, artifact };
+  writeDescriptor(outDir, desc);
+  say(`packed ${artifact.file} (${(artifact.size / 1e6).toFixed(1)} MB)`);
+  return desc;
+}
+
 function parseSystem(arg: string | undefined): System {
   if (arg && (SYSTEMS as readonly string[]).includes(arg)) return arg as System;
   throw new Error(`expected system (${SYSTEMS.join("|")}), got ${String(arg)}`);
@@ -267,6 +307,9 @@ if (import.meta.main) {
     } else if (cmd === "engine") {
       if (!rest[1]) throw new Error("usage: layers.ts engine <system> <out-dir>");
       buildEngineLayer(parseSystem(rest[0]), resolve(cwd, rest[1]));
+    } else if (cmd === "fea") {
+      if (!rest[1]) throw new Error("usage: layers.ts fea <system> <out-dir>");
+      buildFeaLayer(parseSystem(rest[0]), resolve(cwd, rest[1]));
     } else if (cmd === "sources") {
       if (!rest[0]) throw new Error("usage: layers.ts sources <out-dir> [--version <ver>]");
       const versionIdx = rest.indexOf("--version");
@@ -275,7 +318,7 @@ if (import.meta.main) {
       const archives: SourceArchive[] = await stageSourceArchives(resolve(cwd, rest[0]), opts);
       for (const a of archives) say(`staged ${a.file} (${(a.size / 1e6).toFixed(2)} MB, ${a.sha256.slice(0, 12)})`);
     } else {
-      throw new Error("usage: layers.ts <app|node|deps|engine|sources> ...");
+      throw new Error("usage: layers.ts <app|node|deps|engine|fea|sources> ...");
     }
   } catch (error) {
     console.error(`layers: ${error instanceof Error ? error.message : String(error)}`);

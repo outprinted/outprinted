@@ -48,6 +48,7 @@ import {
   type SideViewDragGuide,
 } from "./physics/physicsView";
 import type { Vec3 } from "../../cad/physics/types";
+import { pickMainSurface, syncSimRender, type SimRenderInput, type SurfaceHit } from "./sim/simView";
 
 export type { HardwareState, LeftPose, StandardView, ViewMode, ViewportHandle };
 
@@ -86,6 +87,10 @@ interface Props {
     onSyncTarget: () => void;
     onEnd: () => void;
   };
+  /** Surface pick handler while Stress test clamp/force placement tool is armed. */
+  onSimPick?: (hit: SurfaceHit) => void;
+  /** Active simulated body index when Stress test already has clamps/forces, so ghosted peers do not steal picks. */
+  simPickBody?: number;
 }
 
 /**
@@ -93,7 +98,7 @@ interface Props {
  * only renders when camera, scene, overlays, or canvas change.
  */
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab },
+  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab, onSimPick, simPickBody },
   ref,
 ) {
   const sessionIdRef = useRef(sessionId);
@@ -126,6 +131,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   onBodyContextMenuRef.current = onBodyContextMenu;
   const physicsGrabRef = useRef(physicsGrab);
   physicsGrabRef.current = physicsGrab;
+  const onSimPickRef = useRef(onSimPick);
+  onSimPickRef.current = onSimPick;
+  const simPickBodyRef = useRef(simPickBody);
+  simPickBodyRef.current = simPickBody;
   const activeDragRef = useRef<
     | {
         kind: "gizmo";
@@ -332,9 +341,17 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     if (state.current) disposePhysicsScene(state.current);
   };
 
+  const setSimRender: ViewportHandle["setSimRender"] = (input: SimRenderInput | null) => {
+    if (state.current) syncSimRender(state.current, input);
+  };
+
+  const pickSurface: ViewportHandle["pickSurface"] = (clientX, clientY, bodyFilter) => {
+    return state.current ? pickMainSurface(state.current, clientX, clientY, bodyFilter) : null;
+  };
+
   useImperativeHandle(ref, () => {
     const { loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap } = derived;
-    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame, mountPhysics, applyPhysics, setPhysicsCollisions, setPhysicsPenetrations, disposePhysics };
+    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame, mountPhysics, applyPhysics, setPhysicsCollisions, setPhysicsPenetrations, disposePhysics, setSimRender, pickSurface };
   });
 
   useEffect(() => {
@@ -728,6 +745,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     if (!s?.shown) return;
     if (s.physics?.active) return;
     if (s.spotRing.visible && still(e)) showSpotAt(s, null);
+    if (onSimPickRef.current && still(e)) {
+      const targetBody = s.sim ? simPickBodyRef.current : undefined;
+      const hit =
+        (targetBody !== undefined ? pickMainSurface(s, e.clientX, e.clientY, targetBody) : null) ??
+        pickMainSurface(s, e.clientX, e.clientY);
+      if (hit) onSimPickRef.current(hit);
+      return;
+    }
+    if (s.sim) return;
     if (modeRef.current === "measure") return pickMeasure(s, e, onMeasureRef.current);
     if (modeRef.current === "draw") return;
     onPick(pickFace(s, e), e.shiftKey);

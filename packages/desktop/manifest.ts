@@ -12,6 +12,7 @@ import { compareVersions } from "./version.ts";
  * - `systems[sys].node`: pinned Node.js binary + LICENSE
  * - `systems[sys].engine`: the app's own native program and its libraries, which change with its code
  * - `systems[sys].deps`: what the native program runs with that changes with pins alone (toolchains, interpreters, fonts, programs) + notices
+ * - `systems[sys].fea` (optional): isolated Netgen/NGSolve Python runtime installed on demand for structural load checks
  *
  * Every artifact is immutable and named by what it holds (layers.ts `packTarGz`),
  * so CI skips building and uploading unchanged layers and clients download only the
@@ -38,7 +39,12 @@ export interface SystemArtifacts {
   readonly node: Artifact;
   readonly engine: Artifact;
   readonly deps: Artifact;
+  /** Optional isolated FEA runtime layer (Netgen + NGSolve), installed on demand. */
+  readonly fea?: Artifact;
 }
+
+/** Required core layers present for every published platform in a desktop release. */
+export type RequiredSystemLayer = "shell" | "node" | "engine" | "deps";
 
 export interface ReleaseManifest {
   readonly schema: 1;
@@ -58,6 +64,7 @@ export interface InstalledState {
   readonly node: string;
   readonly engine: string;
   readonly deps: string;
+  readonly fea?: string;
 }
 
 /** Metadata embedded beside `launcher.cjs` in `resources/shell.json` by `build.ts`. */
@@ -136,6 +143,7 @@ function parseSystemArtifacts(value: unknown, system: System): SystemArtifacts {
     node: parseArtifact(value.node, `systems.${system}.node`),
     engine: parseArtifact(value.engine, `systems.${system}.engine`),
     deps: parseArtifact(value.deps, `systems.${system}.deps`),
+    ...(value.fea !== undefined ? { fea: parseArtifact(value.fea, `systems.${system}.fea`) } : {}),
   };
 }
 
@@ -184,6 +192,7 @@ export function allArtifacts(manifest: ReleaseManifest): Artifact[] {
     add(entry.node);
     add(entry.engine);
     add(entry.deps);
+    if (entry.fea) add(entry.fea);
   }
   return out;
 }

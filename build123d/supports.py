@@ -82,6 +82,202 @@ MATERIAL_RULES = {
     },
 }
 
+# Single source of truth for linear-elastic structural and FDM interlayer mechanical
+# properties used by `layer_statics`, `check_load`, and the FEA solver.
+MATERIAL_MECHANICAL = {
+    "PLA": {
+        "id": "PLA",
+        "name": "PLA",
+        "E_mpa": 3300.0,
+        "nu": 0.35,
+        "yield_xy_mpa": 50.0,
+        "yield_z_mpa": 26.0,
+        "shear_z_mpa": 18.0,
+        "brittle": True,
+        "sustained_factor": 0.50,
+        "printed": True,
+        "supported": True,
+        "notes": "Stiff in XY but brittle with weak Z-layer bonding and ~50% creep knockdown under sustained load.",
+    },
+    "PETG": {
+        "id": "PETG",
+        "name": "PETG",
+        "E_mpa": 2100.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 42.0,
+        "yield_z_mpa": 27.0,
+        "shear_z_mpa": 19.0,
+        "brittle": False,
+        "sustained_factor": 0.55,
+        "printed": True,
+        "supported": True,
+        "notes": "More ductile with stronger interlayer adhesion than PLA; moderate stiffness and ~55% sustained-load capacity.",
+    },
+    "ABS": {
+        "id": "ABS",
+        "name": "ABS",
+        "E_mpa": 2200.0,
+        "nu": 0.36,
+        "yield_xy_mpa": 40.0,
+        "yield_z_mpa": 22.0,
+        "shear_z_mpa": 16.0,
+        "brittle": False,
+        "sustained_factor": 0.60,
+        "printed": True,
+        "supported": True,
+        "notes": "Tough engineering thermoplastic with moderate Z-layer strength and ~60% sustained-load capacity.",
+    },
+    "ASA": {
+        "id": "ASA",
+        "name": "ASA",
+        "E_mpa": 2150.0,
+        "nu": 0.36,
+        "yield_xy_mpa": 42.0,
+        "yield_z_mpa": 23.0,
+        "shear_z_mpa": 17.0,
+        "brittle": False,
+        "sustained_factor": 0.60,
+        "printed": True,
+        "supported": True,
+        "notes": "UV-stable ABS-like filament with ~60% sustained-load capacity.",
+    },
+    "PC-ABS": {
+        "id": "PC-ABS",
+        "name": "PC-ABS",
+        "E_mpa": 2400.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 45.0,
+        "yield_z_mpa": 27.0,
+        "shear_z_mpa": 19.0,
+        "brittle": False,
+        "sustained_factor": 0.62,
+        "printed": True,
+        "supported": True,
+        "notes": "Tough polycarbonate-ABS blend with stronger interlayer adhesion and creep resistance than ABS.",
+    },
+    "PA": {
+        "id": "PA",
+        "name": "PA (Nylon)",
+        "E_mpa": 1700.0,
+        "nu": 0.39,
+        "yield_xy_mpa": 55.0,
+        "yield_z_mpa": 36.0,
+        "shear_z_mpa": 24.0,
+        "brittle": False,
+        "sustained_factor": 0.65,
+        "printed": True,
+        "supported": True,
+        "notes": "Tough, fatigue-resistant nylon with strong Z-layer bonding; modulus depends on moisture state.",
+    },
+    "PC": {
+        "id": "PC",
+        "name": "PC",
+        "E_mpa": 2350.0,
+        "nu": 0.37,
+        "yield_xy_mpa": 58.0,
+        "yield_z_mpa": 30.0,
+        "shear_z_mpa": 21.0,
+        "brittle": False,
+        "sustained_factor": 0.65,
+        "printed": True,
+        "supported": True,
+        "notes": "High-strength engineering thermoplastic with ~65% sustained-load capacity.",
+    },
+    "TPU": {
+        "id": "TPU",
+        "name": "TPU (Elastomer)",
+        "E_mpa": 40.0,
+        "nu": 0.48,
+        "yield_xy_mpa": 25.0,
+        "yield_z_mpa": 20.0,
+        "shear_z_mpa": 14.0,
+        "brittle": False,
+        "sustained_factor": 0.50,
+        "printed": True,
+        "supported": False,
+        "notes": "Elastomeric TPU undergoes large nonlinear hyperelastic strain and is out of scope for linear-elastic FEA.",
+    },
+    "ALUMINUM": {
+        "id": "ALUMINUM",
+        "name": "6061-T6 Aluminum",
+        "E_mpa": 68900.0,
+        "nu": 0.33,
+        "yield_xy_mpa": 240.0,
+        "yield_z_mpa": None,
+        "shear_z_mpa": None,
+        "brittle": False,
+        "sustained_factor": 1.0,
+        "printed": False,
+        "supported": True,
+        "notes": "Isotropic wrought 6061-T6 aluminum alloy (no layer anisotropy or room-temperature creep knockdown).",
+    },
+    "STEEL": {
+        "id": "STEEL",
+        "name": "Mild Steel",
+        "E_mpa": 200000.0,
+        "nu": 0.30,
+        "yield_xy_mpa": 250.0,
+        "yield_z_mpa": None,
+        "shear_z_mpa": None,
+        "brittle": False,
+        "sustained_factor": 1.0,
+        "printed": False,
+        "supported": True,
+        "notes": "Isotropic mild structural steel (no layer anisotropy or room-temperature creep knockdown).",
+    },
+}
+
+# Strict whole-token regexes (delimited by non-alphanumerics) so unknown polymers/metals
+# like PCTG, PCL, PP, PEEK, Titanium, or Transparent Resin never silently match a substring.
+_MECHANICAL_PATTERNS = (
+    # Check compound blends before constituent tokens so PC-ABS is not classified as PC or ABS.
+    (re.compile(r"(?<![A-Z0-9])PC[\s/_+-]*ABS(?![A-Z0-9])"), "PC-ABS"),
+    # Elastomers normalize to TPU (supported=False) so linear-elastic solvers refuse them explicitly.
+    (re.compile(r"(?<![A-Z0-9])(TPU(?:\d+[AD]?)?|TPE(?:\d+[AD]?)?|SILICONE|RUBBER|ELASTOMER|FLEX)(?![A-Z0-9])"), "TPU"),
+    (re.compile(r"(?<![A-Z0-9])PETG(?![A-Z0-9])"), "PETG"),
+    (re.compile(r"(?<![A-Z0-9])PLA(?![A-Z0-9])"), "PLA"),
+    (re.compile(r"(?<![A-Z0-9])ASA(?![A-Z0-9])"), "ASA"),
+    (re.compile(r"(?<![A-Z0-9])ABS(?![A-Z0-9])"), "ABS"),
+    (re.compile(r"(?<![A-Z0-9])(PA(?:\d+|HT)?|NYLON\d*)(?![A-Z0-9])"), "PA"),
+    (re.compile(r"(?<![A-Z0-9])(PC|POLYCARBONATE)(?![A-Z0-9])"), "PC"),
+    (re.compile(r"(?<![A-Z0-9])(ALUMINUM|ALUMINIUM|ALU|AL6061|AL7075|AL5052|6061|7075|5052)(?![A-Z0-9])"), "ALUMINUM"),
+    (re.compile(r"(?<![A-Z0-9])(STEEL|STAINLESS|304L?|316L?|1018|A36|4140)(?![A-Z0-9])"), "STEEL"),
+)
+
+
+def _normalize_mechanical_key(material):
+    if not isinstance(material, str):
+        raise ValueError(
+            f"unsupported material {material!r}: expected a material name in {', '.join(MATERIAL_MECHANICAL.keys())}"
+        )
+    raw = material.upper().strip()
+    if not raw:
+        raise ValueError(
+            f"unsupported material {material!r}: supported materials are {', '.join(MATERIAL_MECHANICAL.keys())}"
+        )
+    if raw in MATERIAL_MECHANICAL:
+        return raw
+    if raw == "AL":
+        return "ALUMINUM"
+    for pattern, key in _MECHANICAL_PATTERNS:
+        if pattern.search(raw):
+            return key
+    raise ValueError(
+        f"unsupported material {material!r}: supported materials are {', '.join(MATERIAL_MECHANICAL.keys())}"
+    )
+
+
+def material_mechanical(material="PLA"):
+    """Return structural mechanical properties for a supported filament or isotropic metal (`PLA`, `PETG`, `ABS`, `ASA`, `PC-ABS`, `PA`, `PC`, `TPU`, `ALUMINUM`, `STEEL`).
+
+    Uses strict whole-token matching for family variants such as `'PETG-CF'` -> `'PETG'`, `'PAHT-CF'` -> `'PA'`,
+    `'TPU 95A'` / `'TPE 85A'` / `'Silicone'` / `'Rubber'` -> `'TPU'` (`supported=False`), and `'6061-T6'` -> `'ALUMINUM'`.
+    Raises `ValueError` for unknown or unsupported materials (such as `'PCTG'`, `'PCL'`, `'PP'`, `'PEEK'`, `'Titanium'`, or `'Transparent Resin'`).
+    Returns a dict with `id`, `name`, `E_mpa`, `nu`, `yield_xy_mpa`, `yield_z_mpa`, `shear_z_mpa`, `brittle`,
+    `sustained_factor`, `printed`, `supported`, and `notes`.
+    """
+    return dict(MATERIAL_MECHANICAL[_normalize_mechanical_key(material)])
+
 
 def material_rules(material="PLA"):
     """Return printability and designed-support rules for a filament material ('PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC')."""

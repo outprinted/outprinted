@@ -18,6 +18,7 @@ import GUIDE_SVG_PY from "../../../build123d/guide_svg.py?raw";
 import KEPT_PY from "../../../build123d/kept.py?raw";
 import LETTERS_PY from "../../../build123d/letters.py?raw";
 import LINKS_PY from "../../../build123d/links.py?raw";
+import LOADS_PY from "../../../build123d/loads.py?raw";
 import MESH_PY from "../../../build123d/mesh.py?raw";
 import OPCACHE_PY from "../../../build123d/opcache.py?raw";
 import PARSE_PY from "../../../build123d/parse.py?raw";
@@ -68,6 +69,7 @@ const RUNNER_MODULES: Record<string, string> = {
   kept: KEPT_PY,
   letters: LETTERS_PY,
   links: LINKS_PY,
+  loads: LOADS_PY,
   mesh: MESH_PY,
   opcache: OPCACHE_PY,
   parse: PARSE_PY,

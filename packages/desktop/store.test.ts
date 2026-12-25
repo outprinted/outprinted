@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 
 import { feedOf } from "./feed.ts";
 import { type Artifact, type ReleaseManifest, currentSystem } from "./manifest.ts";
-import { extractTarGz, packFromStore, pruneStore, readActiveNodeHash, readInstalled, storePaths, syncLayers, writeInstalled } from "./store.ts";
+import { extractTarGz, packFromStore, pruneStore, readActiveNodeHash, readInstalled, storePaths, syncLayers, syncOptionalFeaLayer, writeInstalled } from "./store.ts";
 
 function tarBlob(feedDir: string, relFile: string, hash: string, files: Record<string, string>): Artifact {
   const stage = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "store-stage-"));
@@ -99,6 +99,87 @@ it("syncs layers incrementally, assembles zero-copy native root with merged noti
   // Relative store paths parse cleanly too, and mergeTree overwrites dangling symlinks cleanly when reassembling.
   NodeFS.writeFileSync(storePaths(home).activeNode, `store/node/${node.hash}/node/bin/node\n`, "utf8");
   expect(readActiveNodeHash(home)).toBe(node.hash);
+});
+
+it("installs, caches, updates, and prunes the optional signed FEA layer in the desktop store", async () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "desktop-store-fea-"));
+  onTestFinished(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const feedDir = NodePath.join(dir, "feed");
+  const home = NodePath.join(dir, "home");
+  const sys = currentSystem();
+  const nodeRel = process.platform === "win32" ? "node/node.exe" : "node/bin/node";
+  const feaBinRel = process.platform === "win32" ? ".cache/fea/python/python.exe" : ".cache/fea/python/bin/python3";
+
+  const deps = tarBlob(feedDir, `blobs/deps-${sys}-aaaaaaaaaaaa.tar.gz`, "aaaaaaaaaaaa", { ".cache/tools/m.txt": "ok" });
+  const engine = tarBlob(feedDir, `blobs/engine-${sys}-bbbbbbbbbbbb.tar.gz`, "bbbbbbbbbbbb", { ".cache/engine/m.txt": "ok" });
+  const node = tarBlob(feedDir, `blobs/node-${sys}-cccccccccccc.tar.gz`, "cccccccccccc", { [nodeRel]: "node" });
+  const shell = tarBlob(feedDir, `blobs/shell-${sys}-dddddddddddd.tar.gz`, "dddddddddddd", { "resources/launcher.cjs": "//" });
+  const app = tarBlob(feedDir, "blobs/app-111111111111.tar.gz", "111111111111", { "app/server/index.mjs": "ok" });
+  const fea1 = tarBlob(feedDir, `blobs/fea-${sys}-eeee11111111.tar.gz`, "eeee11111111", {
+    [feaBinRel]: "#!/bin/sh\nexit 0\n",
+    ".cache/fea/.installed": "ngsolve-v1\n",
+  });
+
+  const manifestWithoutFea: ReleaseManifest = {
+    schema: 1,
+    version: "0.6.0",
+    publishedAt: "2026-12-03T00:00:00Z",
+    app,
+    systems: { [sys]: { shell, node, engine, deps } },
+  };
+  await expect(
+    syncOptionalFeaLayer({ home, feed: feedOf(feedDir), manifest: manifestWithoutFea, system: sys, log: () => {} }),
+  ).rejects.toThrow(/has no optional FEA layer/);
+
+  await syncLayers({ home, feed: feedOf(feedDir), manifest: manifestWithoutFea, system: sys, log: () => {} });
+  writeInstalled(home, {
+    schema: 1,
+    version: "0.6.0",
+    system: sys,
+    app: app.hash,
+    shell: shell.hash,
+    node: node.hash,
+    engine: engine.hash,
+    deps: deps.hash,
+  });
+
+  const manifestWithFea1: ReleaseManifest = {
+    ...manifestWithoutFea,
+    systems: { [sys]: { shell, node, engine, deps, fea: fea1 } },
+  };
+  const first = await syncOptionalFeaLayer({ home, feed: feedOf(feedDir), manifest: manifestWithFea1, system: sys, log: () => {} });
+  expect(first.hash).toBe(fea1.hash);
+  expect(first.downloaded).toBe(fea1.size);
+  expect(NodeFS.readFileSync(NodePath.join(first.dir, ".cache/fea/.installed"), "utf8")).toBe("ngsolve-v1\n");
+  expect(readInstalled(home)?.fea).toBe(fea1.hash);
+
+  // Re-syncing the same FEA hash skips downloading even when the blob is removed from the feed.
+  NodeFS.rmSync(NodePath.join(feedDir, fea1.file));
+  const cached = await syncOptionalFeaLayer({ home, feed: feedOf(feedDir), manifest: manifestWithFea1, system: sys, log: () => {} });
+  expect(cached.downloaded).toBe(0);
+  expect(cached.dir).toBe(first.dir);
+
+  // Installing a newer FEA layer updates current.json and pruneStore keeps keep.fea / alsoKeep.fea.
+  const fea2 = tarBlob(feedDir, `blobs/fea-${sys}-eeee22222222.tar.gz`, "eeee22222222", {
+    [feaBinRel]: "#!/bin/sh\nexit 0\n",
+    ".cache/fea/.installed": "ngsolve-v2\n",
+  });
+  const manifestWithFea2: ReleaseManifest = {
+    ...manifestWithoutFea,
+    version: "0.6.1",
+    systems: { [sys]: { shell, node, engine, deps, fea: fea2 } },
+  };
+  const second = await syncOptionalFeaLayer({ home, feed: feedOf(feedDir), manifest: manifestWithFea2, system: sys, log: () => {} });
+  expect(second.hash).toBe(fea2.hash);
+  expect(second.downloaded).toBe(fea2.size);
+  const stateWithFea2 = readInstalled(home)!;
+  expect(stateWithFea2.fea).toBe(fea2.hash);
+
+  pruneStore(home, stateWithFea2, { fea: fea1.hash });
+  expect(NodeFS.readdirSync(storePaths(home).kindDir("fea")).sort()).toEqual([fea1.hash, fea2.hash]);
+
+  pruneStore(home, stateWithFea2);
+  expect(NodeFS.readdirSync(storePaths(home).kindDir("fea"))).toEqual([fea2.hash]);
 });
 
 it("keeps the event loop responsive while extracting archives and assembling native trees", async () => {

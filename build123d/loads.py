@@ -2412,11 +2412,11 @@ def layer_statics(
     if not determinate:
         if req_reason == "split_path":
             warn_list.append(
-                f"Axis '{axis_label}' cuts disconnected multi-support/portal legs (statically indeterminate); run check_load 3D FEA instead."
+                f"Axis '{axis_label}' cuts disconnected multi-support/portal legs (statically indeterminate); needs 3D FEA (check_load, with Labs enabled in Settings)."
             )
         else:
             warn_list.append(
-                f"Axis '{axis_label}' is statically indeterminate (clamps straddle or are coplanar with loads); use check_load for 3D FEA."
+                f"Axis '{axis_label}' is statically indeterminate (clamps straddle or are coplanar with loads); needs 3D FEA (check_load, with Labs enabled in Settings)."
             )
     if not any_determinate:
         import warnings
@@ -2427,12 +2427,12 @@ def layer_statics(
             verb = "cuts" if len(split_path_axes) == 1 else "cut"
             msg = (
                 f"layer_statics: {noun} {axes_str} {verb} disconnected multi-support/portal legs and no coordinate axis is "
-                "statically determinate; no orientation recommended — run check_load 3D FEA instead."
+                "statically determinate; no orientation recommended — needs 3D FEA (check_load, with Labs enabled in Settings)."
             )
         else:
             msg = (
                 "layer_statics: no coordinate axis cleanly separates clamps from loads "
-                "(statically indeterminate); no orientation recommended — use check_load for 3D FEA."
+                "(statically indeterminate); no orientation recommended — needs 3D FEA (check_load, with Labs enabled in Settings)."
             )
         warn_list.append(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)

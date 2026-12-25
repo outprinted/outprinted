@@ -1,3 +1,4 @@
+import { onGuideChanged } from "@platform/agent/acp/session.ts";
 import { byCommand, connectTool, disconnectTool, toolStates } from "@platform/agent/connect.ts";
 import { outsideToolsReach } from "../../account/account";
 import { tellCounts } from "../../account/counts";
@@ -51,7 +52,9 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 async function toggleLabs(body: Asked, request: Request): Promise<Response> {
   if (typeof body.on !== "boolean") return json({ error: "labs expects on: true or false" }, 400);
   const on = body.on;
+  const was = setup().labs === true;
   changeSetup((s) => ({ ...s, labs: on }));
+  if (was !== on) onGuideChanged();
   return json(await answer(request));
 }
 

@@ -899,6 +899,13 @@ function onToolConfigChanged(id: string): void {
   if (processes.has(id) && AGENTS.find((a) => a.id === id)?.relaunchOnConfig) stale.add(id);
 }
 
+/** Mark running agents that read the modeling guide once at process launch stale so new conversations pick up guide changes (such as toggling Labs). */
+export function onGuideChanged(): void {
+  for (const id of processes.keys()) {
+    if (AGENTS.find((a) => a.id === id)?.instructions === "process") stale.add(id);
+  }
+}
+
 export async function acpModels(): Promise<Array<{ agent: AcpAgent; models: AcpModel[]; problem?: string; signIn?: true }>> {
   const last = lastListed();
   const lists = await Promise.all(

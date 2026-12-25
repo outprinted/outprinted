@@ -141,6 +141,7 @@ interface ActiveMotorDrive {
   ticksLeft: number;
   saturatedTicks: number;
   stallAnchorQ: number;
+  reachedTargetOnce: boolean;
   stalled: boolean;
 }
 
@@ -345,11 +346,10 @@ function computeMinSceneThicknessM(model: MjModel): number {
   return Math.max(0.0001, minT);
 }
 
-/** Exact oriented local 3D bounding box of a MuJoCo body's collision geoms (mm). */
-function computeBodyLocalBoundsMm(
-  model: MjModel,
-  mjBody: number,
-): { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } {
+type LocalBoundsMm = { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
+
+/** Exact oriented local 3D bounding box of a single MuJoCo collision geom in its parent body frame (mm). */
+function computeGeomLocalBoundsMm(model: MjModel, gi: number): LocalBoundsMm | null {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -364,82 +364,128 @@ function computeBodyLocalBoundsMm(
     if (z < minZ) minZ = z;
     if (z > maxZ) maxZ = z;
   };
+  const gt = model.geom_type[gi]!;
+  const px = (model.geom_pos[gi * 3] ?? 0) * 1000;
+  const py = (model.geom_pos[gi * 3 + 1] ?? 0) * 1000;
+  const pz = (model.geom_pos[gi * 3 + 2] ?? 0) * 1000;
+  if (gt === 7) {
+    const dataId = model.geom_dataid[gi] ?? -1;
+    if (dataId >= 0 && model.mesh_vert && model.mesh_vertadr && model.mesh_vertnum) {
+      const gq: Quat4 = quatNormalize([
+        model.geom_quat[gi * 4] ?? 1,
+        model.geom_quat[gi * 4 + 1] ?? 0,
+        model.geom_quat[gi * 4 + 2] ?? 0,
+        model.geom_quat[gi * 4 + 3] ?? 0,
+      ]);
+      const vAdr = model.mesh_vertadr[dataId] ?? 0;
+      const vNum = model.mesh_vertnum[dataId] ?? 0;
+      for (let v = 0; v < vNum; v++) {
+        const r = rotateVecByQuat(gq, [
+          model.mesh_vert[(vAdr + v) * 3]! * 1000,
+          model.mesh_vert[(vAdr + v) * 3 + 1]! * 1000,
+          model.mesh_vert[(vAdr + v) * 3 + 2]! * 1000,
+        ]);
+        expand(r[0] + px, r[1] + py, r[2] + pz);
+      }
+    }
+  } else if (gt === 6) {
+    const sx = (model.geom_size[gi * 3] ?? 0) * 1000;
+    const sy = (model.geom_size[gi * 3 + 1] ?? 0) * 1000;
+    const sz = (model.geom_size[gi * 3 + 2] ?? 0) * 1000;
+    const gq: Quat4 = quatNormalize([
+      model.geom_quat[gi * 4] ?? 1,
+      model.geom_quat[gi * 4 + 1] ?? 0,
+      model.geom_quat[gi * 4 + 2] ?? 0,
+      model.geom_quat[gi * 4 + 3] ?? 0,
+    ]);
+    const [w, x, y, z] = gq;
+    const r00 = Math.abs(1 - 2 * (y * y + z * z));
+    const r01 = Math.abs(2 * (x * y - w * z));
+    const r02 = Math.abs(2 * (x * z + w * y));
+    const r10 = Math.abs(2 * (x * y + w * z));
+    const r11 = Math.abs(1 - 2 * (x * x + z * z));
+    const r12 = Math.abs(2 * (y * z - w * x));
+    const r20 = Math.abs(2 * (x * z - w * y));
+    const r21 = Math.abs(2 * (y * z + w * x));
+    const r22 = Math.abs(1 - 2 * (x * x + y * y));
+    const hx = r00 * sx + r01 * sy + r02 * sz;
+    const hy = r10 * sx + r11 * sy + r12 * sz;
+    const hz = r20 * sx + r21 * sy + r22 * sz;
+    expand(px - hx, py - hy, pz - hz);
+    expand(px + hx, py + hy, pz + hz);
+  } else if (gt === 3 || gt === 5) {
+    const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
+    const hh = (model.geom_size[gi * 3 + 1] ?? 0.012) * 1000;
+    const gq: Quat4 = quatNormalize([
+      model.geom_quat[gi * 4] ?? 1,
+      model.geom_quat[gi * 4 + 1] ?? 0,
+      model.geom_quat[gi * 4 + 2] ?? 0,
+      model.geom_quat[gi * 4 + 3] ?? 0,
+    ]);
+    const a = rotateVecByQuat(gq, [0, 0, 1]);
+    const hx = Math.abs(a[0]) * hh + r;
+    const hy = Math.abs(a[1]) * hh + r;
+    const hz = Math.abs(a[2]) * hh + r;
+    expand(px - hx, py - hy, pz - hz);
+    expand(px + hx, py + hy, pz + hz);
+  } else {
+    const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
+    expand(px - r, py - r, pz - r);
+    expand(px + r, py + r, pz + r);
+  }
+  return Number.isFinite(minX) ? { minX, maxX, minY, maxY, minZ, maxZ } : null;
+}
+
+/** Exact oriented local 3D bounding box of a MuJoCo body's collision geoms (mm). */
+function computeBodyLocalBoundsMm(model: MjModel, mjBody: number): LocalBoundsMm {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
   const gStart = model.body_geomadr[mjBody] ?? 0;
   const gNum = model.body_geomnum[mjBody] ?? 0;
   for (let k = 0; k < gNum; k++) {
-    const gi = gStart + k;
-    const gt = model.geom_type[gi]!;
-    const px = (model.geom_pos[gi * 3] ?? 0) * 1000;
-    const py = (model.geom_pos[gi * 3 + 1] ?? 0) * 1000;
-    const pz = (model.geom_pos[gi * 3 + 2] ?? 0) * 1000;
-    if (gt === 7) {
-      const dataId = model.geom_dataid[gi] ?? -1;
-      if (dataId >= 0 && model.mesh_vert && model.mesh_vertadr && model.mesh_vertnum) {
-        const gq: Quat4 = quatNormalize([
-          model.geom_quat[gi * 4] ?? 1,
-          model.geom_quat[gi * 4 + 1] ?? 0,
-          model.geom_quat[gi * 4 + 2] ?? 0,
-          model.geom_quat[gi * 4 + 3] ?? 0,
-        ]);
-        const vAdr = model.mesh_vertadr[dataId] ?? 0;
-        const vNum = model.mesh_vertnum[dataId] ?? 0;
-        for (let v = 0; v < vNum; v++) {
-          const r = rotateVecByQuat(gq, [
-            model.mesh_vert[(vAdr + v) * 3]! * 1000,
-            model.mesh_vert[(vAdr + v) * 3 + 1]! * 1000,
-            model.mesh_vert[(vAdr + v) * 3 + 2]! * 1000,
-          ]);
-          expand(r[0] + px, r[1] + py, r[2] + pz);
-        }
-      }
-    } else if (gt === 6) {
-      const sx = (model.geom_size[gi * 3] ?? 0) * 1000;
-      const sy = (model.geom_size[gi * 3 + 1] ?? 0) * 1000;
-      const sz = (model.geom_size[gi * 3 + 2] ?? 0) * 1000;
-      const gq: Quat4 = quatNormalize([
-        model.geom_quat[gi * 4] ?? 1,
-        model.geom_quat[gi * 4 + 1] ?? 0,
-        model.geom_quat[gi * 4 + 2] ?? 0,
-        model.geom_quat[gi * 4 + 3] ?? 0,
-      ]);
-      const [w, x, y, z] = gq;
-      const r00 = Math.abs(1 - 2 * (y * y + z * z));
-      const r01 = Math.abs(2 * (x * y - w * z));
-      const r02 = Math.abs(2 * (x * z + w * y));
-      const r10 = Math.abs(2 * (x * y + w * z));
-      const r11 = Math.abs(1 - 2 * (x * x + z * z));
-      const r12 = Math.abs(2 * (y * z - w * x));
-      const r20 = Math.abs(2 * (x * z - w * y));
-      const r21 = Math.abs(2 * (y * z + w * x));
-      const r22 = Math.abs(1 - 2 * (x * x + y * y));
-      const hx = r00 * sx + r01 * sy + r02 * sz;
-      const hy = r10 * sx + r11 * sy + r12 * sz;
-      const hz = r20 * sx + r21 * sy + r22 * sz;
-      expand(px - hx, py - hy, pz - hz);
-      expand(px + hx, py + hy, pz + hz);
-    } else if (gt === 3 || gt === 5) {
-      const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
-      const hh = (model.geom_size[gi * 3 + 1] ?? 0.012) * 1000;
-      const gq: Quat4 = quatNormalize([
-        model.geom_quat[gi * 4] ?? 1,
-        model.geom_quat[gi * 4 + 1] ?? 0,
-        model.geom_quat[gi * 4 + 2] ?? 0,
-        model.geom_quat[gi * 4 + 3] ?? 0,
-      ]);
-      const a = rotateVecByQuat(gq, [0, 0, 1]);
-      const hx = Math.abs(a[0]) * hh + r;
-      const hy = Math.abs(a[1]) * hh + r;
-      const hz = Math.abs(a[2]) * hh + r;
-      expand(px - hx, py - hy, pz - hz);
-      expand(px + hx, py + hy, pz + hz);
-    } else {
-      const r = (model.geom_size[gi * 3] ?? 0.012) * 1000;
-      expand(px - r, py - r, pz - r);
-      expand(px + r, py + r, pz + r);
-    }
+    const gb = computeGeomLocalBoundsMm(model, gStart + k);
+    if (!gb) continue;
+    if (gb.minX < minX) minX = gb.minX;
+    if (gb.maxX > maxX) maxX = gb.maxX;
+    if (gb.minY < minY) minY = gb.minY;
+    if (gb.maxY > maxY) maxY = gb.maxY;
+    if (gb.minZ < minZ) minZ = gb.minZ;
+    if (gb.maxZ > maxZ) maxZ = gb.maxZ;
   }
   if (!Number.isFinite(minX)) return { minX: -12, maxX: 12, minY: -12, maxY: 12, minZ: -12, maxZ: 12 };
   return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+/** Closest vertical gap (mm) between a prop's local bottom point and any supporting geom top on `mjBody`. */
+function closestHolderSurfaceGapMm(model: MjModel, mjBody: number, locBot: Vec3, bodyBounds: LocalBoundsMm): number {
+  const gStart = model.body_geomadr[mjBody] ?? 0;
+  const gNum = model.body_geomnum[mjBody] ?? 0;
+  const xyMargin = 6;
+  let best = Infinity;
+  for (let k = 0; k < gNum; k++) {
+    const gb = computeGeomLocalBoundsMm(model, gStart + k);
+    if (!gb) continue;
+    if (
+      locBot[0] >= gb.minX - xyMargin &&
+      locBot[0] <= gb.maxX + xyMargin &&
+      locBot[1] >= gb.minY - xyMargin &&
+      locBot[1] <= gb.maxY + xyMargin &&
+      locBot[2] >= gb.minZ - 2
+    ) {
+      const gap = Math.abs(locBot[2] - gb.maxZ);
+      if (gap < best) best = gap;
+    }
+  }
+  if (Number.isFinite(best)) return best;
+  return locBot[2] < bodyBounds.minZ
+    ? bodyBounds.minZ - locBot[2]
+    : locBot[2] > bodyBounds.maxZ
+      ? locBot[2] - bodyBounds.maxZ
+      : 0;
 }
 
 /** Exact lowest world Z point (mm) of a prop primitive from its live orientation matrix. */
@@ -1413,29 +1459,40 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
           const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
           d.qfrc_applied[jb.dofAdr] = applied;
 
-          // Chatter-tolerant windowed stall detector: a joint is stalled iff it remains pinned within `stallMoveTol`
-          // under >= 90% effort saturation for `stallWindowMs` while still short of `targetQ`. Because it measures
-          // net windowed progress rather than instantaneous `qd` or bare-body `effI`, it catches light chattering
-          // arms jammed against blocks while never false-stalling heavy loaded turntables turning around at low torque.
+          // Chatter-tolerant windowed stall detector: a joint is stalled iff it remains under >= 90% effort saturation
+          // for `stallWindowMs` without making `stallMoveTol` progress TOWARD `targetQ`. Counting only toward-target
+          // progress ensures weak motors sagging backward under gravity stall honestly, while resetting during
+          // post-crossing inertial braking avoids false stalls as heavy turntables reverse after an overshoot.
           const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
           const stallMoveTol = isHinge ? 1.5 * DEG_TO_RAD : 0.4 * MM;
           const stallWindowMs = Math.max(300, Math.min(1000, (stallMoveTol / Math.max(1e-4, 0.25 * md.speedSi)) * 1000));
-          if (Math.abs(md.targetQ - q) <= stallErrTol) {
+          const toTarget = md.targetQ - q;
+          if (Math.abs(toTarget) <= stallErrTol) {
+            md.reachedTargetOnce = true;
             md.saturatedTicks = 0;
             md.stallAnchorQ = q;
             md.stalled = false;
-          } else if (Math.abs(applied) >= 0.9 * md.maxEffort) {
-            if (md.saturatedTicks <= 0 || Math.abs(q - md.stallAnchorQ) > stallMoveTol) {
-              md.stallAnchorQ = q;
-              md.saturatedTicks = 1 / sub;
-              md.stalled = false;
-            } else {
-              md.saturatedTicks += 1 / sub;
-              if (md.saturatedTicks >= stallWindowMs) md.stalled = true;
-            }
           } else {
-            md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
-            if (Math.abs(q - md.stallAnchorQ) > stallMoveTol) md.stalled = false;
+            const dirToTarget = Math.sign(toTarget);
+            const brakingOvershoot = md.reachedTargetOnce && qd * dirToTarget < -(isHinge ? 0.05 : 0.002);
+            if (brakingOvershoot) {
+              md.stallAnchorQ = q;
+              md.saturatedTicks = 0;
+              md.stalled = false;
+            } else if (Math.abs(applied) >= 0.9 * md.maxEffort) {
+              const progressToward = (q - md.stallAnchorQ) * dirToTarget;
+              if (md.saturatedTicks <= 0 || progressToward > stallMoveTol) {
+                md.stallAnchorQ = q;
+                md.saturatedTicks = 1 / sub;
+                md.stalled = false;
+              } else {
+                md.saturatedTicks += 1 / sub;
+                if (md.saturatedTicks >= stallWindowMs) md.stalled = true;
+              }
+            } else {
+              md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
+              if ((q - md.stallAnchorQ) * dirToTarget > stallMoveTol) md.stalled = false;
+            }
           }
         }
 
@@ -1939,6 +1996,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       ticksLeft: ticks,
       saturatedTicks: 0,
       stallAnchorQ: q0,
+      reachedTargetOnce: false,
       stalled: false,
     };
   }
@@ -2172,7 +2230,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         for (const { h, worldM } of initFrames) {
           if (!isPointInHolder(pt, worldM, h.bounds)) continue;
           const locBot = toLocalMm(worldM, [pt[0], pt[1], zBottom]);
-          const gap = Math.abs(locBot[2] - h.bounds.maxZ);
+          const gap = closestHolderSurfaceGapMm(model, h.mjIdx, locBot, h.bounds);
           if (gap < bestGap) {
             bestGap = gap;
             bestH = h;

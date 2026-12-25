@@ -2160,14 +2160,90 @@ j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 18), parent=b0, dampin
 for x, y in [(70, 0), (-70, 0), (0, 70), (0, -70)]:
     prop("box", pos=(x, y, 30.2), size=(12, 12, 8), mass_g=500, friction=1.5, label="Load")
 trial("Loaded turntable 2.5s", action="drive", target=j, target_deg=90, max_torque_nm=0.02, speed=60, run_ms=2500, expect={"stalled": False})
+trial("Loaded turntable speed90 2.55s", action="drive", target=j, target_deg=90, max_torque_nm=0.02, speed=90, run_ms=2550, expect={"stalled": False})
 show(Compound(children=[base, table], label="G5b loaded turntable"))
 `,
           "G5b loaded turntable",
         )
       ).ok,
     ).toBe(true);
-    const g5bRep = (await runHeadlessTrials(await compilePhysicsScene(g5bDoc)))[0]!;
-    expect(g5bRep.passed, `${g5bRep.notes.join("; ")} (final=${g5bRep.jointFinal}, stalled=${g5bRep.stalled})`).toBe(true);
-    expect(g5bRep.stalled).toBe(false);
+    const g5bReps = await runHeadlessTrials(await compilePhysicsScene(g5bDoc));
+    for (const r of g5bReps) {
+      expect(r.passed, `${r.name}: ${r.notes.join("; ")} (final=${r.jointFinal}, stalled=${r.stalled})`).toBe(true);
+      expect(r.stalled, r.name).toBe(false);
+    }
+
+    // H1: Weak motor too weak to lift a horizontal arm MUST report stalled=true (never pass `stalled: False` while sagging),
+    // AND heavy turntable / 2 kg platter overshoot turnarounds at 2210 ms & 2550 ms MUST NOT false-stall.
+    const h1WeakDoc = await getSession(`phys-h1-weak-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          h1WeakDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(40, 40, 10)
+arm = Pos(50, 0, 80) * Box(100, 10, 10)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(arm, mass_g=60, label="Arm 60g")
+j = joint(b1, kind="hinge", axis=(0, -1, 0), anchor=(0, 0, 80), parent=b0, label="Arm hinge")
+trial("Weak lift must stall", action="drive", target=j, target_deg=60, max_torque_nm=0.0275, speed=90, settle_ms=0, run_ms=2000, expect={"stalled": False})
+show(Compound(children=[base, arm], label="H1 weak motor arm"))
+`,
+          "H1 weak motor arm",
+        )
+      ).ok,
+    ).toBe(true);
+    const h1WeakRep = (await runHeadlessTrials(await compilePhysicsScene(h1WeakDoc)))[0]!;
+    expect(h1WeakRep.stalled).toBe(true);
+    expect(h1WeakRep.passed).toBe(false);
+
+    const h1TurnDoc = await getSession(`phys-h1-turnaround-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          h1TurnDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+base = Pos(0, 0, 5) * Box(100, 100, 10)
+platter = Pos(0, 0, 20) * Cylinder(125, 10)
+b0 = rigid_body(base, fixed=True, label="Base")
+b1 = rigid_body(platter, mass_g=2000, label="Platter")
+j = joint(b1, kind="hinge", axis=(0, 0, 1), anchor=(0, 0, 20), parent=b0, damping=0.0005, label="Platter hinge")
+trial("Bare 2kg 2210ms", action="drive", target=j, target_deg=90, max_torque_nm=0.05, speed=60, run_ms=2210, expect={"stalled": False})
+show(Compound(children=[base, platter], label="H1 turnaround"))
+`,
+          "H1 turnaround platter",
+        )
+      ).ok,
+    ).toBe(true);
+    const h1TurnRep = (await runHeadlessTrials(await compilePhysicsScene(h1TurnDoc)))[0]!;
+    expect(h1TurnRep.passed, `${h1TurnRep.notes.join("; ")} (final=${h1TurnRep.jointFinal}, stalled=${h1TurnRep.stalled})`).toBe(true);
+    expect(h1TurnRep.stalled).toBe(false);
+
+    // H3: Shelf with a 106 mm tall back panel at settle_ms=0 still identifies shelf (not lower desk) as starting holder.
+    const h3Doc = await getSession(`phys-h3-backpanel-${Date.now()}`);
+    expect(
+      (
+        await mutateCode(
+          h3Doc,
+          () => `from build123d import *
+from ocp_vscode import show
+physics_scene(floor_z=0)
+desk = Pos(0, 0, 10) * Box(300, 140, 20)
+shelf = Pos(-40, 0, 72) * Box(40, 40, 6) + Pos(-58, 0, 122) * Box(4, 40, 106)
+rigid_body(desk, fixed=True, label="Desk")
+rigid_body(shelf, fixed=True, collision=[col_box((-40, 0, 72), (20, 20, 3)), col_box((-58, 0, 122), (2, 20, 53))], label="Shelf with back")
+cup = prop("cylinder", pos=(-40, 0, 90.2), size=(10, 15), mass_g=30, label="Cup")
+trial("Fall off back-panel shelf", action="push", target=cup, force_n=0.30, dir=(1, 0, 0), duration_ms=70, settle_ms=0, run_ms=1200, expect={"retained_count": 1})
+show(Compound(children=[desk, shelf], label="H3 shelf with tall back"))
+`,
+          "H3 tall back panel shelf",
+        )
+      ).ok,
+    ).toBe(true);
+    const h3Rep = (await runHeadlessTrials(await compilePhysicsScene(h3Doc)))[0]!;
+    expect(h3Rep.retainedProps).toBe(0);
+    expect(h3Rep.passed).toBe(false);
   });
 });

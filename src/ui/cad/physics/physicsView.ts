@@ -18,6 +18,7 @@ import { frameBox, lookedFrom } from "../viewportScene";
 import { activeCamera, type State } from "../viewportState";
 import {
   createPhysicsGizmoRig,
+  gizmoViewDir,
   hideDropPlumbGuide,
   pickGizmoHandle,
   scalePhysicsGizmo,
@@ -1110,9 +1111,8 @@ export function pickPhysicsGizmo(s: State, clientX: number, clientY: number): Gi
   const p = s.physics;
   if (!p?.active || !p.gizmoRig.gizmoGroup.visible) return null;
   const { ray } = rayAt(s, { clientX, clientY });
-  const camDir = new THREE.Vector3();
-  activeCamera(s).getWorldDirection(camDir);
-  return pickGizmoHandle(p.gizmoRig, ray, camDir);
+  const viewDir = gizmoViewDir(s, p.gizmoRig.gizmoGroup.position);
+  return pickGizmoHandle(p.gizmoRig, ray, viewDir);
 }
 
 /** Highlight hovered or active gizmo handle and trigger viewport redraw when changed. */

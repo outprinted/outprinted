@@ -319,22 +319,33 @@ export function createPhysicsGizmoRig(): PhysicsGizmoRig {
   };
 }
 
+/** Unit view direction toward the gizmo: camera-to-gizmo ray in perspective (accurate for off-center parts), camera forward in ortho. */
+export function gizmoViewDir(s: State, gizmoPos: THREE.Vector3): THREE.Vector3 {
+  const cam = activeCamera(s);
+  if (cam instanceof THREE.PerspectiveCamera) {
+    const dir = gizmoPos.clone().sub(cam.position);
+    if (dir.lengthSq() > 1e-9) return dir.normalize();
+  }
+  const dir = new THREE.Vector3();
+  cam.getWorldDirection(dir);
+  return dir;
+}
+
 /** Keep the 3D gizmo at a crisp, comfortable screen size (~88 px radius) across all camera zoom distances, hiding end-on arrows and edge-on planes/rings. */
 export function scalePhysicsGizmo(rig: PhysicsGizmoRig, s: State, viewportHeightPx: number) {
   if (!rig.gizmoGroup.visible || viewportHeightPx <= 0) return;
   const wpp = worldPerPixel(s, rig.gizmoGroup.position, viewportHeightPx);
   const radiusMm = Math.max(22, Math.min(240, 88 * wpp));
   rig.gizmoGroup.scale.setScalar(radiusMm);
-  const camDir = new THREE.Vector3();
-  activeCamera(s).getWorldDirection(camDir);
+  const viewDir = gizmoViewDir(s, rig.gizmoGroup.position);
   for (const [id, holder] of rig.axisHolders.entries()) {
-    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) <= 0.94;
+    holder.visible = Math.abs(viewDir.dot(HANDLE_SPECS[id].axis)) <= 0.94;
   }
   for (const [id, holder] of rig.planeHolders.entries()) {
-    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
+    holder.visible = Math.abs(viewDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
   }
   for (const [id, holder] of rig.rotHolders.entries()) {
-    holder.visible = Math.abs(camDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
+    holder.visible = Math.abs(viewDir.dot(HANDLE_SPECS[id].axis)) >= 0.22;
   }
 }
 
@@ -432,10 +443,9 @@ export function startGizmoDrag(
   const startTargetMm = new THREE.Vector3(currentTargetMm[0], currentTargetMm[1], currentTargetMm[2]);
 
   if (handle.kind === "axis") {
-    const camDir = new THREE.Vector3();
-    activeCamera(s).getWorldDirection(camDir);
-    // Reject dragging an axis viewed nearly end-on (within ~20 deg of camera ray, e.g. Z arrow in Top view).
-    if (Math.abs(camDir.dot(handle.axis)) > 0.94) return null;
+    const viewDir = gizmoViewDir(s, origin);
+    // Reject dragging an axis viewed nearly end-on (within ~20 deg of view ray, e.g. Z arrow in Top view).
+    if (Math.abs(viewDir.dot(handle.axis)) > 0.94) return null;
     const axisT0 = closestAxisT(ray.ray, origin, handle.axis);
     if (axisT0 === null) return null;
     return {
@@ -451,6 +461,8 @@ export function startGizmoDrag(
   }
 
   if (handle.kind === "plane") {
+    const viewDir = gizmoViewDir(s, origin);
+    if (Math.abs(viewDir.dot(handle.axis)) < 0.22) return null;
     const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(handle.axis, origin);
     const hit0 = new THREE.Vector3();
     if (!ray.ray.intersectPlane(dragPlane, hit0)) return null;
@@ -467,10 +479,9 @@ export function startGizmoDrag(
   }
 
   // Rotation ring: intersect cursor ray with the ring's own plane; reject edge-on rings so dragging across the
-  // center in Top/Front views never flips a held part ~180 deg via a degenerate camera-plane projection.
-  const camDir = new THREE.Vector3();
-  activeCamera(s).getWorldDirection(camDir);
-  if (Math.abs(camDir.dot(handle.axis)) < 0.22) return null;
+  // center in Top/Front or off-center perspective views never flips a held part ~180 deg.
+  const viewDir = gizmoViewDir(s, origin);
+  if (Math.abs(viewDir.dot(handle.axis)) < 0.22) return null;
   const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(handle.axis, origin);
   const hit0 = new THREE.Vector3();
   if (!ray.ray.intersectPlane(dragPlane, hit0)) return null;

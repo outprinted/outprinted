@@ -168,8 +168,7 @@ Resolved presets_of(const Value& input, const std::vector<FilamentIds>& catalog)
         p.changed.merge(release ? as_preset(*release, printer->name, p.process, settings.changed) : Json(Json::Object(settings.changed.begin(), settings.changed.end())));
         for (const auto& [k, v] : settings.changed) {
             if (k == "layer_height") {
-                const double h = cadeng::number_of(v);
-                if (std::isfinite(h) && h > 0) p.layers.height = h;
+                if (const double h = cadeng::number_of(v); lays(h)) p.layers.height = h;
             }
             if (k == "initial_layer_print_height") {
                 const double h = cadeng::number_of(v);
@@ -179,7 +178,9 @@ Resolved presets_of(const Value& input, const std::vector<FilamentIds>& catalog)
         return p;
     };
     std::optional<double> height = settings.layer_height;
-    if (!height && file) height = std::isfinite((*file)["process"]["height"].number()) ? (*file)["process"]["height"].number() : nozzle.height;
+    // A file whose layer height is none a printer lays has the standard one.
+    const double filed = file ? (*file)["process"]["height"].number() : nozzle.height;
+    if (!height && file) height = lays(filed) ? filed : nozzle.height;
     if (!height && settings.process.empty()) return {printer, set_over(standard_process(*printer, nozzle)), {}, {}};
     if (!release) return {{}, {}, {}, "a layer height, a process or a settings file names one of the printer's presets, which OrcaSlicer's profiles hold: run pnpm setup:orca"};
     // The process the person picked stands over the program's layer height, and over its settings file's process and what that changes of it.
@@ -191,7 +192,7 @@ Resolved presets_of(const Value& input, const std::vector<FilamentIds>& catalog)
     const bool several = file && (*file)["printer"]["nozzles"].number() > 1;
     Json changed = first_nozzle(file && !picked ? (*file)["process"]["changed"] : Json::object(), several);
     if (picked) height = process.height;
-    if (settings.layer_height) changed.erase("layer_height");
+    if (settings.layer_height || !lays(filed)) changed.erase("layer_height");
     if (std::abs(process.height - *height) > 1e-6) changed.set("layer_height", number_text(*height));
     const Json& first = changed["initial_layer_print_height"];
     Presets presets = set_over({process.name, changed, {*height, first.absent() || first.is_null() ? process.first : setting_number(first)}, {}, {}, {}, {}});
@@ -270,7 +271,7 @@ std::variant<std::vector<Object>, std::string> within(const std::vector<Object>&
     };
     std::vector<Object> out;
     for (const Object& o : objects) {
-        Object cut{o.name, {}, o.painted};
+        Object cut{o.name, {}, o.painted, {}, o.before, o.mesh};
         for (const cad::PrintBlank& b : o.blanks)
             if (!held(*b.inside).second) cut.blanks.push_back(b);
         for (const Part& p : o.parts) {
@@ -378,19 +379,20 @@ Project project_of(Reader& read, const Value& input, const Printer* printer) {
 }
 
 /// What OrcaSlicer says of each object with supports off, but for what the supports made with it and the blanks laid into it hold up, none where the print has supports: each `{name, bottom, warning, spots}`, `bottom` the lowest z of the object as laid out, which its spots' heights are measured from.
-std::vector<Json> supports_of(Job& job, const std::vector<Object>& objects, const std::vector<PieceOverride>& overrides, const Settings& settings, const std::optional<std::string>& material, const std::optional<double>& layer_height) {
+/// Each in the material and the layer height it prints in, its own of `materials` and `layers`.
+std::vector<Json> supports_of(Job& job, const std::vector<Object>& objects, const std::vector<PieceOverride>& overrides, const Settings& settings, const std::vector<std::string>& materials, const std::vector<double>& layers) {
     const auto held = [&](std::size_t k) { return overrides[k].supports().value_or(settings.supports.value_or(false)); };
     std::vector<std::size_t> all(objects.size());
     std::iota(all.begin(), all.end(), std::size_t{0});
     if (std::all_of(all.begin(), all.end(), held)) return {};
     std::vector<Hung> pieces;
-    for (const Object& o : objects) {
-        Hung h;
-        for (const Part& p : o.parts) (p.support ? h.supports : h.meshes).push_back(p.mesh);
-        for (const cad::PrintBlank& b : o.blanks) h.blanks.push_back(b.inside);
+    for (const std::size_t k : all) {
+        Hung h{{}, {}, {}, materials[k], layers[k]};
+        for (const Part& p : objects[k].parts) (p.support ? h.supports : h.meshes).push_back(p.mesh);
+        for (const cad::PrintBlank& b : objects[k].blanks) h.blanks.push_back(b.inside);
         pieces.push_back(std::move(h));
     }
-    const std::vector<Json> said = supports_off(job, pieces, material, layer_height);
+    const std::vector<Json> said = supports_off(job, pieces);
     std::vector<Json> out;
     for (std::size_t k = 0; k < objects.size(); ++k) {
         double bottom = INF;
@@ -439,6 +441,23 @@ struct Print {
     const Presets* presets() const { return resolved.presets ? &*resolved.presets : nullptr; }
     /// An object as the project names it: as its settings file does, where it stands as one of that.
     const std::string& name(const PlatePlan::Placed& p) const { return p.file ? presets()->layout->objects[static_cast<std::size_t>(*p.file)].name : project.objects[static_cast<std::size_t>(p.object)].name; }
+    /// The layer height of the print, mm.
+    double height() const { return presets() ? presets()->layers.height : settings.layer_height.value_or(nozzle.height); }
+    double layer(const PlatePlan::Placed& p) const { return layer_of(p, settings, presets(), project.overrides, height()); }
+    /// The thickest layer it is cut into: of its variable profile, which the slicer goes by alone where it is of more than two points, each of a thickness, and leaves unread where it is not, else its own and those its settings file gives ranges of its height.
+    double thickest(const PlatePlan::Placed& p) const {
+        double most = 0;
+        bool varies = p.profile && p.profile->size() > 4;
+        for (std::size_t k = 1; varies && k < p.profile->size(); k += 2) varies = lays((*p.profile)[k]), most = std::fmax(most, (*p.profile)[k]);
+        if (varies) return most;
+        most = layer(p);
+        if (!p.file || !p.same) return most;
+        const bambu::Placed& was = presets()->layout->objects[static_cast<std::size_t>(*p.file)];
+        for (const bambu::Range& r : was.ranges.value_or(std::vector<bambu::Range>{}))
+            for (const auto& [k, v] : r.options)
+                if (k == "layer_height" && lays(setting_number(v)) && r.min < was.max[2] - was.min[2]) most = std::fmax(most, setting_number(v));
+        return most;
+    }
     /// A plate pictured, as its file's cover: no part of what it is sliced by (`content_of`).
     auto cover(int plate) const {
         std::vector<MeshP> on;
@@ -604,11 +623,13 @@ Out print_plan_of(Job& job) {
     const auto& captive = print.project.found.captive;
     const auto& loose = print.project.found.loose;
     const PlatePlan& plan = print.plan;
-    // In the filament and the layers the person picked, where they did.
-    const auto material = settings.filaments.empty() || print.slots.empty() ? settings.material : std::optional<std::string>(print.slots[0].material);
-    const auto layer_height = print.presets() && (!settings.process.empty() || settings.sets("layer_height")) ? std::optional<double>(print.presets()->layers.height) : settings.layer_height;
-    const std::vector<Json> support = supports_of(job, objects, print.project.overrides, settings, material, layer_height);
-    const std::vector<Json> turned = turns_of(named_as(objects, bare));
+    // Each piece in the filament most of it prints in, its first part's, and the layers it is sliced in.
+    std::vector<std::string> materials;
+    for (const Object& o : objects) materials.push_back(print.slots.at(static_cast<std::size_t>(o.parts.at(0).extruder) - 1).material);
+    std::vector<double> layers(objects.size(), print.height());
+    for (const auto& p : plan.placed) layers[static_cast<std::size_t>(p.object)] = print.layer(p);
+    const std::vector<Json> support = supports_of(job, objects, print.project.overrides, settings, materials, layers);
+    const std::vector<Json> turned = turns_of(named_as(objects, bare), materials);
     const std::vector<Json> tipping = tipping_of(named_as(objects, propped), settings, print.project.overrides);
     std::map<int, std::string> named;
     for (const auto& p : plan.placed) named.emplace(p.object, print.name(p));
@@ -764,7 +785,19 @@ Out print_plan_of(Job& job) {
         rows_out.back().set("names", Out::Array(called[key].begin(), called[key].end()));
         rows_out.back().set("plates", indexes(on));
     }
+    // Of each mesh, the plates what prints of it stands on, and the thickest layer any of that is cut into. A blank laid into it is no wall of it.
+    std::vector<std::pair<std::set<int>, double>> meshes(job.args()[0]["meshes"].size());
+    for (const auto& p : plan.placed) {
+        const Object& object = objects[static_cast<std::size_t>(p.object)];
+        if (object.before) continue;
+        auto& [on, thickest] = meshes[object.mesh];
+        on.insert(p.plate);
+        thickest = std::fmax(thickest, print.thickest(p));
+    }
+    Out::Array meshes_out;
+    for (const auto& [on, thickest] : meshes) meshes_out.push_back(Out::Object{{"plates", indexes(on)}, {"layer", on.empty() ? print.height() : thickest}});
     out.emplace_back("pieces", std::move(rows_out));
+    out.emplace_back("meshes", std::move(meshes_out));
     out.emplace_back("plates", std::move(plates_out));
     out.emplace_back("loose", std::move(parts));
     out.emplace_back("unpaused", std::move(unpaused));

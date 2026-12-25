@@ -3,6 +3,7 @@
 #include <oneapi/tbb/parallel_for.h>
 
 #include <algorithm>
+#include <cctype>
 #include <numbers>
 #include <unordered_map>
 
@@ -16,8 +17,6 @@ using namespace cadeng;
 
 namespace {
 
-/// Faces steeper than this below horizontal are overhangs, degrees.
-constexpr double OVERHANG_DEG = 45;
 /// Overhang fraction of the surface above which a note is raised.
 constexpr double OVERHANG_WARN = 0.1;
 /// Walls thinner than this, mm, are a skin left by a flush cut.
@@ -34,10 +33,10 @@ const double WALL_EXIT_COS = std::cos(60 * std::numbers::pi / 180);
 constexpr double SKIN_PARALLEL_COS = 0.999;
 /// Two solids' faces this close, mm, lie against each other.
 constexpr double SEAM = 0.05;
+/// What a wall's thickness is off by at most as the report says it (`round2`), mm.
+constexpr double ROUNDED = 0.005;
 /// The least share of an inlay's surface, of what of it is by its piece, that stands off it where its pocket is cut wider than it is.
 constexpr double STANDS_OFF = 0.03;
-/// -sin 45°: a face whose normal points lower than this overhangs.
-const double OVERHANG_COS = -std::sin(45 * std::numbers::pi / 180);
 
 std::string point_at(const Vec3& p) { return "at (" + number_text(round1(p[0])) + ", " + number_text(round1(p[1])) + ", " + number_text(round1(p[2])) + ")"; }
 
@@ -54,7 +53,8 @@ const std::shared_ptr<const Letters>& letters_of(const Mesh& m, std::size_t t) {
 
 /// How a mesh stands as it lies: what of its surface overhangs, and its base, and what of that base is letters, their
 /// box taken in `rest`, the mesh as it is before it is laid, triangle for triangle.
-void standing_of(const Mesh& m, const Mesh& rest, Printability& p) {
+void standing_of(const Mesh& m, const Mesh& rest, const PrintedAs& as, Printability& p) {
+    const double overhangs = unheld_in(as.material).hangs();
     Vec3 min = lowest(), max = highest();
     for (std::size_t t = 0; t < m.count; ++t) grow_box(min, max, m.tris.data(), t);
     const double minZ = min[2];
@@ -68,7 +68,7 @@ void standing_of(const Mesh& m, const Mesh& rest, Printability& p) {
         lettered.only = lettered.only && letters;
         const double area = tri_normal(m.tris.data(), t, n) / 2;
         total += area;
-        if (n[2] >= OVERHANG_COS || area == 0) continue;
+        if (n[2] >= overhangs || area == 0) continue;
         const double* o = m.tris.data() + t * 9;
         const bool bottom = std::fabs(o[2] - minZ) < zEps && std::fabs(o[5] - minZ) < zEps && std::fabs(o[8] - minZ) < zEps;
         if (bottom && n[2] < -0.9999) {
@@ -127,13 +127,18 @@ Json drawn(Json d, const Letters& l) {
     return d;
 }
 
+/// The least a printer lays, in words: a layer up and down, a line sideways.
+std::string least(double limit, bool vertical) { return "one " + number_text(limit) + " mm " + (vertical ? "layer" : "extrusion line"); }
+
+/// A slicer cuts each layer at its middle, so a wall thinner than one prints or not by where it stands.
+constexpr const char* BETWEEN = " where it falls between two layers";
+
 /// Each Text's letters too small to print, as the size they need: the size at which their thinnest stroke is as thick as a printer lays.
 void say_strokes(const std::vector<SmallStroke>& strokes, std::vector<Json>& out) {
     for (const SmallStroke& s : strokes) {
         const std::string where = point_at(s.at);
         const double needed = std::ceil(s.of->size * s.limit / s.dist);
-        const std::string limit = s.vertical ? "one 0.2 mm layer" : "one 0.4 mm extrusion line";
-        out.push_back(drawn(with(diagnostic("small-letters", "printing", "warning", "these letters are too small to print: make them at least " + number_text(needed) + " mm tall — a stroke only " + number_text(round2(s.dist)) + " mm thick " + where + ", thinner than " + limit + ", which a slicer leaves out; bolder letters can be smaller"), Json::Object{{"minWall", round2(s.dist)}, {"letterSize", s.of->size}, {"needed", needed}}, where, rounded(s.at), "minWall", "less"), *s.of));
+        out.push_back(drawn(with(diagnostic("small-letters", "printing", "warning", "these letters are too small to print: make them at least " + number_text(needed) + " mm tall — a stroke only " + number_text(round2(s.dist)) + " mm thick " + where + ", thinner than " + least(s.limit, s.vertical) + ", which a slicer leaves out" + (s.vertical ? BETWEEN : "") + "; bolder letters can be smaller"), Json::Object{{"minWall", round2(s.dist)}, {"letterSize", s.of->size}, {"needed", needed}}, where, rounded(s.at), "minWall", "less"), *s.of));
     }
 }
 
@@ -146,11 +151,11 @@ void say_lettered(const LetteredBase& l, double base, bool laid, std::vector<Jso
 }
 
 /// What the whole surface says of printing it, as it lies.
-std::vector<Json> standing(const Printability& p, bool laid) {
+std::vector<Json> standing(const Printability& p, bool laid, const PrintedAs& as) {
     std::vector<Json> out;
     const std::string lies = laid ? " as the part is laid out to print" : "";
     if (p.overhangFraction > OVERHANG_WARN) {
-        Json d = diagnostic("overhang", "printing", "info", number_text(std::round(p.overhangFraction * 100)) + "% of the surface overhangs more than 45°" + lies + " and would need support");
+        Json d = diagnostic("overhang", "printing", "info", number_text(std::round(p.overhangFraction * 100)) + "% of the surface slopes less than " + number_text(unheld_in(as.material).angle) + "° from the horizontal" + lies + " and would need support in " + as.material);
         d.set("measurements", Json::Object{{"overhangFraction", round2(p.overhangFraction)}, {"overhangArea", round2(p.overhangArea)}});
         out.push_back(std::move(d));
     }
@@ -236,6 +241,28 @@ std::vector<std::uint32_t> ray_order(const Mesh& m) {
 
 }  // namespace
 
+Unheld unheld_in(std::string_view material) {
+    // Its first word: a slicer's preset says what is mixed in after it, "PETG-CF", "ASA-AERO", "TPU for AMS".
+    std::string family;
+    for (const char c : material) {
+        const auto letter = static_cast<unsigned char>(c);
+        if (std::isalnum(letter)) family += static_cast<char>(std::toupper(letter));
+        else if (!family.empty()) break;
+    }
+    if (family.starts_with("TPU")) return {45, 1.5, 3};
+    if (family.starts_with("PA") || family == "PC") return {38, 2, 4};
+    if (family == "PETG" || family == "ABS" || family == "ASA") return {35, 2.5, 5};
+    return UNHELD;
+}
+
+PrintedAs printed_as(const Value& said) {
+    PrintedAs as;
+    if (!said.is_object()) return as;
+    as.layer = said["layer"].number();
+    as.material = said["material"].string();
+    return as;
+}
+
 Json diagnostic(std::string_view code, std::string_view category, std::string_view severity, std::string message) {
     return Json::Object{{"code", std::string(code)}, {"category", std::string(category)}, {"severity", std::string(severity)}, {"message", std::move(message)}};
 }
@@ -251,7 +278,7 @@ Json Printability::json() const {
     return o;
 }
 
-Printability assess_printability(const MeshP& mp, const Against* against, const MeshP& laid) {
+Printability assess_printability(const MeshP& mp, const Against* against, const MeshP& laid, const PrintedAs& as) {
     const Mesh& m = *mp;
     Printability out;
     if (m.count == 0) return out;
@@ -282,7 +309,7 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
     }
     out.manifold = out.openEdges == 0 && out.nonManifoldEdges == 0;
     const auto [places, first, firstAt] = locate_edges(m, w.vertex, w, bad);
-    standing_of(laid ? *laid : m, m, out);
+    standing_of(laid ? *laid : m, m, as, out);
 
     const cadeng::RayScene scene(std::span<const double>(tris, count * 9));
     const auto order = ray_order(m);
@@ -300,7 +327,7 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
     std::optional<Thin> tooThin;
     const double eps = diag * 1e-6;
     // The walls' rays in runs, each cast at once as far as any of its rays asks (`far`, never past the thinnest
-    // wall found before the run, or a line, whichever is more), then each ray's hits kept to its own `far`:
+    // wall found before the run, or a line or a layer, whichever is more), then each ray's hits kept to its own `far`:
     // whether a ray meets a triangle does not hang on how far it is cast.
     std::vector<cadeng::Ray> rays;
     std::vector<std::uint32_t> from;
@@ -317,14 +344,14 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
     std::vector<std::size_t> ends;
     for (std::size_t first = 0, run = WALL_RUN; first < rays.size(); first += run, run *= 2) {
         const std::size_t last = std::min(rays.size(), first + run);
-        const double reach = std::fmin(diag, std::fmax(minWall ? as_thin(*minWall) : INF, PrintWall::line));
+        const double reach = std::fmin(diag, std::fmax(minWall ? as_thin(*minWall) : INF, std::fmax(PrintWall::line, as.layer)));
         for (std::size_t r = first; r < last; ++r) rays[r].far = reach;
         scene.cast(std::span<const cadeng::Ray>(rays).subspan(first, last - first), hits, ends);
         for (std::size_t r = first; r < last; ++r) {
             const std::uint32_t t = from[r];
             const Vec3& origin = rays[r].origin;
             const double dx = rays[r].direction[0], dy = rays[r].direction[1], dz = rays[r].direction[2];
-            const double limit = std::fabs(dz) > 0.7 ? PrintWall::layer : PrintWall::line;
+            const double limit = std::fabs(dz) > 0.7 ? as.layer : PrintWall::line;
             const auto& letters = letters_of(m, t);
             // A stroke is measured up to the limit whatever is thinner elsewhere, so each Text's size is said by its own strokes.
             const double far = std::fmin(diag, std::fmax(minWall ? as_thin(*minWall) : INF, letters ? limit : std::fmin(limit, tooThin ? as_thin(tooThin->dist) : INF)));
@@ -340,8 +367,8 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
             const auto [dist, cos, face] = *hit;
             const bool thinnest = !minWall || thinner(dist, origin, *minWall, minWallAt);
             const bool vertical = std::fabs(dz) > 0.7;
-            // As the report says it, rounded: a mesh holds floats, and 3.2f - 2.4f is under 0.8.
-            const bool thin = cos >= PARALLEL_COS && dist >= SKIN && round2(dist) < limit;
+            // By more than the report rounds off: a mesh holds floats, and 3.2f - 2.4f is under 0.8.
+            const bool thin = cos >= PARALLEL_COS && dist >= SKIN && dist < limit - ROUNDED;
             const bool dropped = thin && !letters && (!tooThin || thinner(dist, origin, tooThin->dist, tooThin->at));
             const bool small = thin && letters;
             if (!thinnest && !dropped && !small) continue;
@@ -373,7 +400,7 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
     } else if (out.nonManifoldEdges) {
         out.diagnostics.push_back(with(diagnostic("touching-edges", "geometry", "info", plural(out.nonManifoldEdges, "non-manifold edge") + " " + places + ": two of its walls only just meet along an edge there, which slicers repair; overlapping them slightly, or parting them, removes " + (out.nonManifoldEdges == 1 ? "it" : "them")), Json::Object{{"nonManifoldEdges", out.nonManifoldEdges}}, first, firstAt, "nonManifoldEdges", "more"));
     }
-    for (Json& d : standing(out, laid != nullptr)) out.diagnostics.push_back(std::move(d));
+    for (Json& d : standing(out, laid != nullptr, as)) out.diagnostics.push_back(std::move(d));
     const bool touching = out.nonManifoldEdges && !out.openEdges;
     if (minWall && *minWall < SKIN && minWallCos < SKIN_PARALLEL_COS && !touching) {
         out.diagnostics.push_back(with(diagnostic("knife-edge", "printing", "info", "an edge tapers to nothing " + at + ", where a cut grazes a surface at a shallow angle — a slicer drops that sliver; a steeper or deeper cut gives it thickness if it matters"), Json::Object{{"minWall", 0}}, at, thinnestAt, nullptr, nullptr));
@@ -382,8 +409,8 @@ Printability assess_printability(const MeshP& mp, const Against* against, const 
         else out.diagnostics.push_back(with(diagnostic("zero-skin", "geometry", "warning", "a zero-thickness skin " + at + ": two of its faces lie on each other there — run a cut that ends flush with a face, or only grazes it, well past it, and overlap shapes joined where they only just touch"), Json::Object{{"minWall", 0}}, at, thinnestAt, nullptr, nullptr));
     } else if (tooThin) {
         const std::string where = point_at(tooThin->at);
-        const std::string limit = tooThin->vertical ? "one 0.2 mm layer" : "one 0.4 mm extrusion line";
-        out.diagnostics.push_back(with(diagnostic("thin-wall", "printing", "warning", "a wall only " + number_text(round2(tooThin->dist)) + " mm thick " + where + ", thinner than " + limit + ": a slicer leaves it out — make it at least " + (tooThin->vertical ? "0.2" : "0.4") + " mm"), Json::Object{{"minWall", round2(tooThin->dist)}}, where, rounded(tooThin->at), "minWall", "less"));
+        const double limit = tooThin->vertical ? as.layer : PrintWall::line;
+        out.diagnostics.push_back(with(diagnostic("thin-wall", "printing", "warning", "a wall only " + number_text(round2(tooThin->dist)) + " mm thick " + where + ", thinner than " + least(limit, tooThin->vertical) + ": a slicer leaves it out" + (tooThin->vertical ? BETWEEN : "") + " — make it at least " + number_text(limit) + " mm"), Json::Object{{"minWall", round2(tooThin->dist)}}, where, rounded(tooThin->at), "minWall", "less"));
     } else if (minWall && round2(*minWall) < PrintWall::advice && !(minWallOf && std::any_of(out.strokes.begin(), out.strokes.end(), [&](const SmallStroke& s) { return same_text(*s.of, *minWallOf); }))) {
         const bool taper = minWallCos < PARALLEL_COS;
         out.diagnostics.push_back(with(diagnostic("narrow-wall", "printing", "info", "thinnest wall is about " + number_text(round2(*minWall)) + " mm " + at + (taper ? ", where two faces meet at a tip or an edge that tapers — it prints rounded off" : "; under 0.8 mm prints poorly")), Json::Object{{"minWall", round2(*minWall)}}, at, thinnestAt, "minWall", "less"));
@@ -498,13 +525,13 @@ private:
     std::vector<double> reach_;
 };
 
-/// The solids each assessed beside the others, side by side on the job's threads.
-std::vector<Printability> each_assessed(const std::vector<MeshP>& meshes, const std::vector<MeshP>& laid, const std::vector<std::size_t>& groups) {
+/// The solids each assessed beside the others, printed as its own of `as`, side by side on the job's threads.
+std::vector<Printability> each_assessed(const std::vector<MeshP>& meshes, const std::vector<MeshP>& laid, const std::vector<std::size_t>& groups, const std::vector<PrintedAs>& as) {
     const Besides beside(meshes, groups);
     std::vector<Printability> each(meshes.size());
     tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
         const auto against = beside.of(i);
-        each[i] = assess_printability(meshes[i], against ? &*against : nullptr, laid[i]);
+        each[i] = assess_printability(meshes[i], against ? &*against : nullptr, laid[i], as[i]);
         each[i].room = beside.room(i);
     });
     return each;
@@ -533,8 +560,9 @@ Json say_room(const std::vector<std::size_t>& of, const std::vector<Printability
                 Json::Object{{"gap", room}}, where, at, "gap", "more");
 }
 
-/// A diagnostic of a piece's own, named for it.
+/// A diagnostic of a piece's own, named for it where it has a name.
 Json about(const Json& d, const std::string& name) {
+    if (name.empty()) return d;
     Json a = d;
     a.set("about", name);
     return a;
@@ -548,14 +576,14 @@ bool own(const Json& d) {
 
 }  // namespace
 
-Printability assess_pieces(const std::vector<std::pair<std::string, MeshP>>& pieces, const std::optional<std::vector<MeshP>>& laid, const std::vector<std::size_t>& in, const std::vector<std::string>& labels) {
+Printability assess_pieces(const std::vector<std::pair<std::string, MeshP>>& pieces, const std::optional<std::vector<MeshP>>& laid, const std::vector<std::size_t>& in, const std::vector<std::string>& labels, const PrintedAs& as) {
     std::vector<MeshP> meshes;
     meshes.reserve(pieces.size());
     for (const auto& p : pieces) meshes.push_back(p.second);
     std::vector<MeshP> lay(pieces.size());
     if (laid)
         for (std::size_t i = 0; i < pieces.size() && i < laid->size(); ++i) lay[i] = (*laid)[i];
-    const auto each = each_assessed(meshes, lay, in);
+    const auto each = each_assessed(meshes, lay, in, std::vector<PrintedAs>(meshes.size(), as));
     double total = 0;
     for (const auto& p : pieces) total += area_of(*p.second);
     double overhang = 0;
@@ -596,14 +624,20 @@ Printability assess_pieces(const std::vector<std::pair<std::string, MeshP>>& pie
             if (in[i] == first && each[i].room > 0) loose.push_back(i);
         if (!loose.empty()) out.diagnostics.push_back(about(say_room(loose, each, meshes, labels), pieces[first].first));
     }
-    // A Text's letters are said once, however many solids their glyphs are.
+    // A Text's letters are said once of a piece, however many solids their glyphs are.
     for (std::size_t i = 0; i < each.size(); ++i)
         for (const Json& d : each[i].diagnostics)
             if (own(d) && d["code"].string() != "small-letters") out.diagnostics.push_back(about(d, pieces[i].first));
-    for (const Printability& p : each)
-        for (const SmallStroke& s : p.strokes) keep_stroke(out.strokes, s);
-    say_strokes(out.strokes, out.diagnostics);
-    for (Json& d : standing(out, laid.has_value())) out.diagnostics.push_back(std::move(d));
+    for (std::size_t first = 0; first < each.size(); ++first) {
+        std::vector<SmallStroke> strokes;
+        for (std::size_t i = first; in[first] == first && i < each.size(); ++i)
+            if (in[i] == first)
+                for (const SmallStroke& s : each[i].strokes) keep_stroke(strokes, s);
+        std::vector<Json> letters;
+        say_strokes(strokes, letters);
+        for (const Json& d : letters) out.diagnostics.push_back(about(d, pieces[first].first));
+    }
+    for (Json& d : standing(out, laid.has_value(), as)) out.diagnostics.push_back(std::move(d));
     // What a piece stands on is of all the solids printed in it: a tag's letters in a color of their own are solids of their own.
     for (std::size_t first = 0; first < each.size(); ++first) {
         if (in[first] != first) continue;
@@ -631,20 +665,22 @@ Printability assess_pieces(const std::vector<std::pair<std::string, MeshP>>& pie
     return out;
 }
 
-Json piece_faults_of(const std::vector<std::pair<std::string, std::vector<MeshP>>>& pieces) {
+Json piece_faults_of(const std::vector<Printed>& pieces) {
     // Solid by solid: joined, a one-piece part's flush color seams would read as edges three faces share and as gaps between curves cut apart.
     std::vector<MeshP> meshes;
     std::vector<std::size_t> groups;
+    std::vector<PrintedAs> as;
     for (std::size_t p = 0; p < pieces.size(); ++p)
-        for (const MeshP& m : pieces[p].second) {
+        for (const MeshP& m : pieces[p].solids) {
             meshes.push_back(m);
             groups.push_back(p);
+            as.push_back(pieces[p].as);
         }
-    const auto each = each_assessed(meshes, std::vector<MeshP>(meshes.size()), groups);
+    const auto each = each_assessed(meshes, std::vector<MeshP>(meshes.size()), groups, as);
     Json out = Json::array();
     std::size_t at = 0;
     for (std::size_t i = 0; i < pieces.size(); ++i) {
-        const std::size_t n = pieces[i].second.size();
+        const std::size_t n = pieces[i].solids.size();
         bool manifold = true;
         double openEdges = 0, nonManifoldEdges = 0;
         std::optional<double> minWall;
@@ -661,15 +697,15 @@ Json piece_faults_of(const std::vector<std::pair<std::string, std::vector<MeshP>
                 minWallAt = p.minWallAt;
             }
             for (const Json& d : p.diagnostics)
-                if (own(d) && d["code"].string() != "small-letters") diagnostics.push(about(d, pieces[i].first));
+                if (own(d) && d["code"].string() != "small-letters") diagnostics.push(about(d, pieces[i].name));
             for (const SmallStroke& s : p.strokes) keep_stroke(strokes, s);
         }
         at += n;
         std::vector<Json> strokeDiags;
         say_strokes(strokes, strokeDiags);
-        for (const Json& d : strokeDiags) diagnostics.push(about(d, pieces[i].first));
-        if (!(!manifold || (minWall && round2(*minWall) < PrintWall::advice) || !strokes.empty())) continue;
-        out.push(Json::Object{{"name", pieces[i].first},
+        for (const Json& d : strokeDiags) diagnostics.push(about(d, pieces[i].name));
+        if (!(!manifold || (minWall && round2(*minWall) < std::fmax(PrintWall::advice, pieces[i].as.layer)) || !strokes.empty())) continue;
+        out.push(Json::Object{{"name", pieces[i].name},
                               {"manifold", manifold},
                               {"openEdges", openEdges ? Json(openEdges) : Json()},
                               {"nonManifoldEdges", nonManifoldEdges ? Json(nonManifoldEdges) : Json()},

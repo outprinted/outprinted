@@ -3,6 +3,7 @@ import type { PlateSaid, SlicesSaid } from "../../../cad/print/bill";
 import type { ChoicesChange } from "../../../cad/print/choices";
 import type { PrintPlan } from "../../../cad/print/file";
 import { sliceAt, slicesIn } from "../../../cad/print/sliced";
+import { foundIn } from "../../../cad/shapes";
 import type { Diagnostic, Spot } from "../../../shared/types";
 
 /**
@@ -60,7 +61,7 @@ export function checksOf(report: unknown, plan: PrintPlan, said: SlicesSaid | un
   }
 
   const { diagnostics = [], printability: measured } = (report as Reported) ?? {};
-  const found = diagnostics.filter((d) => FOUND.has(d.code));
+  const found = (plan.faults ? foundIn(diagnostics, plan.faults) : diagnostics).filter((d) => FOUND.has(d.code));
   for (const { code, message, at } of found) add(FOUND.get(code)!, message, { part: true, ...(at ? { at: { at, name: code === "narrow-wall" || code === "thin-wall" ? "thinnest wall" : "here" } } : {}) });
 
   if (!plan.oversize.length) add("passed", plan.own ? "fits the bed" : "fits the plate");

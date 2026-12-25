@@ -7,6 +7,7 @@ import { readsName } from "../build123d/program";
 import { refusal as pythonRefusal } from "../build123d/run";
 import * as cadOps from "../ops";
 import { isPrintParam } from "../print/group";
+import type { PrintedAs } from "../print/settings";
 import { PRINT_WALL } from "../shapes";
 
 type Measured = Awaited<ReturnType<typeof cadOps.measured>>;
@@ -158,10 +159,10 @@ function boughtOf(kept: Readonly<Record<string, unknown>> | undefined): string |
 }
 
 /** Render one program variant and measure it against an optional baseline. */
-export async function measure(code: string, value: ParamValue, literal: string, against?: Sample, signal = stopSignal()): Promise<Sample> {
+export async function measure(code: string, value: ParamValue, literal: string, as: PrintedAs, against?: Sample, signal = stopSignal()): Promise<Sample> {
   let r: Awaited<ReturnType<typeof cadOps.setting>>;
   try {
-    r = await cadOps.setting(code, literal, against?.sitting ?? null, signal, against?.ms);
+    r = await cadOps.setting(code, literal, as, against?.sitting ?? null, signal, against?.ms);
   } catch (e) {
     return byMachine(unmeasured(value, literal, 0), e);
   }
@@ -196,11 +197,11 @@ const notRendered = (literal: string, why: string): Fault => ({
 });
 
 /** Measure an already-built program without re-rendering it. */
-export async function measuredBuild(build: Build, value: ParamValue, literal: string): Promise<Sample> {
+export async function measuredBuild(build: Build, value: ParamValue, literal: string, as: PrintedAs): Promise<Sample> {
   const sample = unmeasured(value, literal, build.ms);
   try {
     const bought = boughtOf(build.read);
-    return { ...sample, ...(await cadOps.measured(build, literal)), ...(bought !== undefined ? { bought } : {}) };
+    return { ...sample, ...(await cadOps.measured(build, literal, as)), ...(bought !== undefined ? { bought } : {}) };
   } catch (e) {
     return byMachine(sample, e);
   }
@@ -299,7 +300,7 @@ export function judge(s: Sample, baseline: Sample, offers: string | undefined): 
   if (baseline.tooThin === undefined && s.tooThin !== undefined) {
     faults.push({
       kind: of("thin"),
-      message: `${s.literal}${guessed}: a wall down to ${s.tooThin.toFixed(2)} mm, thinner than a printer makes (${PRINT_WALL.line} mm sideways, ${PRINT_WALL.layer} mm up and down)`,
+      message: `${s.literal}${guessed}: a wall down to ${s.tooThin.toFixed(2)} mm, thinner than a printer makes (${PRINT_WALL.line} mm sideways, one layer up and down)`,
     });
   }
   return faults;

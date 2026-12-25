@@ -74,7 +74,7 @@ describe.skipIf(!!cannotRender())("an exact build", () => {
     const { assembly: cadAssembly } = await import("../ops");
     const s = await session.newDocument(`${id}-ahead`);
     await session.mutateCode(s, () => PINNED_BASE(`${id}-ahead`), "a pinned base", { filesId: null });
-    const assembly = () => cadAssembly(objects(s.shown!.output), [-1, -1], null, null);
+    const assembly = () => cadAssembly(objects(s.shown!.output), [-1, -1], null, null, null, { layer: 0.2, material: "PLA" });
     // Made ahead of an ask, then ended, as an ask ends what was made ahead of it.
     const ended = new AbortController();
     void ahead(ended.signal, assembly).catch(() => undefined);

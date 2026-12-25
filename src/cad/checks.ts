@@ -122,8 +122,8 @@ export function buildChecks(report: CadReport | null | undefined, pieces: PieceF
       items.push({ id: "wall", level: "info", title: "Wall thickness not measured", detail: "No sampled ray found a wall to measure; that is not a pass." });
     }
     // Of the part as it lies to print.
-    const overhang = Math.round(p.overhangFraction * 100);
-    if (overhang > 10) items.push({ id: "overhang", level: "info", advice: true, title: `${overhang}% of the surface overhangs more than 45°`, detail: `Those faces need support${report.supportVolumes?.length ? " where the supports made with the part do not hold them up" : ""}, or the part printed in another orientation.` });
+    const overhang = report.diagnostics.find((d) => d.code === "overhang");
+    if (overhang) items.push({ id: "overhang", level: "info", advice: true, ...worded(overhang.message, ". Printed another way down, it may need less.") });
     if (p.base === null) items.push({ id: "base", level: "info", advice: true, title: "No flat base to stand on", detail: "Add a flat face at the bottom, or plan to print on supports." });
   }
   for (const f of pieces) {

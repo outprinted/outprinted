@@ -78,5 +78,11 @@ describe("a plate's checks", () => {
     ]);
     expect(worstOf(checks)).toBeUndefined();
     expect(checksOf({ printability: { manifold: true, minWall: 1.234 } }, planOf([{}]), undefined, 0).map((c) => c.words)).toContain("Walls at least 1.2 mm");
+    // Where the plan measured the walls in other layers, it is what those find, and what the report alone says of the whole.
+    const wall = { code: "thin-wall", category: "printing" as const, severity: "warning" as const, message: "thinner than one 0.28 mm layer" };
+    const laid = { diagnostics: [...report.diagnostics, { code: "letters-on-bed", category: "printing", severity: "warning", message: "it stands on its letters" }], printability: report.printability };
+    const said = (faults: PrintPlan["faults"]) => checksOf(laid, planOf([{}], { faults }), undefined, 0).filter((c) => c.part && c.state !== "passed").map((c) => c.words);
+    expect(said([{ name: "", manifold: true, minWall: 0.25, diagnostics: [wall], plates: [0] }])).toEqual(["It stands on its letters", "Thinner than one 0.28 mm layer"]);
+    expect(said([])).toEqual(["It stands on its letters"]);
   });
 });

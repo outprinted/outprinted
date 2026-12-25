@@ -3,6 +3,7 @@
 # breakaway fins, pillars, one-layer hole skins, and pause blanks with
 # layer-height- and material-derived clearances.
 import math
+import re
 
 # Per-material printing thresholds: max unsupported overhang angle from horizontal
 # (degrees; steeper than this from vertical needs support), max bridge span (mm),
@@ -84,7 +85,8 @@ MATERIAL_RULES = {
 
 def material_rules(material="PLA"):
     """Return printability and designed-support rules for a filament material ('PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC')."""
-    key = str(material or "PLA").strip().upper()
+    # By its family, its first word, as the engine reads it (printability.cpp unheld_in): PETG-CF prints as PETG does.
+    key = re.match(r"[^A-Z0-9]*([A-Z0-9]*)", str(material or "PLA").upper())[1]
     if key.startswith("TPU"):
         key = "TPU"
     elif key.startswith("PA"):

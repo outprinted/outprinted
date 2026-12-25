@@ -9,9 +9,9 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <numbers>
 #include <stdexcept>
 
+#include "cad/printability.hpp"
 #include "compute/bvh.hpp"
 #include "print.hpp"
 
@@ -106,8 +106,8 @@ const std::array<Side, 5> SIDES = {{
 
 /// A face this close to the bed, mm, lies on it; a side is offered only for at least WORTH mm² less support, and this much footing will do.
 constexpr double ON_BED = 0.05, WORTH = 100;
-/// A face whose normal points further down than this hangs.
-const double HANGS = -std::cos(ANGLE * std::numbers::pi / 180);
+/// A face on the bed whose normal points further down than this is one the piece stands on.
+const double STANDS = cad::UNHELD.hangs();
 /// How far over the piece's own material a hanging face rests on it, mm: within a layer the slicer's layers join them, as
 /// an inlay's underside a fit's gap over its pocket's floor, which the support check (agpl/support.cpp) finds holds up.
 constexpr double RESTS = 0.2;
@@ -126,7 +126,7 @@ struct PieceGeo {
     }
 };
 
-Stance stance(const PieceGeo& geo, const Vec3& up) {
+Stance stance(const PieceGeo& geo, const Vec3& up, double hangs) {
     const Mesh& mesh = geo.mesh;
     const double* tris = mesh.tris.data();
     const auto z = [&](std::size_t o) { return up[0] * tris[o] + up[1] * tris[o + 1] + up[2] * tris[o + 2]; };
@@ -141,7 +141,7 @@ Stance stance(const PieceGeo& geo, const Vec3& up) {
     for (std::size_t t = 0; t < mesh.count; ++t) nz[t] = up[0] * geo.normals[t * 3] + up[1] * geo.normals[t * 3 + 1] + up[2] * geo.normals[t * 3 + 2];
     double support = 0, footing = 0;
     for (std::size_t t = 0; t < mesh.count; ++t) {
-        if (nz[t] >= HANGS) continue;
+        if (nz[t] >= hangs) continue;
         bool on_bed = true;
         for (std::size_t k = 0; k < 3 && on_bed; ++k) on_bed = z(t * 9 + k * 3) - low <= ON_BED;
         if (on_bed) {
@@ -284,7 +284,7 @@ std::optional<Balance> balance(const Mesh& mesh, const Vec3& up) {
     double n[3];
     for (std::size_t t = 0; t < mesh.count; ++t) {
         tri_normal(tris, t, n);
-        if (up[axis] * n[axis] >= HANGS) continue;
+        if (up[axis] * n[axis] >= STANDS) continue;
         bool on_bed = true;
         for (std::size_t k = 0; k < 3 && on_bed; ++k) on_bed = up[axis] * tris[t * 9 + k * 3 + axis] - low <= ON_BED;
         if (on_bed)
@@ -389,11 +389,13 @@ std::vector<double> times_of(const std::vector<Object>& objects, const std::vect
 
 }  // namespace
 
-std::vector<Json> turns_of(const std::vector<std::pair<std::string, MeshP>>& objects) {
+std::vector<Json> turns_of(const std::vector<std::pair<std::string, MeshP>>& objects, const std::vector<std::string>& materials) {
     std::vector<Json> out;
-    for (const auto& [name, mesh] : objects) {
+    for (std::size_t k = 0; k < objects.size(); ++k) {
+        const auto& [name, mesh] = objects[k];
+        const double hangs = cad::unheld_in(materials[k]).hangs();
         const PieceGeo geo(*mesh);
-        const Stance laid = stance(geo, {0, 0, 1});
+        const Stance laid = stance(geo, {0, 0, 1}, hangs);
         if (laid.support < WORTH) {
             out.emplace_back(nullptr);
             continue;
@@ -405,7 +407,7 @@ std::vector<Json> turns_of(const std::vector<std::pair<std::string, MeshP>>& obj
         };
         std::vector<Turned> better;
         for (const Side& side : SIDES) {
-            const Stance s = stance(geo, side.up);
+            const Stance s = stance(geo, side.up, hangs);
             if (s.support > laid.support / 2 || laid.support - s.support < WORTH || s.footing < firm) continue;
             // A thin plate on its edge needs no support and is knocked over.
             const auto stands = balance(*mesh, side.up);

@@ -158,9 +158,13 @@ cadeng::Out assembly(cadeng::Job& job) {
         for (std::size_t t = 0; t < o->count; ++t) add_tetrahedron(o->tris.data(), t, volume, c);
         solids.push_back({o->name ? *o->name : "part", std::fabs(volume), volume != 0 && !std::isnan(volume) ? Vec3{c[0] / volume, c[1] / volume, c[2] / volume} : Vec3{0, 0, 0}});
     }
-    std::vector<std::string> labels;
-    for (const Solid& solid : solids) labels.push_back(solid.label);
-    const auto names = names_of(labels, own);
+    // What comes off takes no number from the pieces, which the report is measured without it and names so (measure.cpp printability_of).
+    std::vector<std::size_t> stays;
+    std::vector<std::string> labels, names(objects.size());
+    for (std::size_t i = 0; i < solids.size(); ++i)
+        if (!comes_off[i]) stays.push_back(i), labels.push_back(solids[i].label);
+    const auto named = names_of(labels, [&](std::size_t k) { return own(stays[k]); });
+    for (std::size_t k = 0; k < stays.size(); ++k) names[stays[k]] = named[k];
 
     // At rest, the largest first, each insert joined to the piece it is set in.
     std::vector<std::size_t> rest(objects.size());
@@ -192,11 +196,10 @@ cadeng::Out assembly(cadeng::Job& job) {
     tbb::parallel_invoke(
         [&] {
             if (printed.size() < 2) return;
-            std::vector<std::pair<std::string, std::vector<MeshP>>> each;
+            std::vector<Printed> each;
             for (const Piece* p : printed) {
-                std::vector<MeshP> of;
-                for (const std::size_t i : p->statements) of.push_back(objects[i]);
-                each.emplace_back(p->name, std::move(of));
+                each.push_back({p->name, {}, printed_as(args[5])});
+                for (const std::size_t i : p->statements) each.back().solids.push_back(objects[i]);
             }
             faults = piece_faults_of(each);
         },

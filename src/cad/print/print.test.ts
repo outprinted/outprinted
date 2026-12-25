@@ -6,7 +6,8 @@ import { wholeSlice } from "./jobs.testing";
 import { cannotSlice, slicedFile, sliceOf } from "./slice";
 import { exportFile } from "../../engine/output/export";
 import { runChecks } from "../../engine/checks/verify";
-import { printPlan } from "./file";
+import { bambuExport, printPlan } from "./file";
+import type { PrintDoc } from "./choices";
 import { BAMBU_PRINTER } from "./bambu/printer";
 import { entryText } from "../../shared/unzip.testing";
 import { bambuProject } from "../project.testing";
@@ -423,6 +424,75 @@ show(case_)`,
     expect([own.print_settings_id, own.layer_height, own.seam_position, own.filament_settings_id, own.different_settings_to_system]).toEqual(["0.20mm Standard @BBL A1", undefined, "back", ["Bambu PETG HF @BBL A1"], ["bridge_no_support;initial_layer_print_height;seam_position", "", ""]]);
     // A file the project does not have refuses the export.
     expect(await exportFile(await document(program("").replace("box.3mf", "gone.3mf"), filesId), "3mf-bambu")).toEqual({ refused: 'slicer_settings = "assets/gone.3mf" names no file of the project: add the Bambu Studio project there, or name the one that is' });
+  }, 120_000);
+
+  it("measure walls by a Bambu project's layers, one no printer lays read as the standard ones", async () => {
+    const thin = async (layer: string, shelf: number) => {
+      const filesId = await storeFiles(`print-settings-layers-${layer}`, new Map([["assets/box.3mf", await bambuProject({ layer_height: layer })]]));
+      const plan = await printPlan(await document(printed('slicer_settings = "assets/box.3mf"\n', `show(${block(20, 20, 6)} + Pos(10, 10, 3) * Box(24, 24, ${shelf}))`), filesId));
+      if (!plan || !("plates" in plan)) throw new Error(JSON.stringify(plan));
+      return plan.faults?.flatMap((f) => f.diagnostics.filter((d) => d.code === "thin-wall").map((d) => d.message));
+    };
+    // The build's own report has said it of the standard layers.
+    for (const none of ["0", "-0.2", "0.005", "15"]) expect(await thin(none, 0.15), none).toBeUndefined();
+    expect(await thin("0.16", 0.15)).toEqual([expect.stringMatching(/^a wall only 0\.15 mm thick .*thinner than one 0\.16 mm layer/)]);
+    expect(await thin("0.16", 0.18)).toEqual([]);
+    expect(await thin("0.9", 0.85)).toEqual([expect.stringMatching(/^a wall only 0\.85 mm thick .*thinner than one 0\.9 mm layer/)]);
+  }, 120_000);
+
+  it("measure walls by the thickest layer a Bambu project cuts a piece into, where it varies them or gives a range of heights its own", async () => {
+    const boxed = async (name: string, box: { layers: string; range: string }, layer = "0.16") => {
+      const filesId = await storeFiles(`print-settings-varied-${name}`, new Map([["assets/box.3mf", await bambuProject({ layer_height: layer }, box)]]));
+      // The box where the file has it, a shelf round it 3 mm up.
+      return document(printed('slicer_settings = "assets/box.3mf"\n', `show(Pos(118, 118, 0) * ${block(20)} + Pos(128, 128, 3) * Box(24, 24, 0.25))`), filesId);
+    };
+    const faults = async (s: PrintDoc) => {
+      const plan = await printPlan(s);
+      if (!plan || !("plates" in plan)) throw new Error(JSON.stringify(plan));
+      return plan.faults?.flatMap((f) => f.diagnostics.filter((d) => d.code === "thin-wall").map((d) => d.message));
+    };
+    const thin = async (...of: Parameters<typeof boxed>) => faults(await boxed(...of));
+    const [infill, thick] = [`<option opt_key="sparse_infill_density">50%</option>`, `<option opt_key="layer_height">0.28</option>`];
+    const fails = [expect.stringMatching(/^a wall only 0\.25 mm thick .*thinner than one 0\.28 mm layer/)];
+    expect(await thin("none", { layers: "", range: infill })).toEqual([]);
+    expect(await thin("layers", { layers: "0.000000;0.150000;2.000000;0.280000;20.000000;0.280000", range: infill })).toEqual(fails);
+    expect(await thin("range", { layers: "", range: thick })).toEqual(fails);
+    // Where a piece has both, OrcaSlicer goes by its variable layers alone, but leaves those of two points unread: sliced, 165 layers and 112.
+    expect(await thin("both", { layers: "0.000000;0.150000;10.000000;0.120000;20.000000;0.100000", range: thick })).toEqual([]);
+    expect(await thin("two", { layers: "0.000000;0.150000;20.000000;0.100000", range: thick })).toEqual(fails);
+    // A profile of no thickness it leaves unread too.
+    expect(await thin("flat", { layers: "0.000000;0.000000;10.000000;0.000000;20.000000;0.000000", range: thick })).toEqual(fails);
+    // A range that sets only its infill keeps the layers set of the piece alone, in the file as in the check.
+    const fine: PrintDoc = { ...(await boxed("fine", { layers: "", range: infill }, "0.28")), printChoices: { pieces: { spacer: { changed: { layer_height: "0.12" } } } } };
+    expect(await faults({ ...fine, printChoices: undefined })).toEqual(fails);
+    expect(await faults(fine)).toEqual([]);
+    const body = ((await bambuExport(fine)) as { file: Uint8Array }).file;
+    expect(await entryText(body, "Metadata/layer_config_ranges.xml")).toContain('<range min_z="0" max_z="5"><option opt_key="layer_height">0.12</option><option opt_key="sparse_infill_density">50%</option></range>');
+  }, 120_000);
+
+  it("turn a piece over by what its filament holds up, whether the Print group, the piece or a Bambu project names it", async () => {
+    // Sides that flare at 40°: they stand in PLA, and hang in TPU.
+    const flared = (after = "") => `beam = extrude(make_face(Polyline((20, 0), (24, 0), (44, 16.78), (0, 16.78), close=True)), 20)\nbeam = Rot(90, 0, 0) * beam\n${after}show(beam)`;
+    const turns = async (print: string, after?: string, filesId?: string) => {
+      const plan = await printPlan(await document(printed(print, flared(after)), filesId));
+      if (!plan || !("plates" in plan)) throw new Error(JSON.stringify(plan));
+      return [plan.filaments.map((f) => f.material), plan.plates.flatMap((p) => p.turns).length];
+    };
+    const inTpu = await storeFiles("print-settings-tpu", new Map([["assets/box.3mf", await bambuProject({ filament_settings_id: ["Generic TPU", "Generic TPU"], filament_type: ["TPU", "TPU"] })]]));
+    expect(await turns("")).toEqual([["PLA"], 0]);
+    expect(await turns('material = "TPU"\n')).toEqual([["TPU"], 1]);
+    expect(await turns("", 'beam.print_material = "TPU"\n')).toEqual([["TPU"], 1]);
+    expect(await turns('slicer_settings = "assets/box.3mf"\n', "", inTpu)).toEqual([["TPU"], 1]);
+    // Its own over the print's, which is the PLA loaded in the printer where the program names none, and beside a larger piece in that.
+    expect(await turns('material = "PLA"\n', 'beam.print_material = "TPU"\n')).toEqual([["TPU"], 1]);
+    const beside = 'beam.print_material, beam.label = "TPU", "beam"\nslab = Pos(80, 0, 0) * Box(60, 60, 40)\nslab.label = "slab"\nbeam = Compound(children=[slab, beam], label="kit")\n';
+    expect(await turns("", beside)).toEqual([["PLA", "TPU"], 1]);
+    // A ledge 4.5 mm out: PLA bridges it, and TPU sags.
+    const ledge = async (own: string) => {
+      const plan = await printPlan(await document(printed('material = "PLA"\n', `body = ${block(20)} + Pos(20, 0, 17) * ${block(4.5, 20, 3)}\n${own}show(body)`)));
+      return plan && "plates" in plan && plan.plates[0].support.length;
+    };
+    expect([await ledge(""), await ledge('body.print_material = "TPU"\n')]).toEqual([0, 1]);
   }, 120_000);
 
   it("keep a Bambu project's plates for the pieces that stand where its objects did, with their names, own settings and volumes, what it ties to heights while they are as tall, and lay out the rest after them", async () => {

@@ -80,12 +80,25 @@ export interface PrintMesh extends Pick<Piece, "name" | "mesh" | "supports" | "b
   together?: true;
 }
 
+/** The part's pieces by what each prints as, in the order the files made to print have them: a `print_in_place` group's together, any other by itself. */
+export function printedTogether(s: BuildState, pieces: Piece[]): Array<{ name: string; pieces: Piece[]; together?: true }> {
+  const groups = printInPlaceOf(s);
+  const groupOf = (p: Piece) => groups.find((g) => p.statements.some((i) => g.solids.includes(i)));
+  const seen = new Set<ReturnType<typeof groupOf>>();
+  return pieces.flatMap((p) => {
+    const g = groupOf(p);
+    if (!g) return [{ name: p.name, pieces: [p] }];
+    if (seen.has(g)) return [];
+    seen.add(g);
+    return [{ name: g.name, pieces: pieces.filter((m) => groupOf(m) === g), together: true as const }];
+  });
+}
+
 /** The part as the files made to print have it: each piece at rest, a `print_in_place` group of them as one, or the whole of it by its document's name where it is one. */
 export async function printMeshes(s: BuildState): Promise<PrintMesh[]> {
   // A stale/broken draft exports the last good build whole.
   const stale = isStale(s);
   const view = stale ? null : await explodeView(s);
-  const groups = stale ? [] : printInPlaceOf(s);
   /** Several pieces as one thing to print, with what holds them up. */
   const printed = (pieces: Piece[]): Pick<PrintMesh, "supports" | "blanks"> => {
     const [supports, blanks] = [pieces.flatMap((p) => p.supports ?? []), pieces.flatMap((p) => p.blanks ?? [])];
@@ -93,20 +106,9 @@ export async function printMeshes(s: BuildState): Promise<PrintMesh[]> {
   };
   if (!view || view.pieces.length === 1) {
     const whole = partOf(s);
-    return whole ? [{ name: s.title?.trim() || "part", mesh: whole, ...(groups.length ? { together: true as const } : {}), ...printed(view?.pieces ?? []) }] : [];
+    return whole ? [{ name: s.title?.trim() || "part", mesh: whole, ...(!stale && printInPlaceOf(s).length ? { together: true as const } : {}), ...printed(view?.pieces ?? []) }] : [];
   }
-  const groupOf = (p: Piece) => groups.findIndex((g) => p.statements.some((i) => g.solids.includes(i)));
-  const out: PrintMesh[] = [];
-  const seen = new Set<number>();
-  for (const p of view.pieces) {
-    const g = groupOf(p);
-    if (g < 0) out.push({ name: p.name, mesh: p.mesh, ...printed([p]) });
-    if (g < 0 || seen.has(g)) continue;
-    seen.add(g);
-    const members = view.pieces.filter((m) => groupOf(m) === g);
-    out.push({ name: groups[g]!.name, mesh: joined(members.map((m) => m.mesh)), together: true, ...printed(members) });
-  }
-  return out;
+  return printedTogether(s, view.pieces).map(({ name, pieces, together }) => ({ name, mesh: joined(pieces.map((p) => p.mesh)), ...(together ? { together } : {}), ...printed(pieces) }));
 }
 
 /** A piece as a file that says nothing of supports has it: one mesh with those made to hold it up, and each of its blanks one of its own. */

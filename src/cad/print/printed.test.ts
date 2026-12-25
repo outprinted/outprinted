@@ -91,6 +91,11 @@ describe("what to print", () => {
     expect(await printJob("bambuFile", printInput([{ name: "Spacers", mesh: spacers() }], { settings: { counts: { count_spacers: 0, count_spacers_1: 0 } } }))).toBeNull();
   });
 
+  it("says of each mesh the plates what comes of it stands on and the thickest layer that is cut into, one left off none", async () => {
+    const plan = await printJob("printPlanOf", printInput([{ name: "Spacers", mesh: spacers() }, { name: "lid", mesh: box([0, 0, 0], [30, 30, 5]) }], { printer: PRINTERS.find((p) => p.name === "Bambu Lab A1 0.4 nozzle")!, settings: { counts: { count_lid: 0 }, overrides: { spacers_1: { changed: { layer_height: "0.28" } } } } }));
+    expect(plan && "meshes" in plan && plan.meshes).toEqual([{ plates: [0, 1], layer: 0.28 }, { plates: [], layer: 0.2 }]);
+  });
+
   it("gives each color of a piece its own part, biggest color first, an insert apart from the piece it touches where welding by vertex cannot part them", async () => {
     // The two solids share four vertices, so welding by vertex alone sees one body.
     expect(await rowsOf(concatMeshes([PLATE, INSERT]))).toEqual([{ name: "alien", count: 1, colors: ["#ea5242", "#1a1a1a"], size: [24, 10, 4], setting: "count_alien" }]);

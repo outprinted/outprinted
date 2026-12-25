@@ -286,7 +286,7 @@ Solids solids_in(const cadeng::Value& said, std::size_t count) {
 }
 
 /// How a render's objects print, as its program says the solids they are.
-Printability printability_of(const std::vector<MeshP>& objects, const MeshP& parsed, const std::optional<std::vector<MeshP>>& laid, const Solids& solids) {
+Printability printability_of(const std::vector<MeshP>& objects, const MeshP& parsed, const std::optional<std::vector<MeshP>>& laid, const Solids& solids, const PrintedAs& as) {
     if (objects.size() > 1) {
         std::vector<std::string> pieces;
         for (std::size_t i = 0; i < objects.size(); ++i) pieces.push_back(objects[i]->name ? *objects[i]->name : "piece " + std::to_string(i + 1));
@@ -294,9 +294,9 @@ Printability printability_of(const std::vector<MeshP>& objects, const MeshP& par
         const auto names = names_of(pieces, [&](std::size_t i) { return in[i]; });
         std::vector<std::pair<std::string, MeshP>> named;
         for (std::size_t i = 0; i < objects.size(); ++i) named.emplace_back(names[i], objects[i]);
-        return assess_pieces(named, laid, in, solids.labels);
+        return assess_pieces(named, laid, in, solids.labels, as);
     }
-    return assess_printability(parsed, nullptr, laid ? concat(*laid) : nullptr);
+    return assess_printability(parsed, nullptr, laid ? concat(*laid) : nullptr, as);
 }
 
 }  // namespace
@@ -332,11 +332,16 @@ std::vector<std::string> names_of(const std::vector<std::string>& labels, const 
         auto& pieces = pieces_of[labels[i]];
         if (std::find(pieces.begin(), pieces.end(), own(i)) == pieces.end()) pieces.push_back(own(i));
     }
+    std::unordered_map<std::string, std::vector<std::string>> named;
+    for (const auto& [label, pieces] : pieces_of) {
+        auto& names = named[label];
+        for (std::size_t n = 1; pieces.size() > 1 && names.size() < pieces.size(); ++n)
+            if (std::string name = label + " " + std::to_string(n); !pieces_of.contains(name) || pieces_of[name].size() > 1) names.push_back(std::move(name));
+    }
     std::vector<std::string> out;
     for (std::size_t i = 0; i < labels.size(); ++i) {
         const auto& pieces = pieces_of[labels[i]];
-        const auto n = static_cast<std::size_t>(std::find(pieces.begin(), pieces.end(), own(i)) - pieces.begin()) + 1;
-        out.push_back(pieces.size() > 1 ? labels[i] + " " + std::to_string(n) : labels[i]);
+        out.push_back(pieces.size() > 1 ? named[labels[i]][static_cast<std::size_t>(std::find(pieces.begin(), pieces.end(), own(i)) - pieces.begin())] : labels[i]);
     }
     return out;
 }
@@ -566,7 +571,7 @@ cadeng::Out measure_build(cadeng::Job& job) {
     const Json measured = measure_mesh(*parsed, &bodies);
     std::vector<Json> diagnostics;
     std::optional<Printability> printability;
-    if (parsed->count) printability = printability_of(objects, parsed, laid, solids);
+    if (parsed->count) printability = printability_of(objects, parsed, laid, solids, printed_as(args[4]));
     if (printability && !solids.supports.empty())
         for (Json& d : printability->diagnostics)
             if (d["code"].string() == "overhang") d.set("message", d["message"].string() + ", where the supports made with it do not hold it up");
@@ -621,6 +626,14 @@ std::optional<std::vector<double>> spread_of(const Mesh& m) {
 
 }  // namespace
 
+cadeng::Out piece_faults(cadeng::Job& job) {
+    const cadeng::Value& args = job.args();
+    Reader read(job);
+    std::vector<Printed> pieces;
+    for (std::size_t i = 0; i < args[0].size(); ++i) pieces.push_back({std::string(args[0][i]["name"].string()), read.meshes(args[0][i]["solids"]), printed_as(args[0][i]["as"])});
+    return piece_faults_of(pieces);
+}
+
 cadeng::Out measure_setting(cadeng::Job& job) {
     const cadeng::Value& args = job.args();
     Reader read(job);
@@ -645,7 +658,7 @@ cadeng::Out measure_setting(cadeng::Job& job) {
         bodies = body_info(parsed, false);
     }
     const Json m = measure_mesh(*parsed, &bodies);
-    const Printability print = printability_of(objects, parsed, std::nullopt, solids);
+    const Printability print = printability_of(objects, parsed, std::nullopt, solids, printed_as(args[5]));
     Json bodyDetail = Json::array();
     for (const BodyInfo& b : bodies) bodyDetail.push(b.json());
     const auto spread = spread_of(*parsed);

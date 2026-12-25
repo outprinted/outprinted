@@ -12,9 +12,11 @@ import { boxFaces } from "./mesh/mesh.testing";
  * first layer, seam and bridges changed, and the PLA's flow. The box has a
  * support blocker under it, variable layers, 50% infill up to 5 mm, and a
  * pause at 10 mm on its plate; the lid a modifier of 80% infill, and
- * variable layers of its own.
+ * variable layers of its own. `changed` stands over its settings, and
+ * `box` over the box's variable layers, none where it is empty, and the
+ * options of its range of heights.
  */
-export function bambuProject(): Promise<Uint8Array> {
+export function bambuProject(changed: Record<string, unknown> = {}, box = { layers: "0.000000;0.150000;20.000000;0.100000", range: `<option opt_key="sparse_infill_density">50%</option>` }): Promise<Uint8Array> {
   const ns = `xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p"`;
   const mesh = (min: Vec3, max: Vec3) => {
     const faces = boxFaces(min, max);
@@ -40,6 +42,7 @@ export function bambuProject(): Promise<Uint8Array> {
     filament_flow_ratio: ["0.95", "1"],
     different_settings_to_system: ["bridge_no_support;initial_layer_print_height;seam_position", "filament_flow_ratio", "", ""],
     inherits_group: ["", "", "", ""],
+    ...changed,
   };
   const root = objects
     .map((o) => `<object id="${o.id}" p:UUID="${o.id}" type="model"><components>${o.parts.map((p) => `<component p:path="/3D/Objects/object_${p.id}.model" objectid="${p.id}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>`).join("")}</components></object>`)
@@ -60,8 +63,8 @@ export function bambuProject(): Promise<Uint8Array> {
     ...objects.flatMap((o) => o.parts.map((p) => ({ name: `3D/Objects/object_${p.id}.model`, data: `<?xml version="1.0"?><model unit="millimeter" ${ns}><resources><object id="${p.id}" type="model">${p.mesh}</object></resources><build/></model>` }))),
     { name: "Metadata/model_settings.config", data: `<?xml version="1.0"?><config>${config}</config>` },
     { name: "Metadata/project_settings.config", data: JSON.stringify(settings, null, 4) },
-    { name: "Metadata/layer_heights_profile.txt", data: "object_id=1|0.000000;0.150000;20.000000;0.100000\nobject_id=2|0.000000;0.150000;20.000000;0.200000\n" },
-    { name: "Metadata/layer_config_ranges.xml", data: `<?xml version="1.0" encoding="utf-8"?>\n<objects>\n<object id="1">\n<range min_z="0" max_z="5">\n<option opt_key="sparse_infill_density">50%</option>\n</range>\n</object>\n</objects>` },
+    { name: "Metadata/layer_heights_profile.txt", data: `${box.layers && `object_id=1|${box.layers}\n`}object_id=2|0.000000;0.150000;20.000000;0.200000\n` },
+    { name: "Metadata/layer_config_ranges.xml", data: `<?xml version="1.0" encoding="utf-8"?>\n<objects>\n<object id="1">\n<range min_z="0" max_z="5">\n${box.range}\n</range>\n</object>\n</objects>` },
     { name: "Metadata/custom_gcode_per_layer.xml", data: `<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n<plate_info id="1"/>\n<layer top_z="10" type="1" extruder="1" color="" extra="" gcode="M400 U1"/>\n<mode value="SingleExtruder"/>\n</plate>\n</custom_gcodes_per_layer>` },
   ]);
 }

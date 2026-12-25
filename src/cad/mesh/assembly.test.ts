@@ -14,4 +14,16 @@ describe("an exact build's assembly, in one job", () => {
       ["door 2", 2400, [2]],
     ]);
   });
+
+  it("numbers pieces of one label past the name of another alone, and as the build's report does, which knows nothing of what comes off", async () => {
+    const solids = (names: string[]) => names.map((name, i) => ({ ...box([i * 20, 0, 0], [i * 20 + 10 - i, 10, 10]), name }));
+    const named = async (names: string[], off: number[] = []) => {
+      const apart = await cadJob("assembly", solids(names), names.map(() => -1), null, null, { supports: off, blanks: [], laid: null });
+      return apart!.pieces.sort((a, b) => a.statements[0] - b.statements[0]).map((p) => p.name);
+    };
+    expect(await named(["rib", "rib", "rib 1"])).toEqual(["rib 2", "rib 3", "rib 1"]);
+    expect(await named(["rib", "rib", "rib 1", "rib 1"])).toEqual(["rib 1", "rib 2", "rib 1 1", "rib 1 2"]);
+    expect(await named(["rib", "rib", "rib 1"], [2])).toEqual(["rib 1", "rib 2"]);
+    expect(await named(["rib", "rib"], [1])).toEqual(["rib"]);
+  });
 });

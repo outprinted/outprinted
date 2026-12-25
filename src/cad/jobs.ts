@@ -3,6 +3,7 @@ import type { Left, LeftAsk } from "./build123d/behind";
 import type { MeshNames } from "./mesh/names";
 import type { ParsedMesh } from "./mesh/triangles";
 import type { ExplodeMap, Overlap, Piece, Sitting } from "./pieces";
+import type { PrintedAs } from "./print/settings";
 import type { Measured, MeasuredPart, PieceFaults, Snapshot, SnapshotOptions, StepPicture, Vec3 } from "./shapes";
 import type { FitMapStats } from "./shared";
 
@@ -22,8 +23,10 @@ export type EngineJobs = {
     chords?: readonly number[],
   ): { limit: number; built: Overlap[]; at: Overlap[][] };
   boughtOverlaps(pieces: Array<{ name: string; statements: number[]; bought?: true }>, meshes: ParsedMesh[], chords?: readonly number[]): Overlap[];
-  measureBuild(objects: ParsedMesh[], build: string, said?: SaidSolids, laid?: ParsedMesh[] | null): MeasuredPart;
-  measureSetting(objects: ParsedMesh[], literal: string, against?: Sitting | null, said?: SaidSolids, all?: ParsedMesh[]): Measured;
+  measureBuild(objects: ParsedMesh[], build: string, said?: SaidSolids, laid?: ParsedMesh[] | null, as?: PrintedAs): MeasuredPart;
+  measureSetting(objects: ParsedMesh[], literal: string, against?: Sitting | null, said?: SaidSolids, all?: ParsedMesh[], as?: PrintedAs): Measured;
+  /** Each printed piece's own faults, its solids given and how it prints, where it has any; a part of one solid has no name (""). */
+  pieceFaults(pieces: Array<{ name: string; solids: ParsedMesh[]; as: PrintedAs }>): PieceFaults;
   leftBehind(objects: ParsedMesh[], ask: LeftAsk): Left[];
   nearestOf(meshes: ParsedMesh[], at: number[]): { piece: number; middle: number[] };
   meshBytes(mesh: ParsedMesh): Uint8Array;
@@ -36,6 +39,7 @@ export type EngineJobs = {
     chords: readonly number[] | null,
     /** The supports made with the part and its pause blanks, by their places, and the solids as they are laid out to print where that is not as built. */
     beside?: { supports: readonly number[]; blanks: readonly number[]; laid: ParsedMesh[] | null } | null,
+    as?: PrintedAs,
     /** `supports` and `blanks`: the piece each of those asked of stands by or goes into, by its place among `pieces`. */
   ): { pieces: Array<Pick<Piece, "name" | "volume" | "statements">>; map: ExplodeMap; moves: Vec3[]; faults: PieceFaults; overlaps: Overlap[]; supports: number[]; blanks: number[] } | null;
   pictures(mesh: ParsedMesh | null, opts?: SnapshotOptions): Snapshot[];

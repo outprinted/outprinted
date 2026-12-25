@@ -13,12 +13,13 @@ import type { SaidSolids } from "../jobs";
 import { type Held, joined, moved, objects, output, placed } from "../mesh/names";
 import type { Moments } from "../moves";
 import { assembly, boughtOverlaps, exactMesh, fitMapMesh, overlapsAt, pieceNames } from "../ops";
+import { printedAs } from "../print/group";
 import { meshName } from "../read";
 import type { CadPanel, CadReport, CadView, FitMapStats, MotionRange } from "../shared";
 import type { MotionFrame } from "../checks/loop";
 import { builtNow } from "../state";
 import { layoutOf, type Made, madeOf, momentsOf, motionOf, movesOf, type Poses, posesOf, supportsIn } from "./poses";
-import { marksBought } from "./program";
+import { marksBought, readPython } from "./program";
 
 /**
  * Assembly decomposition, explode layout, motion frames, and hardware/print
@@ -114,7 +115,7 @@ async function treeView(s: BuildState): Promise<ExplodeView | null> {
   const hosts = hostsFrom(made, count);
   const as = (pose: NonNullable<Poses["exploded"]>) => movesOf(count, pose).map((m, i) => (m ? placed(output(built.output, i), m) : output(built.output, i)));
   const beside = supports.length || blanks.length ? { supports, blanks: blanks.map((b) => b.solid), laid: supports.length && printed ? as(printed) : null } : null;
-  const apart = await assembly(objectsOf(w), hosts, exploded ? movesOf(count, exploded).map((m) => m ?? null) : null, made.chords ?? null, beside);
+  const apart = await assembly(objectsOf(w), hosts, exploded ? movesOf(count, exploded).map((m) => m ?? null) : null, made.chords ?? null, beside, printedAs(await readPython(built.code)));
   if (!apart) return null;
   const moves = layoutMoves(w);
   const solids = Array.from({ length: count }, (_, i) => outputOf(w, i, moves));

@@ -3,6 +3,7 @@ import { concatMeshes } from "../mesh/triangles.testing";
 import { box, mesh } from "../mesh/mesh.testing";
 import type { Vec3 } from "../shapes";
 import { printInput, printJob } from "./jobs.testing";
+import type { Material } from "./settings";
 
 type Profile = Array<[number, number]>;
 
@@ -31,8 +32,8 @@ function beam(outline: Profile, ends: Profile[], long = 20): ReturnType<typeof m
 const rect = (x0: number, z0: number, x1: number, z1: number): Profile => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
 
 /** The piece's better way down, as the print plan says it on its plate, which check_print reads; none where it has none. */
-const turned = async (m: ReturnType<typeof mesh>) => {
-  const plan = await printJob("printPlanOf", printInput([{ name: "piece", mesh: m }]));
+const turned = async (m: ReturnType<typeof mesh>, material?: Material) => {
+  const plan = await printJob("printPlanOf", printInput([{ name: "piece", mesh: m }], material && { settings: { material } }));
   if (!plan || "refused" in plan) throw new Error("no plan");
   return plan.plates[0].turns[0];
 };
@@ -41,6 +42,12 @@ describe("a piece's better way down", () => {
   it("turns a T standing on its stem over, the 320 mm² its top holds out then on the bed", async () => {
     const t = await turned(beam([[8, 0], [12, 0], [12, 10], [20, 10], [20, 12], [0, 12], [0, 10], [8, 10]], [rect(8, 0, 12, 10), rect(0, 10, 20, 12)]));
     expect([t?.turned.by, t?.turned.down, Math.round(t!.laid.support), Math.round(t!.turned.support), Math.round(t!.turned.height)]).toEqual(["180° about X", "its top", 320, 0, 12]);
+  });
+
+  it("goes by what the print's material holds up: sides that flare at 40° stand in PLA, and are turned over in TPU", async () => {
+    const flared: Profile = [[20, 0], [24, 0], [44, 20 * Math.tan((40 * Math.PI) / 180)], [0, 20 * Math.tan((40 * Math.PI) / 180)]];
+    expect(await turned(beam(flared, [flared]), "PLA")).toBeUndefined();
+    expect((await turned(beam(flared, [flared]), "TPU"))?.turned).toMatchObject({ down: "its top", support: 0 });
   });
 
   it("leaves a piece that needs no support as it lies", async () => {

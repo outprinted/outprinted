@@ -8,6 +8,7 @@ import { saidSolids } from "./build123d/tree";
 import { after, type EngineJobs, inBox } from "./jobs";
 import { type Held, type HeldObjects, type MeshNames, objects } from "./mesh/names";
 import type { Sitting } from "./pieces";
+import type { PrintedAs } from "./print/settings";
 import type { StepPicture } from "./shapes";
 import { triangles } from "./state";
 
@@ -47,8 +48,11 @@ export const fitMapMesh = (pieces: Array<{ name: string; statements: number[]; b
  * each solid cut as finely as `chords` says, and which piece each support
  * and blank of those `beside` the part is for; none for fewer than two solids.
  */
-export const assembly = (of: HeldObjects, hosts: readonly number[], far: Array<number[] | null> | null, chords: readonly number[] | null, beside: { supports: readonly number[]; blanks: readonly number[]; laid: Held[] | null } | null = null) =>
-  assemblies.get(slotOf(of), () => inBox("assembly", of, hosts, far, chords, beside));
+export const assembly = (of: HeldObjects, hosts: readonly number[], far: Array<number[] | null> | null, chords: readonly number[] | null, beside: { supports: readonly number[]; blanks: readonly number[]; laid: Held[] | null } | null, as: PrintedAs) =>
+  assemblies.get(slotOf(of), () => inBox("assembly", of, hosts, far, chords, beside, as));
+
+/** Each printed piece's own faults, its solids given, printed as its `as` says rather than as its program does. */
+export const pieceFaults = (pieces: Array<{ name: string; solids: Held[]; as: PrintedAs }>) => inBox("pieceFaults", pieces);
 
 /** What each two pieces share as `built` and what of it counts at each of a motion's positions, in one native `overlapsAt` job (engine/cad/solids.hpp overlaps_at). */
 export function overlapsAt(pieces: Array<{ name: string; statements: number[]; bought?: true }>, built: Held[], positions: Held[][], chords?: readonly number[]) {
@@ -65,15 +69,15 @@ export function nearestOf(pieces: Held[], at: number[]) {
   return inBox("nearestOf", pieces, at);
 }
 
-/** Renders a program at one setting and measures it in the box beside the render; `from`: how long the part took as it was, ms. */
-export async function setting(code: string, literal: string, against: Sitting | null, signal?: AbortSignal, from?: number) {
-  const { run } = await keptRender(code, { format: "objects", timeoutMs: timeoutFrom(from), signal, after: (key, kept) => [after("measureSetting", objects(key), literal, against, kept ? saidSolids(kept) : undefined, objects(key, true))] as const });
+/** Renders a program at one setting and measures it in the box beside the render, printed as `as` says; `from`: how long the part took as it was, ms. */
+export async function setting(code: string, literal: string, as: PrintedAs, against: Sitting | null, signal?: AbortSignal, from?: number) {
+  const { run } = await keptRender(code, { format: "objects", timeoutMs: timeoutFrom(from), signal, after: (key, kept) => [after("measureSetting", objects(key), literal, against, kept ? saidSolids(kept) : undefined, objects(key, true), as)] as const });
   return { ...run, poses: posesText(run), still: stillIn(run) };
 }
 
 /** Measures an existing build as a setting, with its kept poses. */
-export async function measured(build: Build, literal: string) {
-  return { ...(await inBox("measureSetting", objects(build.output), literal, null, saidSolids(build.read))), poses: posesText(build), still: stillIn(build) };
+export async function measured(build: Build, literal: string, as: PrintedAs) {
+  return { ...(await inBox("measureSetting", objects(build.output), literal, null, saidSolids(build.read), undefined, as)), poses: posesText(build), still: stillIn(build) };
 }
 
 /** Cache key of the build for `doc`'s program and files. */

@@ -2,7 +2,7 @@ import type { Param, Reading } from "../../engine/params/params";
 import { listed } from "@platform/shared/fmt.ts";
 import type { Diagnostic } from "../../shared/types";
 import { LAYERS } from "./printers";
-import { COUNT, COUNTS, MATERIALS, parseOverride, PIECE_INFILL, PIECE_PLATE, PIECE_WALLS, PLATES, PRINT_SEQUENCES, type PrintSettings } from "./settings";
+import { COUNT, COUNTS, MATERIALS, parseOverride, PIECE_INFILL, PIECE_PLATE, PIECE_WALLS, PLATES, PRINT_SEQUENCES, type PrintedAs, type PrintSettings } from "./settings";
 
 /** Recognized parameter names inside the `# [Print]` parameter group, alongside each piece's count (`COUNT`) and overrides (`walls_*`, `infill_*`, `plate_*`). */
 const PRINT_KEYS = ["material", "single_color", "print_sequence", "walls", "infill", "brim", "supports", "support_material", "ironing", "variable_layers", "layer_height", "slicer_settings", "pauses"] as const;
@@ -107,6 +107,20 @@ export function printSettings(read: Reading, runtimePauses?: readonly number[]):
     notes.push({ code: "print-setting", category: "parameters", severity: "info", line: supportMaterial.line, message: `support_material = ${supportMaterial.raw} changes nothing: ${unused}` });
   }
   return { settings, faults, notes: [...notes, ...misplaced(read)] };
+}
+
+/**
+ * What a program's part is measured by: its own layer height and material, and
+ * those of a print that names neither. Of the program alone, as a build is kept
+ * by its program: what the person picks on the Print tab builds nothing, so the
+ * print's plan measures the walls again by it, `print`: the height it is laid
+ * out in, and the thickest layer its printer lays (file.ts faultsOf). With
+ * `variable_layers` a wall may fall in that one: of fourteen 0.2 mm shelves up
+ * a post, at 0.2 mm, OrcaSlicer left one out between layers grown to 0.24.
+ */
+export function printedAs(read: Reading, print: { height?: number; thickest: number } = { thickest: LAYERS.max }): PrintedAs {
+  const { layerHeight = LAYERS.height, variableLayers, material = "PLA" } = printSettings(read).settings;
+  return { layer: variableLayers ? print.thickest : (print.height ?? layerHeight), material };
 }
 
 /**

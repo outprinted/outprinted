@@ -3,18 +3,20 @@ import { DRAWING_LIMITS, type On } from "../../cad/drawings";
 import { compose, IDENTITY, inverse, moved, posedBy, slid } from "../../cad/moves";
 import type { ExplodeMap } from "../../cad/pieces";
 import { faceNote, type FaceNote } from "../../cad/pointed";
+import { apart, type Length, lengthsOf } from "./apart";
 import { micro, type Placed } from "./ink";
 import type { Edge, V3 } from "./measure";
 import { faceForTriangle, type FaceGroup } from "./mesh";
 import { resolveVisuals, showView, vertexBodiesOf } from "./viewportScene";
 import { activeCamera, type LaidOn, type State, type View } from "./viewportState";
 
-/** Apply per-body rigid transforms (motions/bed pose + explode vectors) to `view`'s GPU texture and bounds in O(bodies). */
+const STILL: V3 = [0, 0, 0];
+
+/** Apply per-body rigid transforms (motions/bed pose, and how far apart they are) to `view`'s GPU texture and bounds in O(bodies). */
 function applyBodyTransforms(
   view: View,
   moves: ReadonlyArray<readonly number[] | null | undefined> | null,
-  vectors?: ArrayLike<readonly number[] | undefined>,
-  k = 0,
+  shifts: readonly V3[] | null = null,
 ) {
   const xf = view.xform;
   const { bodyCount, localBoxes, worldBoxes, data, matrices } = xf;
@@ -28,10 +30,7 @@ function applyBodyTransforms(
 
   for (let b = 0; b < bodyCount; b++) {
     const M = moves ? (moves[b] ?? null) : null;
-    const v = vectors && k ? vectors[b] : undefined;
-    const dx = v ? v[0] * k : 0;
-    const dy = v ? v[1] * k : 0;
-    const dz = v ? v[2] * k : 0;
+    const [dx, dy, dz] = shifts?.[b] ?? STILL;
     const o = b * 12;
     const lb = localBoxes[b];
 
@@ -191,6 +190,18 @@ function activeBaseView(s: State): View | null {
   return (s.hardware && s.withHardware) || s.main;
 }
 
+/** How long each piece of `view` is, and which way, worked out the first time it comes apart. */
+function lengthsIn(view: View): ReadonlyArray<Length | null> {
+  const g = view.mesh.geometry;
+  return ((g.userData as { lengths?: ReadonlyArray<Length | null> }).lengths ??= lengthsOf(g.getAttribute("position").array, g.getIndex()!.array, view.xform.bodyGroups, view.xform.bodyCount));
+}
+
+/** How far apart the pieces of `view` are, by its bodies: null where they are together. */
+function shiftsOf(s: State, view: View | null, posed: boolean): V3[] | null {
+  const e = s.explode;
+  return e && view ? apart(e.map, posed ? e.map.statements : e.map.vectors, () => lengthsIn(view), e.value) : null;
+}
+
 export function showPart(s: State) {
   const base = activeBaseView(s);
   if (!base) return;
@@ -215,10 +226,7 @@ export function showPart(s: State) {
     return;
   }
   const moves = values && s.poses ? posedBy(s.poses.motions, values) : null;
-  const e = s.explode;
-  const k = e ? e.value - e.map.rest : 0;
-  const vectors = e && k ? (moves ? e.map.statements : e.map.vectors) : undefined;
-  applyBodyTransforms(base, moves, vectors, k);
+  applyBodyTransforms(base, moves, shiftsOf(s, base, !!moves));
   showView(s, base);
   seatGrid(s);
 }
@@ -232,9 +240,7 @@ function inkMove(s: State, item: Placed, moves: ReadonlyArray<readonly number[] 
   if (!e || !first || (!moves && !s.bedPose && e.value === e.map.rest)) return null;
   const body = bodyOf(s, e.map, first, item);
   if (body < 0) return null;
-  const k = s.bedPose ? 0 : e.value - e.map.rest;
-  const v = (moves ? e.map.statements : e.map.vectors)[body];
-  const shift = v && k ? [v[0] * k, v[1] * k, v[2] * k] : [0, 0, 0];
+  const shift = s.bedPose ? STILL : (shiftsOf(s, activeBaseView(s), !!moves)?.[body] ?? STILL);
   return compose(slid(shift), moves?.[body] ?? IDENTITY);
 }
 

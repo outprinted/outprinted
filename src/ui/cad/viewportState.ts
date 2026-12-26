@@ -10,6 +10,7 @@ import { sectionClip, type Frame, type SectionPlane } from "../../cad/section";
 import type { FitMapStats, MotionRange, PartEntry } from "../../cad/shared";
 import { InkLayer, onInk, type Pen, type ShownLabel } from "./ink";
 import type { Place } from "./Handles";
+import type { Inside } from "./inside";
 import type { Edge, Pick, V3 } from "./measure";
 import type { FaceGroup, Lines } from "./mesh";
 import type { StageScene } from "./onStage";
@@ -49,6 +50,8 @@ export interface BodyXform {
   texture: THREE.DataTexture;
   /** Shared shader uniforms injected into every mesh and edge material on this View. */
   uniforms: { uBodyXform: { value: THREE.DataTexture }; uBodyXformOn: { value: number } };
+  /** Which bodies are glass (inside.ts `markGlass`), for their shadow. */
+  glass: THREE.DataTexture;
   /** True when at least one body has a non-identity transform. */
   active: boolean;
 }
@@ -126,21 +129,26 @@ export interface ViewportHandle {
   setOrtho: (ortho: boolean) => void;
   /** Subscribe to live camera quaternion updates for the ViewCube without React re-renders. */
   onOrientation: (cb: ((quat: [number, number, number, number]) => void) | null) => void;
-  /** Called with each frame drawn, for what the page lays over the part (Handles.tsx): handed where a point of one of the part's solids is on the canvas, in pixels, as that solid is posed. */
-  onFrame: (cb: ((place: Place) => void) | null) => void;
-  /** Mount MuJoCo `Try it` physics scene (world-fixed floor, props, collision hulls). */
+  /** Call back with each frame drawn, for what the page lays over the part (Handles.tsx, tabs/AtWork.tsx): handed where a point of one of the part's solids is on the canvas, in pixels, as that solid is posed. Returns what stops it. */
+  onFrame: (cb: (place: Place) => void) => () => void;
+  /** Mount MuJoCo `Try it` physics scene (world-fixed floor, props, collision hulls), once it is made: settled when it is drawn, and never where `signal` stops it. One that is only `weighed` anew keeps its place and the view. */
   mountPhysics: (
     scene: CompiledPhysicsScene,
     penetrations: readonly InitialPenetration[],
     showCollisions: boolean,
-    preserveCamera?: boolean,
-  ) => void;
-  /** Stream a 60 fps MuJoCo snapshot into GPU body transforms and props. */
-  applyPhysics: (snapshot: PhysicsSnapshot) => void;
+    weighed: boolean,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  /** Stream a 60 fps MuJoCo snapshot into GPU body transforms and props: `drawn` is called in the frame that shows it, unless another has taken its place by then. */
+  applyPhysics: (snapshot: PhysicsSnapshot, drawn: () => void) => void;
   /** Toggle visibility of MuJoCo collision shapes / CoACD convex hulls overlay. */
   setPhysicsCollisions: (visible: boolean) => void;
   /** Refresh collision-overlay red penetration highlighting for the active pose. */
   setPhysicsPenetrations: (penetrations: readonly InitialPenetration[]) => void;
+  /** What lies over the stage's top and its foot, px: the physics scene is framed between them, and again if the view is as it was framed. */
+  cover: (top: number, foot: number) => void;
+  /** Put a coin beside the part in the physics scene, for its size, or take it away. */
+  physicsCoin: (on: boolean) => void;
   /** Exit MuJoCo physics mode and restore normal CAD pose/grid behavior. */
   disposePhysics: () => void;
   /** Sync or clear the interactive 3D FEA stress mesh, ghosted peers, and clamp outlines. */
@@ -211,7 +219,7 @@ export interface State {
   orthoCamera?: THREE.OrthographicCamera;
   ortho?: boolean;
   onOrientation?: ((quat: [number, number, number, number]) => void) | null;
-  onFrame?: ((place: Place) => void) | null;
+  onFrame: Set<(place: Place) => void>;
   controls: OrbitControls;
   shown: View | null;
   marks: THREE.Group;
@@ -241,6 +249,8 @@ export interface State {
   framed: string | null;
   /** What the view was fitted to, and where it stood then: by the corners of `box` where it has one, by its sphere otherwise. */
   fitted: { sphere: THREE.Sphere; halfH: number; box?: THREE.Box3; dir: [number, number, number]; at: THREE.Vector3; target: THREE.Vector3 } | null;
+  /** How much of the stage's top and foot something lies over, px, which a box that is framed keeps clear of. */
+  covered: [top: number, foot: number];
   grid: THREE.Mesh;
   finishes: boolean;
   display?: PartDisplay | null;
@@ -253,8 +263,10 @@ export interface State {
   depthRing: THREE.Group;
   /** The ring on a spot asked to be shown (`showSpot`), its name in `userData.name`. */
   spotRing: THREE.Group;
-  flight: { from: { at: THREE.Vector3; target: THREE.Vector3 }; to: { at: THREE.Vector3; target: THREE.Vector3 }; start: number } | null;
+  flight: { from: { at: THREE.Vector3; target: THREE.Vector3 }; to: { at: THREE.Vector3; target: THREE.Vector3 }; start: number; ms: number; /** The distance an orthographic view is at its own size from: it closes in with the camera, which such a view does not see. */ whole?: number } | null;
   physics: PhysicsVisualState | null;
+  /** How far what holds others has gone to glass (inside.ts). */
+  inside: Inside;
   sim: SimVisualState | null;
 }
 

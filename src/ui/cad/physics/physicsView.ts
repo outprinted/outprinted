@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { IDENTITY } from "../../../cad/moves";
 import { eulerDegToQuat } from "../../../cad/physics/inertia";
+import type { Laid } from "../../../cad/physics/layout";
 import type {
   CollisionHull,
   CollisionPrimitive,
@@ -11,11 +12,14 @@ import type {
   Vec3,
 } from "../../../cad/physics/types";
 import type { GrabLine, PhysicsSnapshot } from "../../../cad/physics/sim";
+import { matrixOf } from "../matrix";
 import { faceForTriangle } from "../mesh";
+import { spread, type Work } from "../spread";
 import { rayAt } from "../viewportDraw";
 import { seen, showPart } from "../viewportPose";
-import { frameBox, lookedFrom } from "../viewportScene";
-import { activeCamera, type State } from "../viewportState";
+import { frameBox, injectBodyXform, lookedFrom, syncOrthoCamera } from "../viewportScene";
+import { activeCamera, CAMERA_FOV, type State, type View } from "../viewportState";
+import { warm } from "../warm";
 import {
   createPhysicsGizmoRig,
   gizmoViewDir,
@@ -32,30 +36,49 @@ import {
 } from "./physicsGizmo";
 
 export type { GizmoDragSession, GizmoHandleId };
+import { comeBack, follow, type Moving, showMoving } from "./moving";
+import { Contact } from "./setting/contact";
+import { disposeAll } from "./setting/kit";
+import { Outline } from "./setting/outline";
+import type { SettingView } from "./setting/setting";
+import { Sun } from "./setting/sun";
 
 /**
  * Three.js viewport integration for MuJoCo `Try it` physics:
  * - Drives the viewport's existing `applyBodyTransforms` as a mutually exclusive
  *   pose source while pinning the floor grid in world space at `floorZ`.
- * - Adds real-time soft directional shadows onto CAD solids, props, and floor.
- * - Renders functional test props, translucent `Collision shapes` debug hulls
+ * - Draws the place the part is tried in (`setting/`), its light and its shadows, or the plain studio floor.
+ * - Renders functional test props as the things they are, translucent `Collision shapes` debug hulls
  *   (with crimson highlight on initial penetrations), 3D spring grab tether,
  *   Click-to-Hold 3D Move/Rotate Gizmo, vertical drop-plumb alignment guide,
  *   and subtle CAD rest-pose ghost silhouettes during free-body dragging.
  */
 
+/** The places and the things in them. Loaded as a scene is first drawn: they are a quarter of the stage's code, and the editor needs none of it. */
+type Drawing = typeof import("./setting/setting");
+
 export interface PhysicsVisualState {
   active: boolean;
+  /** Not yet ready to draw: the view stays as it was till its programs are, which would hold the page for as long as they take. */
+  coming: boolean;
   scene: CompiledPhysicsScene;
   floorZ: number;
   moves: Array<number[] | null>;
+  /** Told as the moment the view was last given is drawn: what is said of it changes with the picture, and not a frame ahead of it. */
+  drawn: (() => void) | null;
   showCollisions: boolean;
   rootGroup: THREE.Group;
-  shadowLight: THREE.DirectionalLight;
-  shadowTarget: THREE.Object3D;
-  prevLampIntensities: Array<{ light: THREE.Light; intensity: number }>;
-  floorPlane: THREE.Mesh;
-  floorShadow: THREE.Mesh;
+  /** The view as it was before, to be put back. */
+  was: Before;
+  /** The dark under the part and the props, looked at again when `stale`. */
+  contact: Contact;
+  stale: boolean;
+  /** The view of the part that darkens it, which is another once its hardware is drawn. */
+  under: { view: View; out: () => void } | null;
+  outline: Outline;
+  outlined: string | null;
+  /** Each body's own shape, for a line round it, made when it is first asked for. */
+  bodyShapes: Map<string, THREE.BufferGeometry>;
   propsGroup: THREE.Group;
   propMeshes: Map<string, THREE.Mesh>;
   collisionGroup: THREE.Group;
@@ -73,6 +96,7 @@ export interface PhysicsVisualState {
   restGhostCache: Map<string, THREE.Group>;
   restGhostSourceGeom: THREE.BufferGeometry | null;
   restGhostMaterials: {
+    face: THREE.MeshBasicMaterial;
     fill: THREE.MeshBasicMaterial;
     wire: THREE.LineBasicMaterial;
   };
@@ -84,6 +108,35 @@ export interface PhysicsVisualState {
   lastGrabLine: GrabLine | null;
   solidToBody: Map<number, CompiledBody>;
   meshToProp: Map<THREE.Object3D, DeclaredProp>;
+  /** The solver's own time, s. */
+  clock: number;
+  /** Where a surface that leans or shakes is now; null where none does. */
+  leans: readonly number[] | null;
+  drawing: Drawing;
+  setting: SettingView | null;
+  /** What throws the shadows: the place's own, or the studio's. */
+  sun: Sun;
+  /** Where in its place the part stands, and how much room is left round it. */
+  laid: Laid;
+  /** What goes along with the view as it follows a part: the studio's floor, which ends nowhere. A place stays where it is. */
+  along: THREE.Object3D[];
+  moving?: Moving;
+  /** The view as it was before something was put elsewhere, over it. */
+  fading?: Fading | null;
+}
+
+interface Fading {
+  picture: HTMLCanvasElement;
+  since: number | null;
+}
+
+/** What Try it changes of the view, as it was. */
+interface Before {
+  lamps: Array<{ light: THREE.Light; intensity: number; visible: boolean }>;
+  environment: THREE.Texture | null;
+  environmentIntensity: number;
+  grid: boolean;
+  eye: { at: THREE.Vector3; target: THREE.Vector3; fov: number; near: number; far: number; fitted: State["fitted"]; farthest: number; lowest: number };
 }
 
 function decodeB64(b64: string): Uint8Array {
@@ -95,14 +148,12 @@ function decodeB64(b64: string): Uint8Array {
 
 function applyRowMajor3x4(obj: THREE.Object3D, m: readonly number[]) {
   obj.matrixAutoUpdate = false;
-  obj.matrix.set(
-    m[0]!, m[1]!, m[2]!, m[3]!,
-    m[4]!, m[5]!, m[6]!, m[7]!,
-    m[8]!, m[9]!, m[10]!, m[11]!,
-    0, 0, 0, 1,
-  );
+  matrixOf(m, obj.matrix);
   obj.matrixWorldNeedsUpdate = true;
 }
+
+/** The other way round: a matrix as the physics gives it. */
+const rowsOf = ({ elements: e }: THREE.Matrix4) => [e[0]!, e[4]!, e[8]!, e[12]!, e[1]!, e[5]!, e[9]!, e[13]!, e[2]!, e[6]!, e[10]!, e[14]!];
 
 function buildPrimitiveGeometry(prim: CollisionPrimitive): THREE.BufferGeometry {
   if (prim.kind === "box") {
@@ -148,23 +199,6 @@ function buildHullGeometry(hull: CollisionHull): THREE.BufferGeometry {
   geom.setIndex(new THREE.BufferAttribute(faces, 1));
   geom.computeVertexNormals();
   return geom;
-}
-
-function disposeGroup(group: THREE.Object3D) {
-  const geoms = new Set<THREE.BufferGeometry>();
-  const mats = new Set<THREE.Material>();
-  group.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) geoms.add(mesh.geometry);
-    const mat = mesh.material;
-    if (Array.isArray(mat)) {
-      for (const m of mat) mats.add(m);
-    } else if (mat) {
-      mats.add(mat);
-    }
-  });
-  for (const g of geoms) g.dispose();
-  for (const m of mats) m.dispose();
 }
 
 function addPrimitiveMesh(
@@ -276,80 +310,55 @@ function computePhysicsBounds(s: State, scene: CompiledPhysicsScene, moves: Read
   return box;
 }
 
-export function mountPhysicsScene(
-  s: State,
-  scene: CompiledPhysicsScene,
-  penetrations: readonly InitialPenetration[],
-  showCollisions: boolean,
-  preserveCamera = false,
-) {
-  disposePhysicsScene(s);
+/** Longest a scene is held back for its programs, ms: past it the page waits for them, as it would have. */
+const LATE = 4000;
+
+/** Draw `scene` in its place once that is made, a little at a time, unless `signal` stops it first. One only `weighed` anew keeps its place and the view. */
+export async function mountPhysicsScene(s: State, scene: CompiledPhysicsScene, penetrations: readonly InitialPenetration[], showCollisions: boolean, weighed: boolean, signal: AbortSignal) {
+  const drawing = await import("./setting/setting");
+  const p = await spread(making(s, drawing, scene, penetrations, showCollisions, weighed), () => true, signal);
+  showPart(s);
+  if (!weighed) framePhysicsScene(s, p.setting ? standingIn(p.setting, p.laid.room) : undefined);
+  standOn(s, p);
+  const ready = p.contact.warm(s.renderer, signal).then(() => warm(s.renderer, s.scene, activeCamera(s), undefined, signal));
+  // Not ready is no reason not to draw it: the view would stand still for good.
+  await Promise.race([ready.catch(() => {}), new Promise((late) => setTimeout(late, LATE))]);
+  if (s.physics !== p) return;
+  p.coming = false;
+  s.redraw();
+}
+
+function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetrations: readonly InitialPenetration[], showCollisions: boolean, weighed: boolean): Work<PhysicsVisualState> {
+  const initialBounds = computePhysicsBounds(s, scene, []);
+  if (initialBounds.isEmpty()) initialBounds.set(new THREE.Vector3(-40, -40, scene.floorZ), new THREE.Vector3(40, 40, scene.floorZ + 80));
+  // A part weighed anew stays where it was tried: what is drawn of it may have come finer since, which would lay its place out a little otherwise.
+  const before = weighed ? s.physics : null;
+  const laid = before?.laid ?? scene.laid;
+  const kept = before?.setting ?? null;
 
   const rootGroup = new THREE.Group();
   rootGroup.name = "physics-root";
-
-  const initialBounds = computePhysicsBounds(s, scene, []);
-  const center = initialBounds.isEmpty() ? new THREE.Vector3(0, 0, scene.floorZ) : initialBounds.getCenter(new THREE.Vector3());
-  const extent = initialBounds.isEmpty() ? new THREE.Vector3(160, 160, 160) : initialBounds.getSize(new THREE.Vector3());
-  const shadowSpan = Math.max(160, Math.max(extent.x, extent.y, extent.z) * 0.95);
-
-  // Studio shadow-casting overhead key light framed tightly to the scene so moving bodies cast crisp soft shadows onto desks, stands, and floor.
-  const prevLampIntensities = s.lamps.map((l) => ({ light: l.light, intensity: l.light.intensity }));
-  // Rebalance default studio lamps while our shadow-casting key light takes over so dark parts stay legible and contact shadows stay crisp.
-  const hemiLamp = s.lamps[0]?.light;
-  const unshadowedKey = s.lamps[1]?.light;
-  const rimLamp = s.lamps[2]?.light;
-  if (hemiLamp) hemiLamp.intensity *= 1.18;
-  if (unshadowedKey) unshadowedKey.intensity *= 0.48;
-  if (rimLamp) rimLamp.intensity *= 1.25;
-
-  const shadowTarget = new THREE.Object3D();
-  shadowTarget.position.copy(center);
-  const shadowLight = new THREE.DirectionalLight(0xfffaf3, 1.85);
-  shadowLight.position.set(center.x + shadowSpan * 0.48, center.y - shadowSpan * 0.56, center.z + shadowSpan * 1.65);
-  shadowLight.target = shadowTarget;
-  shadowLight.castShadow = true;
-  shadowLight.shadow.mapSize.set(2048, 2048);
-  shadowLight.shadow.camera.left = -shadowSpan;
-  shadowLight.shadow.camera.right = shadowSpan;
-  shadowLight.shadow.camera.top = shadowSpan;
-  shadowLight.shadow.camera.bottom = -shadowSpan;
-  shadowLight.shadow.camera.near = Math.max(10, shadowSpan * 0.25);
-  shadowLight.shadow.camera.far = shadowSpan * 4.5;
-  shadowLight.shadow.bias = -0.0005;
-  shadowLight.shadow.normalBias = 0.4;
-  shadowLight.shadow.radius = 2.6;
-  rootGroup.add(shadowLight, shadowTarget);
-
-  // Subtle matte studio table disk + real shadow catcher pinned cleanly at z = floorZ so parts feel grounded.
-  const floorRadius = Math.max(460, shadowSpan * 2.2);
-  const floorGeom = new THREE.CircleGeometry(floorRadius, 64);
-  const floorMat = new THREE.MeshStandardMaterial({
-    color: 0x1c2129,
-    roughness: 0.94,
-    metalness: 0.02,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false,
+  const { room } = laid;
+  // Room for what is pushed or let fall to land and roll, a tower of blocks as far as it is high.
+  const about = 260 + room.tall * 1.2;
+  const contact = new Contact({
+    at: new THREE.Vector3(...laid.at),
+    w: 2 * room.hx + about,
+    d: 2 * room.hy + about,
+    far: room.size * 0.8 + 40,
+    high: Math.min(48, Math.max(16, room.size * 0.24)),
+    soft: Math.min(16, Math.max(7, room.size * 0.09)),
+    dark: scene.setting === "studio" ? 0.72 : 0.62,
   });
-  const floorPlane = new THREE.Mesh(floorGeom, floorMat);
-  floorPlane.position.set(center.x, center.y, scene.floorZ - 0.12);
-  floorPlane.receiveShadow = true;
-  floorPlane.renderOrder = -3;
-
-  const floorShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(floorRadius, 64),
-    new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }),
-  );
-  floorShadow.position.set(center.x, center.y, scene.floorZ - 0.04);
-  floorShadow.receiveShadow = true;
-  floorShadow.renderOrder = -2;
-  rootGroup.add(floorPlane, floorShadow);
+  rootGroup.add(contact.object);
+  const outline = new Outline();
+  rootGroup.add(outline.object);
 
   const propsGroup = new THREE.Group();
   const propMeshes = new Map<string, THREE.Mesh>();
   const meshToProp = new Map<THREE.Object3D, DeclaredProp>();
   for (const p of scene.props) {
+    yield;
     const geom = buildPropGeometry(p);
     const mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(p.color),
@@ -358,15 +367,19 @@ export function mountPhysicsScene(
     });
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = p.id;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+    const picture = drawing.makeProp(p);
+    if (picture) {
+      // The plain shape stays what is pointed at and moved, and the thing is drawn in its stead.
+      mat.visible = false;
+      mesh.add(picture);
+    } else mesh.castShadow = mesh.receiveShadow = true;
+    contact.add(mesh);
     const d2r = Math.PI / 180;
     const q = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(p.eulerDeg[0] * d2r, p.eulerDeg[1] * d2r, p.eulerDeg[2] * d2r, "XYZ"),
     );
     const m4 = new THREE.Matrix4().compose(new THREE.Vector3(p.pos[0], p.pos[1], p.pos[2]), q, new THREE.Vector3(1, 1, 1));
-    const e = m4.elements;
-    applyRowMajor3x4(mesh, [e[0]!, e[4]!, e[8]!, e[12]!, e[1]!, e[5]!, e[9]!, e[13]!, e[2]!, e[6]!, e[10]!, e[14]!]);
+    applyRowMajor3x4(mesh, rowsOf(m4));
     propsGroup.add(mesh);
     propMeshes.set(p.id, mesh);
     meshToProp.set(mesh, p);
@@ -417,6 +430,7 @@ export function mountPhysicsScene(
       addPrimitiveMesh(node, prim, fill, wire);
     }
     for (const hull of b.hulls) {
+      yield;
       const geom = buildHullGeometry(hull);
       const mesh = new THREE.Mesh(geom, fill);
       mesh.renderOrder = 4;
@@ -429,6 +443,7 @@ export function mountPhysicsScene(
   }
   for (const p of scene.props) {
     const node = new THREE.Group();
+    applyRowMajor3x4(node, rowsOf(propMeshes.get(p.id)!.matrix));
     const isBad = badLabels.has(p.label);
     const geom = buildPropGeometry(p);
     const mesh = new THREE.Mesh(geom, isBad ? badFill : okFill);
@@ -436,6 +451,7 @@ export function mountPhysicsScene(
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 20), isBad ? badWire : okWire);
     edges.renderOrder = 5;
     node.add(mesh, edges);
+    for (const prim of p.more ?? []) addPrimitiveMesh(node, prim, isBad ? badFill : okFill, isBad ? badWire : okWire);
     collisionGroup.add(node);
     collisionNodes.set(p.id, node);
   }
@@ -446,12 +462,13 @@ export function mountPhysicsScene(
   restGhostGroup.name = "physics-rest-ghost";
   restGhostGroup.visible = false;
   const restGhostMaterials = {
+    // Drawn before the others and seen by nobody: what is behind the ghost's own face is then not shown through it.
+    face: new THREE.MeshBasicMaterial({ transparent: true, colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
     fill: new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.13,
+      opacity: 0.16,
       depthWrite: false,
-      side: THREE.DoubleSide,
     }),
     wire: new THREE.LineBasicMaterial({
       color: 0x7dd3fc,
@@ -489,19 +506,40 @@ export function mountPhysicsScene(
     for (const sIdx of b.solids) solidToBody.set(sIdx, b);
   }
 
+  // The last of what takes long, and with what only the graphics card holds: nothing stops the rest of the way.
+  const setting = kept ?? (yield* drawing.makeSetting(s.renderer, scene.setting, laid));
+  const was = s.physics?.was ?? seenBefore(s);
+  if (setting) rootGroup.add(setting.object);
+  if (s.physics) clearPhysicsScene(s, s.physics, !!kept);
+  const sun = setting?.sun ?? new Sun({ from: [0.48, -0.56, 1.65], color: "#fff4e4", strength: 1.9 }, initialBounds.getCenter(new THREE.Vector3()).toArray());
+  // The arm that comes in to it throws its shadow too, and what is lifted or let fall.
+  sun.cover(initialBounds.clone().expandByScalar(Math.min(700, 200 + room.size * 1.5)));
+  sun.settle();
+  const studio = setting ? [] : studioFloor(s, scene.floorZ, initialBounds);
+  if (setting) {
+    for (const { light } of s.lamps) light.visible = false;
+    s.grid.visible = false;
+    s.scene.environment = setting.around;
+    s.scene.environmentIntensity = setting.fill;
+  } else rootGroup.add(sun.object, ...studio);
+
   s.scene.add(rootGroup);
-  s.physics = {
+  return (s.physics = {
     active: true,
+    coming: true,
     scene,
     floorZ: scene.floorZ,
     moves: new Array<number[] | null>(scene.solidCount).fill(null),
+    drawn: null,
     showCollisions: showCollisions || penetrations.length > 0,
     rootGroup,
-    shadowLight,
-    shadowTarget,
-    prevLampIntensities,
-    floorPlane,
-    floorShadow,
+    was,
+    contact,
+    stale: true,
+    under: null,
+    outline,
+    outlined: null,
+    bodyShapes: new Map(),
     propsGroup,
     propMeshes,
     collisionGroup,
@@ -520,10 +558,71 @@ export function mountPhysicsScene(
     lastGrabLine: null,
     solidToBody,
     meshToProp,
-  };
-  showPart(s);
-  if (!preserveCamera) framePhysicsScene(s);
-  s.redraw();
+    leans: null,
+    clock: 0,
+    drawing,
+    setting,
+    sun,
+    laid,
+    along: studio,
+  });
+}
+
+const seenBefore = (s: State): Before => ({
+  lamps: s.lamps.map(({ light }) => ({ light, intensity: light.intensity, visible: light.visible })),
+  environment: s.scene.environment,
+  environmentIntensity: s.scene.environmentIntensity,
+  grid: s.grid.visible,
+  eye: {
+    at: activeCamera(s).position.clone(),
+    target: s.controls.target.clone(),
+    fov: s.camera.fov,
+    near: s.camera.near,
+    far: s.camera.far,
+    fitted: s.fitted,
+    farthest: s.controls.maxDistance,
+    lowest: s.controls.maxPolarAngle,
+  },
+});
+
+/** The studio's floor: a matte disk under the view's own grid, and the lamps turned down for the light that throws shadows on it. */
+function studioFloor(s: State, floorZ: number, bounds: THREE.Box3): THREE.Object3D[] {
+  const center = bounds.getCenter(new THREE.Vector3());
+  const extent = bounds.getSize(new THREE.Vector3());
+  const span = Math.max(160, Math.max(extent.x, extent.y, extent.z) * 0.95);
+  const [hemi, key, rim] = s.lamps.map(({ light }) => light);
+  if (hemi) hemi.intensity *= 1.18;
+  if (key) key.intensity *= 0.48;
+  if (rim) rim.intensity *= 1.25;
+  const radius = Math.max(460, span * 2.2);
+  const disk = new THREE.RingGeometry(0, radius, 64, 12);
+  // It fades out before it ends, or its rim is a horizon.
+  const out = disk.getAttribute("position");
+  const shade = Array.from({ length: out.count }, (_, i) => [1, 1, 1, 1 - THREE.MathUtils.smoothstep(Math.hypot(out.getX(i), out.getY(i)) / radius, 0.45, 1)]);
+  disk.setAttribute("color", new THREE.Float32BufferAttribute(shade.flat(), 4));
+  const floor = new THREE.Mesh(disk, new THREE.MeshStandardMaterial({ color: 0x1c2129, vertexColors: true, roughness: 0.94, metalness: 0.02, transparent: true, opacity: 0.78, depthWrite: false }));
+  floor.position.set(center.x, center.y, floorZ - 0.12);
+  floor.renderOrder = -3;
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(radius, 64), new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }));
+  shadow.position.set(center.x, center.y, floorZ - 0.04);
+  shadow.renderOrder = -2;
+  floor.receiveShadow = shadow.receiveShadow = true;
+  return [floor, shadow];
+}
+
+/** How wide the view opens in a place, degrees: wider than on the part alone, so that the room round it is seen too. */
+const PLACE_FOV = 38;
+/** Nothing in a place is nearer to the eye than this share of the way to what it looks at, nor farther than its backdrop, mm. */
+const NEAREST = 0.02;
+const FARTHEST = 30000;
+/** How far off a place can be looked at from, mm: from inside the room. */
+const BACK_OFF = 2600;
+
+/** From where a place is first looked at: standing before it a little to the right, and higher over what is flat. */
+function standingIn({ turn }: SettingView, { hx, hy, tall }: { hx: number; hy: number; tall: number }): [number, number, number] {
+  const flat = Math.min(1, Math.max(0, 1 - tall / Math.max(hx, hy)));
+  const from = new THREE.Vector3(0.42, -1, 0.3 + flat * 0.2).applyAxisAngle(new THREE.Vector3(0, 0, 1), (turn * Math.PI) / 180);
+  return [from.x, from.y, from.z];
 }
 
 function expandBoxByCorners(target: THREE.Box3, src: THREE.Box3, mapCorner: (v: THREE.Vector3) => void) {
@@ -549,9 +648,27 @@ export function framePhysicsScene(s: State, from?: [number, number, number]) {
   const box = computePhysicsBounds(s, p.scene, p.moves, p.propMeshes);
   if (box.isEmpty()) return;
   const size = box.getSize(new THREE.Vector3());
-  const pad = Math.max(12, Math.max(size.x, size.y, size.z) * 0.14);
-  box.expandByScalar(pad);
+  const most = Math.max(size.x, size.y, size.z);
+  s.camera.fov = p.setting ? PLACE_FOV : CAMERA_FOV;
+  if (p.setting) {
+    // Room about it for the place to be seen, more of it over the part than under; and a small part is seen among things of their own size, not alone.
+    box.expandByScalar(Math.max(most * 0.24, (130 - most) * 0.38));
+    box.max.z += most * 0.16 + 14;
+  } else box.expandByScalar(Math.max(8, most * 0.09));
   frameBox(s, box, from ?? lookedFrom(s));
+}
+
+/** Keep the eye in the place: over the surface, inside the room, and its view as deep as the backdrop is far. */
+function keepIn(s: State, p: PhysicsVisualState) {
+  const { controls, camera } = s;
+  const away = camera.position.distanceTo(controls.target);
+  controls.maxDistance = BACK_OFF;
+  controls.maxPolarAngle = Math.acos(Math.max(-1, Math.min(0.99, (p.floorZ + 6 - controls.target.z) / Math.max(1, away))));
+  const near = Math.max(0.1, away * NEAREST);
+  if (s.ortho || (Math.abs(camera.near / near - 1) < 0.1 && camera.far === FARTHEST)) return;
+  camera.near = near;
+  camera.far = FARTHEST;
+  camera.updateProjectionMatrix();
 }
 
 /** Update collision-overlay highlighting dynamically when switching poses or checking overlaps. */
@@ -615,33 +732,37 @@ function updatePhysicsDropGuide(s: State, p: PhysicsVisualState, line: GrabLine 
     if (prop) probeTopZ += Math.max(prop.size[0] ?? 8, prop.size[1] ?? 8);
   }
 
-  let hitSurface: Vec3 | null = null;
-  let hitFixed = false;
-  if (s.shown) {
-    _downRay.set(new THREE.Vector3(refX, refY, probeTopZ + 3), _downDir);
-    _downRay.near = 0;
-    _downRay.far = Math.max(50, probeTopZ - p.floorZ + 40);
-    const hits = seen(s, _downRay, s.shown.mesh);
-    for (const h of hits) {
-      if (h.faceIndex === undefined || h.faceIndex === null) continue;
-      const grp = faceForTriangle(s.shown.groups, h.faceIndex);
-      if (!grp || heldSolids.has(grp.body)) continue;
-      hitSurface = [h.point.x, h.point.y, h.point.z];
-      hitFixed = true;
-      break;
-    }
-  }
+  _downRay.set(new THREE.Vector3(refX, refY, probeTopZ + 3), _downDir);
+  _downRay.near = 0;
+  _downRay.far = Math.max(50, probeTopZ - p.floorZ + 40);
+  // What it would come down on is the part, or a thing that stands by it, whichever is met first.
+  const onPart = s.shown
+    ? seen(s, _downRay, s.shown.mesh).find(({ faceIndex }) => {
+        const grp = faceIndex == null ? null : faceForTriangle(s.shown!.groups, faceIndex);
+        return grp && !heldSolids.has(grp.body);
+      })
+    : undefined;
+  const others = [...p.propMeshes].filter(([id]) => id !== line.bodyId).map(([, mesh]) => mesh);
+  const onThing = _downRay.intersectObjects(others, false)[0];
+  const met = onThing && (!onPart || onThing.distance < onPart.distance) ? onThing : onPart;
+  const hitSurface: Vec3 | null = met ? met.point.toArray() : null;
 
   // Anchor the plumb line cleanly at the held point if above the surface, otherwise at the top crown above the surface.
   const targetZ = hitSurface ? hitSurface[2] : p.floorZ;
   const lineStartZ = line.anchorMm[2] > targetZ + 2 ? line.anchorMm[2] : probeTopZ;
-  updateDropPlumbGuide(p.gizmoRig, [refX, refY, lineStartZ], hitSurface, p.floorZ, hitFixed);
+  updateDropPlumbGuide(p.gizmoRig, [refX, refY, lineStartZ], hitSurface, p.floorZ);
 }
 
-export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot) {
+export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot, drawn: () => void) {
   const p = s.physics;
   if (!p?.active) return;
+  if (snap.placed) {
+    p.fading = asItWas(s, p);
+  }
   p.moves = snap.solidMoves;
+  p.clock = snap.simTimeS;
+  p.leans = snap.surface?.move ?? null;
+  p.drawn = drawn;
   p.lastGrabLine = snap.grabLine;
 
   // Update CAD collision debug hulls using each body's relative transform from build frame.
@@ -662,11 +783,44 @@ export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot) {
     if (cNode) applyRowMajor3x4(cNode, m);
   });
 
+  p.stale = true;
   showPart(s);
   updateGrabLineAndGizmo(s, p, snap.grabLine);
   updatePhysicsDropGuide(s, p, snap.grabLine);
   updateRestPoseGhost(s, p, snap.grabLine);
+  showMoving(s, snap);
   s.redraw();
+}
+
+/** How long what was put elsewhere takes to be gone from where it was and there where it is, ms. */
+const FADES = 260;
+
+/** A picture over the view of all as it is drawn now, which goes away once the view has another: what is put elsewhere fades from the one place into the other, and what stays where it is shows none of it. */
+function asItWas(s: State, p: PhysicsVisualState): Fading | null {
+  const { domElement } = s.renderer;
+  if (p.coming || !domElement.parentElement) return null;
+  p.fading?.picture.remove();
+  const picture = document.createElement("canvas");
+  [picture.width, picture.height] = [domElement.width, domElement.height];
+  // What the view was drawn with last is not kept for anyone to read.
+  s.renderer.render(s.scene, activeCamera(s));
+  picture.getContext("2d")!.drawImage(domElement, 0, 0);
+  picture.setAttribute("aria-hidden", "true");
+  picture.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+  domElement.after(picture);
+  return { picture, since: null };
+}
+
+/** Takes that a little farther; true while there is some of it left. */
+function fade(p: PhysicsVisualState, now: number): boolean {
+  if (!p.fading) return false;
+  p.fading.since ??= now;
+  const left = 1 - (now - p.fading.since) / FADES;
+  p.fading.picture.style.opacity = `${left * left * (3 - 2 * left)}`;
+  if (left > 0) return true;
+  p.fading.picture.remove();
+  p.fading = null;
+  return false;
 }
 
 function restGhostSolidSet(body: CompiledBody): Set<number> {
@@ -691,19 +845,14 @@ function clearRestGhostCache(p: PhysicsVisualState) {
   p.restGhostGroup.visible = false;
 }
 
-function buildRestGhostNode(
-  s: State,
-  body: CompiledBody,
-  fillMat: THREE.MeshBasicMaterial,
-  wireMat: THREE.LineBasicMaterial,
-): THREE.Group | null {
+/** The part of the shown mesh that is these solids, at rest, as a shape of its own. */
+function shapeOf(s: State, targetSolids: ReadonlySet<number>): THREE.BufferGeometry | null {
   const view = s.shown;
   if (!view) return null;
   const pos = view.mesh.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
   const idx = view.mesh.geometry.getIndex();
   if (!pos || !idx) return null;
 
-  const targetSolids = restGhostSolidSet(body);
   let totalIndices = 0;
   const matchedGroups = [];
   for (const g of view.groups) {
@@ -745,15 +894,22 @@ function buildRestGhostNode(
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.BufferAttribute(outPos, 3));
   geom.setIndex(new THREE.BufferAttribute(outIdx, 1));
+  return geom;
+}
 
+function buildRestGhostNode(
+  s: State,
+  body: CompiledBody,
+  { face, fill, wire }: PhysicsVisualState["restGhostMaterials"],
+): THREE.Group | null {
+  const geom = shapeOf(s, restGhostSolidSet(body));
+  if (!geom) return null;
   const node = new THREE.Group();
   node.name = `physics-rest-ghost-${body.id}`;
   applyRowMajor3x4(node, IDENTITY);
-  const mesh = new THREE.Mesh(geom, fillMat);
-  mesh.renderOrder = 3;
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 28), wireMat);
-  edges.renderOrder = 4;
-  node.add(mesh, edges);
+  const layers = [new THREE.Mesh(geom, face), new THREE.Mesh(geom, fill), new THREE.LineSegments(new THREE.EdgesGeometry(geom, 28), wire)];
+  layers.forEach((o, i) => (o.renderOrder = 3 + i));
+  node.add(...layers);
   return node;
 }
 
@@ -791,7 +947,7 @@ function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | n
 
   let node = p.restGhostCache.get(body.id);
   if (!node) {
-    const built = buildRestGhostNode(s, body, p.restGhostMaterials.fill, p.restGhostMaterials.wire);
+    const built = buildRestGhostNode(s, body, p.restGhostMaterials);
     if (!built) {
       p.restGhostGroup.visible = false;
       p.restGhostBodyId = null;
@@ -850,11 +1006,80 @@ function updateGrabLineAndGizmo(s: State, p: PhysicsVisualState, line: GrabLine 
   p.grabTargetDot.position.set(line.targetMm[0], line.targetMm[1], line.targetMm[2]);
 }
 
-/** Keep screen-space gizmo scale accurate on every camera orbit/zoom render frame. */
-export function syncPhysicsOverlayScale(s: State, viewportHeightPx: number) {
+/** Have the part darken what it stands on, as it is drawn now. */
+function standOn({ shown }: State, p: PhysicsVisualState) {
+  if (!shown || shown === p.under?.view) return;
+  if (p.under) {
+    // Drawn finer than it was, or anew: what was worked out by its shapes is a little beside them now.
+    forgetShapes(p);
+  }
+  p.under?.out();
+  p.under = { view: shown, out: p.contact.add(shown.mesh, { inject: (shader) => injectBodyXform(shader, shown.xform, false) }) };
+  p.stale = true;
+}
+
+/** Before each frame is drawn: what goes by the camera, and what moves of itself. True asks for another frame. */
+export function tickPhysics(s: State, viewportHeightPx: number, now: number): boolean {
   const p = s.physics;
-  if (!p?.active || !p.gizmoRig.gizmoGroup.visible) return;
-  scalePhysicsGizmo(p.gizmoRig, s, viewportHeightPx);
+  if (!p?.active) return false;
+  if (p.gizmoRig.gizmoGroup.visible) scalePhysicsGizmo(p.gizmoRig, s, viewportHeightPx);
+  const goes = !!p.moving && follow(s, p.moving);
+  if (p.setting) keepIn(s, p);
+  activeCamera(s).updateMatrixWorld();
+  standOn(s, p);
+  if (p.stale) {
+    p.propsGroup.updateMatrixWorld();
+    p.contact.draw(s.renderer);
+    p.stale = false;
+  }
+  p.outline.draw(s.renderer, activeCamera(s));
+  p.drawn?.();
+  p.drawn = null;
+  return fade(p, now) || goes;
+}
+
+/** A body's own shape as it is drawn, at rest. */
+function bodyShape(s: State, p: PhysicsVisualState, { id, solids }: CompiledBody): THREE.BufferGeometry | null {
+  const shape = p.bodyShapes.get(id) ?? shapeOf(s, new Set(solids));
+  if (shape) p.bodyShapes.set(id, shape);
+  return shape;
+}
+
+function forgetShapes(p: PhysicsVisualState) {
+  for (const shape of p.bodyShapes.values()) shape.dispose();
+  p.bodyShapes.clear();
+}
+
+/** What a prop is drawn with. */
+function drawnOfProp(prop: THREE.Mesh): THREE.Mesh[] {
+  return [...((prop.material as THREE.Material).visible ? [prop] : []), ...prop.children.flatMap(meshesOf)];
+}
+
+/** What `object` is made of, but for the soft dark under it, which is a drawing on the floor. */
+function meshesOf(object: THREE.Object3D): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  object.traverse((o) => o instanceof THREE.Mesh && !(o.material instanceof THREE.ShaderMaterial) && out.push(o));
+  return out;
+}
+
+/** Draw a line round a body or a prop that can be moved, by its id; null takes it away. */
+export function outlinePhysicsTarget(s: State, id: string | null) {
+  const p = s.physics;
+  if (!p?.active || p.outlined === id) return;
+  p.outlined = id;
+  const prop = id === null ? undefined : p.propMeshes.get(id);
+  const body = p.scene.bodies.find((b) => b.id === id);
+  if (prop) p.outline.show(drawnOfProp(prop).map((m) => ({ shape: m.geometry, at: () => m.matrixWorld })));
+  else if (body?.solids.length) {
+    const shape = bodyShape(s, p, body);
+    const at = new THREE.Matrix4();
+    const placed = () => {
+      const m = p.moves[body.solids[0]!];
+      return m ? matrixOf(m, at) : at.identity();
+    };
+    p.outline.show(shape ? [{ shape, at: placed }] : []);
+  } else p.outline.show([]);
+  s.redraw();
 }
 
 export function setPhysicsCollisionsVisible(s: State, visible: boolean) {
@@ -864,26 +1089,42 @@ export function setPhysicsCollisionsVisible(s: State, visible: boolean) {
   s.redraw();
 }
 
+/** Take what Try it drew out of the scene, but for the place where that is `kept` for what is mounted next. */
+function clearPhysicsScene(s: State, p: PhysicsVisualState, kept = false) {
+  comeBack(s);
+  if (!p.setting) p.sun.dispose();
+  else if (!kept) p.setting.dispose();
+  p.contact.dispose();
+  p.outline.dispose();
+  p.fading?.picture.remove();
+  forgetShapes(p);
+  s.scene.remove(p.rootGroup);
+  disposeAll(p.rootGroup);
+  for (const m of [...Object.values(p.collisionMaterials), ...Object.values(p.restGhostMaterials)]) m.dispose();
+  p.restGhostCache.clear();
+  s.physics = null;
+  for (const { light, intensity, visible } of p.was.lamps) Object.assign(light, { intensity, visible });
+  s.scene.environment = p.was.environment;
+  s.scene.environmentIntensity = p.was.environmentIntensity;
+  s.grid.visible = p.was.grid;
+}
+
+/** Leave Try it, and look at the part again as it was looked at before. */
 export function disposePhysicsScene(s: State) {
   const p = s.physics;
   if (!p) return;
-  for (const prev of p.prevLampIntensities) {
-    prev.light.intensity = prev.intensity;
-  }
-  p.shadowLight.shadow.map?.dispose();
-  s.scene.remove(p.rootGroup);
-  disposeGroup(p.rootGroup);
-  const { okFill, okWire, fixedFill, fixedWire, badFill, badWire } = p.collisionMaterials;
-  okFill.dispose();
-  okWire.dispose();
-  fixedFill.dispose();
-  fixedWire.dispose();
-  badFill.dispose();
-  badWire.dispose();
-  p.restGhostMaterials.fill.dispose();
-  p.restGhostMaterials.wire.dispose();
-  p.restGhostCache.clear();
-  s.physics = null;
+  clearPhysicsScene(s, p);
+  const { at, target, fov, near, far, fitted, farthest, lowest } = p.was.eye;
+  s.controls.maxDistance = farthest;
+  s.controls.maxPolarAngle = lowest;
+  s.flight = null;
+  for (const cam of [s.camera, activeCamera(s)]) cam.position.copy(at);
+  s.controls.target.copy(target);
+  Object.assign(s.camera, { fov, near, far });
+  s.camera.updateProjectionMatrix();
+  syncOrthoCamera(s);
+  s.controls.update();
+  s.fitted = fitted;
   showPart(s);
   s.redraw();
 }

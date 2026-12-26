@@ -462,6 +462,7 @@ builtins.couple = physics.couple
 builtins.contact_pair = physics.contact_pair
 builtins.prop = physics.prop
 builtins.trial = physics.trial
+builtins.readout = physics.readout
 builtins.spawn_pose = physics.spawn_pose
 builtins.physics_scene = physics.physics_scene
 builtins.col_box = physics.col_box
@@ -627,43 +628,6 @@ for mine_ids, over_ids in snaps_leaf_pairs:
                 a, b = held_of[k], held_of[j]
                 snapped_pairs.add((min(a, b), max(a, b)))
 
-def bought_group_of(leaf):
-    grp = poses.one_piece_of(leaf, root)
-    if grp is None:
-        return None
-    val = poses.mark_of(grp, "bought")
-    return grp if (val is True or val == "after") else None
-
-
-groups = [bought_group_of(leaf) if bought[k] else poses.one_piece_of(leaf, root) for k, (_, leaf) in enumerate(step_solids)]
-piece_ids = {}
-piece_of = [
-    piece_ids.setdefault(
-        (("bought-group", id(groups[k])) if groups[k] is not None else ("bought", id(step_solids[k][1])))
-        if bought[k]
-        else (id(groups[k]) if groups[k] is not None else ("solid", k)),
-        len(piece_ids),
-    )
-    for k in held
-]
-solid_names = [poses.path_of(groups[k], root) if groups[k] is not None else step_solids[k][0] for k in held]
-bought_count = sum(bought)
-pip_groups = [None if bought[k] else poses.print_in_place_of(leaf, root) for k, (_, leaf) in enumerate(step_solids)]
-pip_by_id = {}
-pip_list = []
-for h in range(len(held) - bought_count):
-    grp = pip_groups[held[h]]
-    if grp is None:
-        continue
-    gid = id(grp)
-    entry = pip_by_id.get(gid)
-    if entry is None:
-        entry = {"name": poses.path_of(grp, root), "solids": []}
-        pip_by_id[gid] = entry
-        pip_list.append(entry)
-    entry["solids"].append(h)
-
-
 bought_in = set()
 for k, (_, leaf) in enumerate(step_solids):
     node = leaf if bought[k] else None
@@ -712,6 +676,54 @@ def bought_of_group(node):
                 yield from bought_of_group(kid)
     else:
         yield node
+
+
+bought_whole = list(purchases(root))
+# The solids of one bought thing that have no names of their own are one piece: a driver's frame and its magnet are one
+# driver, not two. Those that have, a phone's body and its screen, are listed each by its own.
+name_of = {id(leaf): name for name, leaf in step_solids}
+unnamed_in = {}
+for thing in bought_whole:
+    drawn = [id(leaf) for leaf in poses.leaves(thing) if id(leaf) in bought_in]
+    if len(drawn) > 1 and len({name_of[k] for k in drawn}) == 1:
+        unnamed_in.update((k, thing) for k in drawn)
+
+
+def bought_group_of(leaf):
+    grp = poses.one_piece_of(leaf, root)
+    if grp is None:
+        return unnamed_in.get(id(leaf))
+    val = poses.mark_of(grp, "bought")
+    return grp if (val is True or val == "after") else None
+
+
+groups = [bought_group_of(leaf) if bought[k] else poses.one_piece_of(leaf, root) for k, (_, leaf) in enumerate(step_solids)]
+piece_ids = {}
+piece_of = [
+    piece_ids.setdefault(
+        (("bought-group", id(groups[k])) if groups[k] is not None else ("bought", id(step_solids[k][1])))
+        if bought[k]
+        else (id(groups[k]) if groups[k] is not None else ("solid", k)),
+        len(piece_ids),
+    )
+    for k in held
+]
+solid_names = [poses.path_of(groups[k], root) if groups[k] is not None else step_solids[k][0] for k in held]
+bought_count = sum(bought)
+pip_groups = [None if bought[k] else poses.print_in_place_of(leaf, root) for k, (_, leaf) in enumerate(step_solids)]
+pip_by_id = {}
+pip_list = []
+for h in range(len(held) - bought_count):
+    grp = pip_groups[held[h]]
+    if grp is None:
+        continue
+    gid = id(grp)
+    entry = pip_by_id.get(gid)
+    if entry is None:
+        entry = {"name": poses.path_of(grp, root), "solids": []}
+        pip_by_id[gid] = entry
+        pip_list.append(entry)
+    entry["solids"].append(h)
 
 
 def _clean_specs(raw):
@@ -784,7 +796,6 @@ def listed(node):
     return item
 
 
-bought_whole = list(purchases(root))
 marked = [listed(thing) for thing in bought_whole]
 # Which of `marked` each bought leaf is of.
 marked_of = {id(leaf): i for i, thing in enumerate(bought_whole) for leaf in poses.leaves(thing)}
@@ -1068,6 +1079,7 @@ physics_meta = physics.collect(
     set(fixed_solids),
     scope,
     say_warning,
+    called=getattr(root, "label", "") or "",
 )
 if physics_meta:
     said_made["physics"] = physics_meta

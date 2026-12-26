@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { block, broken, py } from "../src/cad/build123d/programs.testing";
 import { entryText } from "../src/shared/unzip.testing";
 import { mcp } from "./mcp";
-import { BRAND, inspector, interceptEvents, models, onTheDesktop, open as openPage, program, screenAt, seed, test, viewportTools, withoutWebGL, write } from "./page";
+import { BRAND, explodeSlider, inspector, interceptEvents, models, onTheDesktop, open as openPage, program, screenAt, seed, test, viewportTools, withoutWebGL, write } from "./page";
 
 /** The app's name as it shows, and its id. */
 const { name: NAME, id: ID } = BRAND;
@@ -122,10 +122,7 @@ test("a menu stays in the window and over the model at a window 680 px high (150
   await expect(last).toBeInViewport();
   await page.keyboard.press("Escape");
 
-  const { toolbar, more } = viewportTools(page);
-  const capture = toolbar.getByRole("button", { name: "Capture", exact: true });
-  if (await capture.isVisible()) await capture.click();
-  else await more.click();
+  await viewportTools(page).more.click();
   await expect(panel.getByRole("button", { name: /^Orbit clip/ })).toBeVisible();
   const [over, under] = [(await panel.boundingBox())!, (await page.getByRole("main").boundingBox())!];
   expect(over.x >= under.x && over.x + over.width <= under.x + under.width, "Capture's menu inside the model").toBe(true);
@@ -1022,7 +1019,7 @@ test("the orbit clip looks down on the part from one height, whatever the view i
     await settle(page);
     const before = await where();
     await page.evaluate(() => ((window as any).__clipFrames = []));
-    await page.getByTitle("Save a picture or a short clip of the model alone — no panels, no conversation").click();
+    await viewportTools(page).more.click();
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: /^Orbit clip/ }).click();
     // The canvas alone meanwhile: drawn in software, the page over it, blurred anew each frame, costs several times the clip.
@@ -1177,17 +1174,14 @@ const ASSEMBLY = boxed();
 test("an assembly gets an explode slider in the toolbar that pulls the pieces apart without a render", async ({ page }) => {
   const id = await seed(page, PLATE);
   await open(page, id);
-  await expect(page.getByRole("slider", { name: "explode" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Explode" })).toHaveCount(0);
 
   const pulled: string[] = [];
   page.on("request", (r) => r.url().includes("explode=1") && pulled.push(r.url()));
   // Written as a tool over MCP writes it, while the page holds the document: the pieces come with the version, the
-  // pieces' moves asked for only once the slider moves.
+  // pieces' moves asked for only once Explode is pressed.
   expect((await write(page, id, ASSEMBLY, { label: "write assembly" })).ok).toBe(true);
   await expect(line(page)).toHaveText(/40 × 30 × 23 mm .* 2 pieces/);
-  await expect(page.getByText("2 pieces · view", { exact: true })).toBeVisible();
-  expect(pulled).toEqual([]);
-  const slider = page.getByRole("slider", { name: "explode", exact: true });
   // How tall the part is, and its feature lines: the lines go with the pieces.
   const height = () =>
     page.evaluate(() => {
@@ -1199,10 +1193,16 @@ test("an assembly gets an explode slider in the toolbar that pulls the pieces ap
       return [span(s.shown.mesh.geometry), span(s.shown.edges.geometry)];
     });
   expect(await height()).toEqual([23, 23]);
+  expect(pulled).toEqual([]);
+  // Two thirds of the way at the first press, the pieces counted beside the slider.
+  const slider = await explodeSlider(page);
+  await expect(page.getByText("2 pieces", { exact: true })).toBeVisible();
+  await expect.poll(height).toEqual([56, 56]);
   await slider.fill("100");
   await expect.poll(height).toEqual([73, 73]);
   expect(pulled).toHaveLength(1);
-  await slider.fill("0");
+  await page.getByRole("button", { name: "Explode", exact: true }).click();
+  await expect(slider).toHaveCount(0);
   await expect.poll(height).toEqual([23, 23]);
   // The toolbar is the only explode control: the parameter stays off the panel.
   await expect(inspector(page).locator("#param-explode")).toHaveCount(0);
@@ -1245,7 +1245,7 @@ test("with the Hardware switch on, Explode pulls the hardware apart with the pie
   // The screw stands 8 mm on the lid…
   await expect.poll(() => top(page)).toBe(31);
   // …and comes off twice as far as the lid does.
-  await page.getByRole("slider", { name: "explode", exact: true }).fill("100");
+  await (await explodeSlider(page)).fill("100");
   await expect.poll(() => top(page)).toBe(131);
   // The toolbar is the only hardware control: the switch stays off the panel.
   await expect(inspector(page).locator("#param-hardware")).toHaveCount(0);
@@ -2242,7 +2242,7 @@ test.describe("on a small touch screen", () => {
     await expect(render).toHaveCount(0);
 
     await views.getByRole("tab", { name: "Model" }).click();
-    const tools = page.getByRole("toolbar", { name: "Viewport tools" }).getByRole("radio");
+    const tools = page.getByRole("radiogroup", { name: "What a click does" }).getByRole("radio");
     await expect(tools).toHaveCount(3);
     for (const b of await tools.all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(40);
   });
@@ -2410,7 +2410,7 @@ test("scrubbing Explode auto-frames an untouched camera and returns to rest, whi
     });
 
   const rest = await camera();
-  const slider = page.getByRole("slider", { name: "explode", exact: true });
+  const slider = await explodeSlider(page);
   await slider.fill("100");
   await expect.poll(() => top(page)).toBe(73);
   const apart = await camera();
@@ -2465,14 +2465,9 @@ test("a translucent cover renders front-face culled until Section turns on, swit
   await expect.poll(async () => (await sides()).clear).toBe(0);
 
   // Finishes mode: opaque body gets crease glint, translucent glass cover does not, and stays FrontSide.
-  const { toolbar, more, panel } = viewportTools(page);
-  const finishes = toolbar.getByRole("button", { name: "Finishes", exact: true });
-  if (await finishes.isVisible()) await finishes.click();
-  else {
-    await more.click();
-    await panel.getByRole("button", { name: /^Finishes/ }).click();
-    await page.keyboard.press("Escape");
-  }
+  const { more, panel } = viewportTools(page);
+  await more.click();
+  await panel.getByRole("button", { name: /^Finishes/ }).click();
   await expect.poll(async () => (await sides()).opaqueKey).toBe("cad-finish-crease");
   const fin = await sides();
   expect(fin.clear).toBe(0);

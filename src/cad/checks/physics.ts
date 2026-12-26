@@ -2,12 +2,12 @@ import { z } from "zod";
 import { builtDoc, type Doc, OK, rebuild, refused, type Result } from "../../commands/commands";
 import { compilePhysicsScene } from "../physics/compile";
 import { checkInitialPenetrations, runHeadlessTrials } from "../physics/nodeRunner";
-import type { PhysicsTrialReport } from "../physics/types";
+import type { PhysicsTrialReport, TrialAction } from "../physics/types";
 
 /**
  * Advisory `check_physics` MCP command: compiles the build's physics scene
  * (exact OCCT mass/inertia + analytical/authored/CoACD collisions) to MJCF and
- * runs declared `trial(...)` cases (or a default gravity settle check) using
+ * runs declared `trial(...)` cases (or those worked out from the part) using
  * headless MuJoCo 4.2 WASM — identical to the interactive `Try it` viewport.
  */
 
@@ -15,11 +15,14 @@ const CHECK_PHYSICS_SCHEMA = z.object({
   trial: z.string().optional().describe("trial name; default all"),
 });
 
+/** The actions that end in a knock, whose force is no measure of the part (types.ts `peakContactForceN`). */
+const KNOCKS: ReadonlySet<TrialAction> = new Set(["drop", "bump"]);
+
 function formatReport(r: PhysicsTrialReport): string[] {
   const verdict = r.passed === null ? "observed" : r.passed ? "pass" : "FAIL";
-  const lines: string[] = [`[${r.name}] (${r.action}) — ${verdict}`];
+  const lines: string[] = [`[${r.name}] (${r.action}) — ${verdict}. ${r.said}`];
   lines.push(
-    `- Tilt: peak ${r.peakTiltDeg.toFixed(1)}°, final ${r.finalTiltDeg.toFixed(1)}°${r.tippedOver ? " (tipped over)" : " (recovered)"} · max displacement ${r.maxDisplacementMm.toFixed(1)} mm · drop ${r.finalDropMm.toFixed(1)} mm · peak contact ${r.peakContactForceN.toFixed(2)} N`,
+    `- Tilt: peak ${r.peakTiltDeg.toFixed(1)}°, final ${r.finalTiltDeg.toFixed(1)}°${r.tippedOver ? " (tipped over)" : " (recovered)"} · max displacement ${r.maxDisplacementMm.toFixed(1)} mm · drop ${r.finalDropMm.toFixed(1)} mm · hardest pressed at one point ${r.peakContactForceN.toFixed(2)} N${KNOCKS.has(r.action) ? " (a knock: the solver's own stiffness, not a force the part feels)" : ""}`,
   );
   if (r.jointMin !== null && r.jointMax !== null && r.jointFinal !== null) {
     const obsPart =
@@ -31,7 +34,7 @@ function formatReport(r: PhysicsTrialReport): string[] {
       `- Joint travel: min ${r.jointMin.toFixed(1)}, max ${r.jointMax.toFixed(1)}, final ${r.jointFinal.toFixed(1)}${obsPart}${stallPart}`,
     );
   }
-  if (r.retainedProps !== null) {
+  if (r.totalProps) {
     lines.push(`- Retained props: ${r.retainedProps}/${r.totalProps}`);
   }
   for (const n of r.notes) lines.push(`- Note: ${n}`);
@@ -40,7 +43,7 @@ function formatReport(r: PhysicsTrialReport): string[] {
 
 export const CHECK_PHYSICS = {
   schema: CHECK_PHYSICS_SCHEMA,
-  description: "Run MuJoCo rigid-body physics trials (drop, push, pull, press, turn, drive); reports tilt, retention, travel, coupling, and overlaps.",
+  description: "Run MuJoCo rigid-body physics trials (drop, lift, push, pull, bump, tilt, slide, shake, spin, press, turn, drive); reports tilt, retention, travel, coupling, and overlaps.",
   readOnly: true,
   run: async (p: Doc, a: { trial?: string }): Promise<Result> => {
     const s = await builtDoc(p);

@@ -22,14 +22,14 @@ const asked = async (id: string, query: string) => {
 };
 
 describe.skipIf(!!cannotRender())("the request route", () => {
-  it("answers Fix's words with the prompt that sends them, refuses in the prompt's sentence once there is nothing to fix, and knows only its requests", async () => {
+  it("answers Fix's words with the prompt that sends them, refuses in the prompt's sentence once there is nothing to fix, takes what was said with one, and knows only its requests", async () => {
     const s = await getSession(`request-route-${Date.now()}`);
     // Two warnings of the program's own.
     await mutateCode(s, () => py(`echo("WARNING: the lid is loose")\necho("WARNING: the hinge is weak")\nshow(${block(10)})`), "two warnings");
     expect(await asked(s.id, "for=fix")).toEqual([200, { ok: true, prompt: "fix", text: expect.stringMatching(/^Fix all 2 problems the checks flag on version #1:\n- [^\n]+\n- [^\n]+$/) }]);
     await mutateCode(s, () => py(`show(${block(10)})`), "one cube");
     expect(await asked(s.id, "for=fix")).toEqual([409, { ok: false, prompt: "fix", error: NOTHING_TO_FIX }]);
-    expect(await asked(s.id, "for=adversarial-review")).toEqual([400, { ok: false, error: "for is one of fix, shop, ams" }]);
+    expect(await asked(s.id, "for=adversarial-review")).toEqual([400, { ok: false, error: "for is one of fix, shop, ams, try, safety" }]);
     expect(await asked(`request-route-none-${Date.now()}`, "for=fix")).toEqual([404, { ok: false, error: "no such document" }]);
   });
 });

@@ -27,6 +27,19 @@ export function quatMul(a: readonly [number, number, number, number], b: readonl
   ];
 }
 
+/** Rotate vector `v` by unit quaternion `q = [w, x, y, z]`. */
+export function rotateVecByQuat(q: Quat4, v: Vec3): Vec3 {
+  const [w, x, y, z] = q;
+  const tx = 2 * (y * v[2] - z * v[1]);
+  const ty = 2 * (z * v[0] - x * v[2]);
+  const tz = 2 * (x * v[1] - y * v[0]);
+  return [
+    v[0] + w * tx + (y * tz - z * ty),
+    v[1] + w * ty + (z * tx - x * tz),
+    v[2] + w * tz + (x * ty - y * tx),
+  ];
+}
+
 export function axisAngleToQuat(axis: Vec3, angleRad: number): Quat4 {
   const L = Math.hypot(axis[0], axis[1], axis[2]);
   if (L < 1e-12 || Math.abs(angleRad) < 1e-12) return [1, 0, 0, 0];
@@ -132,7 +145,7 @@ function tensorFromPrincipal(diag: Vec3, q: Quat4): number[] {
 }
 
 /** Cyclic Jacobi eigendecomposition for a symmetric 3x3 matrix (row-major 9-array). */
-function eigenSymmetric3x3(mat: readonly number[]): { values: Vec3; vectors: number[] } {
+export function eigenSymmetric3x3(mat: readonly number[]): { values: Vec3; vectors: number[] } {
   const A = [...mat];
   const V = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const pairs: ReadonlyArray<[number, number]> = [

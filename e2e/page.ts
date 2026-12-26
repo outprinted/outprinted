@@ -81,6 +81,15 @@ export async function onTheDesktop(page: Page) {
   await page.route("**/api/mcp-door", (route) => (route.request().method() === "GET" ? route.fulfill({ json: { outside: false, setup: { asked: true, agent: true, tools: false } } }) : route.fallback()));
 }
 
+/** The page with Labs on, as the person has it from Settings: Try it and Stress test are among the tabs. */
+export async function labsOn(page: Page) {
+  await page.route("**/api/mcp-door", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...((await response.json()) as object), labs: true } });
+  });
+}
+
 /** main.py as the project has it now, unbuilt work included: what the Files tab opens. */
 export const program = async (page: Page, id: string) => (await page.request.get(`/api/session/${id}/file?path=main.py`)).text();
 
@@ -137,6 +146,13 @@ export function viewportTools(page: Page) {
           ).size,
       ),
   };
+}
+
+/** The explode slider, which shows once the toolbar's Explode is on. */
+export async function explodeSlider(page: Page) {
+  const button = viewportTools(page).toolbar.getByRole("button", { name: "Explode", exact: true });
+  if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
+  return page.getByRole("slider", { name: "explode", exact: true });
 }
 
 /** Tab from where the focus is until `target` has it, as a person reaches a control with the keyboard alone. */

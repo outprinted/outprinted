@@ -73,13 +73,17 @@ case.label = "case"
 pcb_chips = Pos(2, 2, 10) * ${block(4, 4, 1)} + Pos(14, 2, 10) * ${block(4, 4, 1)}
 pcb_chips.label = "PCB chips"
 pcb_chips.bought = True
-show(Compound(children=[case, pcb_chips], label="assembly"))`);
+speaker = hardware(Compound(children=[Pos(8, 10, 12) * Cylinder(4, 4), Pos(8, 10, 15) * Cylinder(2, 2)]), "Speaker")
+show(Compound(children=[case, pcb_chips, speaker], label="assembly"))`);
     const { report, build } = await buildPart({ code });
     expect(report.ok, report.error).toBe(true);
     const bom = build!.read.bought as Array<{ name: string; count: number }>;
     const tree = partsOf(madeOf(build!)).filter((p) => p.kind === "bought");
-    expect(bom).toEqual([{ name: "PCB chips", count: 1 }]);
-    expect(tree).toEqual([{ id: "bought:PCB chips", name: "PCB chips", kind: "bought", count: 1, bodies: [1, 2], solidNames: ["PCB chips"] }]);
+    expect(bom).toEqual([{ name: "PCB chips", count: 1 }, { name: "Speaker", count: 1 }]);
+    expect(tree).toEqual([
+      { id: "bought:PCB chips", name: "PCB chips", kind: "bought", count: 1, bodies: [1, 2], solidNames: ["PCB chips"] },
+      { id: "bought:Speaker", name: "Speaker", kind: "bought", count: 1, bodies: [3, 4], solidNames: ["Speaker"] },
+    ]);
   });
 
   it.skipIf(!!cannotRender())("groups a multi-solid bought Compound marked one_piece into one BOM item, one Parts Tree entry, and one explode piece", { timeout: 60_000 }, async () => {

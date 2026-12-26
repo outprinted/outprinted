@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { block, py } from "../src/cad/build123d/programs.testing";
 import { mcp } from "./mcp";
-import { inspector, newId, open, printTab, seed, test, uiStream } from "./page";
+import { inspector, newId, open, printTab, seed, test, uiStream, viewportTools } from "./page";
 
 /**
  * The Print tab's Parts, the bill of materials, through the real page, on a
@@ -258,7 +258,7 @@ test("a part in two colors shows its filament changes and offers Optimize for AM
   await expect(amsCommand).toHaveCount(0);
 });
 
-test("Parts Tree, Readiness/X-Ray lenses, ViewCube Ortho toggle, printed checkoff, Receive into inventory, and estimated cost work end to end", async ({ page }) => {
+test("Parts Tree, Readiness/X-ray lenses, the orthographic view, printed checkoff, Receive into inventory, and estimated cost work end to end", async ({ page }) => {
   const magnet = `Disc magnet 5x3 ${newId("rdy")}`;
   const id = await seed(
     page,
@@ -276,8 +276,8 @@ show(base, lid, mag)`),
   await open(page, id);
 
   // Parts Tree opens, lists printed and hardware parts, hides/restores bodies, and keeps a persistent chip when closed.
-  const lensBar = page.getByTestId("viewport-lens-bar");
-  await lensBar.getByRole("button", { name: "Parts", exact: true }).click();
+  const { toolbar, more, panel } = viewportTools(page);
+  await toolbar.getByRole("button", { name: "Parts", exact: true }).click();
   const tree = page.getByTestId("parts-tree");
   await expect(tree).toBeVisible();
   await expect(tree.getByTestId("parts-tree-row")).toHaveCount(3);
@@ -288,12 +288,13 @@ show(base, lid, mag)`),
   await expect(hiddenChip).toContainText("1 hidden");
   await hiddenChip.click();
   await expect(hiddenChip).toHaveCount(0);
-  await lensBar.getByRole("button", { name: "Parts", exact: true }).click();
+  await toolbar.getByRole("button", { name: "Parts", exact: true }).click();
   await expect(tree.getByTestId("parts-tree-hidden")).toContainText("Hidden (0)");
 
-  // Readiness lens keeps Parts Tree pinned, shows bottom-left filter & separated counts, and X-Ray toggles cleanly.
+  // Readiness lens keeps Parts Tree pinned, shows bottom-left filter & separated counts, and X-ray takes its place.
   const treeTopBefore = (await tree.boundingBox())!.y;
-  await lensBar.getByRole("radio", { name: "Readiness", exact: true }).click();
+  await more.click();
+  await panel.getByRole("button", { name: /^Readiness/ }).click();
   const readinessBar = page.getByTestId("readiness-bar");
   await expect(readinessBar).toBeVisible();
   expect((await tree.boundingBox())!.y).toBe(treeTopBefore);
@@ -301,15 +302,15 @@ show(base, lid, mag)`),
   await readinessBar.getByRole("radio", { name: "Ready (0)", exact: true }).click();
   await expect(tree.locator('[data-testid="parts-tree-row"][data-ghosted="true"]')).toHaveCount(3);
   await readinessBar.getByRole("radio", { name: "All (3)", exact: true }).click();
-  await lensBar.getByRole("radio", { name: "X-Ray", exact: true }).click();
+  const xray = toolbar.getByRole("button", { name: "X-ray", exact: true });
+  await xray.click();
+  await expect(xray).toHaveAttribute("aria-pressed", "true");
   await expect(readinessBar).toHaveCount(0);
 
-  // ViewCube switches directly between Perspective and Orthographic cameras via its segmented toggle.
-  const cube = page.getByTestId("viewcube");
-  await expect(cube).toBeVisible();
-  await expect(cube.getByRole("radio", { name: "Persp", exact: true })).toHaveAttribute("aria-checked", "true");
-  await cube.getByRole("radio", { name: "Ortho", exact: true }).click();
-  await expect(cube.getByRole("radio", { name: "Ortho", exact: true })).toHaveAttribute("aria-checked", "true");
+  // The view's menu switches between the Perspective and Orthographic cameras.
+  await toolbar.getByRole("button", { name: "View", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Perspective" })).toHaveAttribute("aria-pressed", "true");
+  await panel.getByRole("button", { name: "Orthographic" }).click();
   expect(await page.evaluate(() => (window as any).__viewport?.ortho)).toBe(true);
 
   // Print tab shows estimated to-spend cost, printed checkoff, and Receive into inventory.

@@ -1,8 +1,8 @@
 import { Button } from "@platform/ui/button.tsx";
 import { MenuItem, Popover } from "@platform/ui/popover.tsx";
-import { BoxIcon, CameraIcon, CheckIcon, EllipsisIcon, EyeIcon, EyeOffIcon, ImageIcon, MousePointer2Icon, PencilIcon, RulerIcon, ScanIcon, SparklesIcon, SplineIcon, SplitSquareHorizontalIcon, VideoIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { StandardView, ViewMode, ViewportHandle } from "./Viewport";
+import { AlertTriangleIcon, BoxIcon, CheckIcon, ChevronDownIcon, EllipsisIcon, ImageIcon, ListTreeIcon, type LucideIcon, RotateCcwIcon, ScanIcon, VideoIcon } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import type { StandardView, ViewportHandle } from "./Viewport";
 
 /**
  * Capture's picture and orbit clip of the model alone, saved as files named
@@ -32,36 +32,44 @@ export function useCapture(viewport: RefObject<ViewportHandle | null>, fileName:
 }
 type Capture = ReturnType<typeof useCapture>;
 
+/** A view of the part switched on and off: on the row, or in More. */
+export interface Switch {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  /** What it does, in a sentence. */
+  about: string;
+  disabled?: boolean;
+  /** On its way: the icon pulses. */
+  busy?: boolean;
+  /** On, and not come: said beside it. */
+  fault?: { said: string; about: string };
+}
+
 /**
- * The toolbar's controls that go into More where the row has no room for
- * them, the least used first: Capture, taken once a session if at all and
- * by the message box's /picture and /clip too; Play's speed, slower only to
- * watch a motion; the standard views, which orbiting mostly does; Finishes,
- * a look switched once; the drawings shown or hidden, now and then; Fit,
- * once the part is lost from view; which motion Play plays, each of which
- * Move moves by hand too; and the section cut. Select, Measure and Draw,
- * Hardware, Explode, Play and its Stop, and Move stay on the row.
+ * What goes into More where the row has no room, the least used first:
+ * Play's speed, slower only to watch a motion; which motion Play plays, each
+ * of which Move moves by hand too; the standard views, which orbiting mostly
+ * does; then the row's switches, the last first. Reset view, Explode, Play
+ * and its Stop, Move and Parts stay on the row.
  */
-const GIVES_WAY = ["capture", "speed", "view", "finishes", "drawings", "fit", "motion", "section"] as const;
-type GivesWay = (typeof GIVES_WAY)[number];
+type GivesWay = "speed" | "motion" | "view" | `switch:${string}`;
 
 /** How the toolbar has room for the stage's own controls as it draws them now (`controls`). */
 export interface Room {
-  /** The stage is too narrow for the toolbar's words: each control is its icon, its name kept for screen readers. */
-  compact: boolean;
-  /** Explode's slider is folded into its one button, which opens it. */
-  folded: boolean;
   /** The control is in More, not on the row. */
-  inMore: (id: GivesWay) => boolean;
+  inMore: (id: "speed" | "motion") => boolean;
   /** Where in More's panel, while it is open, a control the stage draws puts its rows. */
-  slot: (id: GivesWay) => HTMLElement | null;
+  slot: (id: "speed" | "motion") => HTMLElement | null;
   /** Closes More, after a pick in it. */
   close: () => void;
   /** What the toolbar's panels stay inside: the stage, so none opens over a rail. */
   boundary: HTMLElement | null;
 }
 
-/** A few of More's rows under their name: the standard views, Capture, Play's motions and its speed. */
+/** A few of More's rows under their name: the ways to show the part, the standard views, Capture, Play's motions and its speed. */
 export function MenuGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={label}>
@@ -75,15 +83,15 @@ export function MenuGroup({ label, children }: { label: string; children: ReactN
 
 /**
  * How far the toolbar gives way to the stage's width, measured on the stage
- * itself rather than the window: step 0 is every control with its words;
- * each step after hides more, the words first, until the row fits. The row
- * and the stage are watched (ResizeObserver); a row that no longer fits
- * takes the next step at once, before the page paints, and one that might
- * fit with less hidden tries the step before and keeps it where it fits,
- * except while More is open, whose panel would close under the person. A
- * change of the row's words (`words`: Capture's "Recording…" while a clip is
- * made) looks again too: the longer word could take a step that its words,
- * hidden then, gave no resize to take back.
+ * itself rather than the window: step 0 is every control, with the words of
+ * those that have them; each step after hides more, the words first, until
+ * the row fits. The row and the stage are watched (ResizeObserver); a row
+ * that no longer fits takes the next step at once, before the page paints,
+ * and one that might fit with less hidden tries the step before and keeps it
+ * where it fits, except while More is open, whose panel would close under
+ * the person. A change of the row's words (`words`: Hardware's "not drawn")
+ * looks again too: they could take a step that, once they are gone, gave no
+ * resize to take back.
  */
 function useRoom(steps: number, moreOpen: boolean, words: string) {
   const row = useRef<HTMLDivElement>(null);
@@ -139,25 +147,20 @@ function useRoom(steps: number, moreOpen: boolean, words: string) {
 }
 
 /**
- * The viewport's tools in one row, whatever the stage's width: what a click
- * does (select, measure, draw), the section cut, Finishes where the
- * part's pieces have them, the drawings shown or hidden where the part has
- * any, how the part is framed, Capture, and the stage's own
- * controls (`controls`: Hardware, Explode, Play, Move). Each tool shows when
- * it is on. Where the stage is too narrow for them all (`useRoom`), the
- * words hide first, each control keeping its name for screen readers; then
- * Explode's slider folds into its button; then the least used go into More
- * at the row's end, one at a time (`GIVES_WAY`). Its panels open over the
- * stage, never a rail (`boundary`). The contextual hint for the active tool
- * sits over the model's bottom edge.
+ * The editor's tools in one row at the stage's top right, whatever its
+ * width: the view put back, and the ways to look (`views`); how the part is
+ * shown — Explode, Section, X-ray, Hardware (`switches`); the stage's own
+ * controls (`controls`: Play, Move); More, with the ways to show it that are
+ * asked for now and then (`more`) and Capture; and the Parts Tree. Each is
+ * its icon, named on hover and for screen readers, and shows when it is on.
+ * Where the stage is too narrow for them all (`useRoom`) the row's words
+ * hide, then the least used go into More, one at a time (`GivesWay`). Its
+ * panels open over the stage, never a rail (`boundary`). What a click on the
+ * part does is the dock's, at the stage's foot (EditorDock.tsx).
  */
 export function ViewportToolbar({
-  mode,
-  onMode,
-  section,
-  onSection,
-  finishes,
-  drawings,
+  switches,
+  more: always,
   ortho,
   onOrtho,
   viewport,
@@ -168,18 +171,13 @@ export function ViewportToolbar({
   boundary,
   has,
   controls,
+  parts,
 }: {
-  mode: ViewMode;
-  onMode: (m: ViewMode) => void;
-  section: boolean;
-  onSection: () => void;
-  /** Finishes, where the part has one to show: whether they are on, and the switch. */
-  finishes?: { on: boolean; onChange: (on: boolean) => void };
-  /** The drawings on the part, where it has any: whether this page shows them, and the switch. */
-  drawings?: { shown: boolean; onChange: (shown: boolean) => void };
+  switches: readonly Switch[];
+  more: readonly Switch[];
   /** Camera projection: orthographic when true, perspective when false. */
-  ortho?: boolean;
-  onOrtho?: (ortho: boolean) => void;
+  ortho: boolean;
+  onOrtho: (ortho: boolean) => void;
   viewport: RefObject<ViewportHandle | null>;
   capture: Capture;
   disabled?: boolean;
@@ -189,23 +187,19 @@ export function ViewportToolbar({
   inkVisible?: boolean;
   /** The stage, which the toolbar's panels stay inside. */
   boundary: HTMLElement | null;
-  /** What the stage's own controls draw that gives way: Explode's slider, Play's speed and the menu of which motion it plays. */
-  has: { explode: boolean; speed: boolean; motion: boolean };
+  /** What the stage's own controls draw that gives way: Play's speed and the menu of which motion it plays. */
+  has: { speed: boolean; motion: boolean };
   controls?: (room: Room) => ReactNode;
+  /** The Parts Tree, where the part has named pieces. */
+  parts?: { open: boolean; onOpen: (open: boolean) => void };
 }) {
   const { recording } = capture;
-  const present = GIVES_WAY.filter((id) => (id === "finishes" ? !!finishes : id === "drawings" ? !!drawings : id === "speed" || id === "motion" ? has[id] : true));
+  const present: GivesWay[] = [...(has.speed ? ["speed" as const] : []), ...(has.motion ? ["motion" as const] : []), "view", ...switches.map((s): GivesWay => `switch:${s.id}`).reverse()];
   const [moreOpen, setMoreOpen] = useState(false);
-  const folds = has.explode ? 1 : 0;
-  const captureWord = recording ? "Recording…" : "Capture";
-  const { row, step } = useRoom(1 + folds + present.length, moreOpen, captureWord);
+  const { row, step } = useRoom(1 + present.length, moreOpen, switches.map((s) => s.fault?.said ?? "").join());
   const compact = step >= 1;
-  const folded = has.explode && step >= 2;
-  const more = present.slice(0, Math.max(0, step - 1 - folds));
+  const more = present.slice(0, Math.max(0, step - 1));
   const inMore = (id: GivesWay) => more.includes(id);
-  useEffect(() => {
-    if (!more.length) setMoreOpen(false);
-  }, [more.length]);
   /** The places in More's open panel the stage's controls put their rows in, by control. */
   const [slots, setSlots] = useState<Partial<Record<GivesWay, HTMLElement | null>>>({});
   const slotRefs = useRef(new Map<GivesWay, (el: HTMLElement | null) => void>());
@@ -220,36 +214,24 @@ export function ViewportToolbar({
   const close = () => setMoreOpen(false);
   const word = (text: string) => <span className={compact ? "sr-only" : undefined}>{text}</span>;
 
-  const tools: Array<{ id: ViewMode; label: string; icon: typeof RulerIcon; title: string; disabled?: boolean }> = [
-    { id: "select", label: "Select", icon: MousePointer2Icon, title: "Select faces to point the model at them. Shift-click adds a face.", disabled },
-    { id: "measure", label: "Measure", icon: RulerIcon, title: "Click an edge for its length or diameter, two edges for angle and gap, two points for their distance; on a part built exact, a round face for its diameter or radius. Esc clears.", disabled },
-    { id: "draw", label: "Draw", icon: PencilIcon, title: "Draw in 3D — on the part or on a blank canvas: ink and labels that stay where you put them as the view turns, kept with the document for you and the model to see until you erase them. Right-drag orbits; on a touch screen, two fingers. Esc finishes.", disabled: !canDraw },
-  ];
   const views: Array<[StandardView, string]> = [["iso", "Isometric"], ["front", "Front"], ["back", "Back"], ["left", "Left"], ["right", "Right"], ["top", "Top"], ["bottom", "Bottom"]];
-  const said = {
-    section: "Cut the part open on a plane to see walls and cavities",
-    finishes: "Show each piece in its finish — paint, chrome, glass — as a picture of the object, without the feature lines",
-    drawings: "Show or hide the drawings, on this page only",
-    fit: disabled ? "Fit the sketch in view" : "Fit the whole part in view",
-    view: "Look from a standard direction",
-    capture: disabled ? "Save a picture of your sketch — no panels, no conversation" : "Save a picture or a short clip of the model alone — no panels, no conversation",
-    picture: disabled ? "Your sketch as you see it now" : "The model as you see it now, without selection or measurement",
-    clip: "Six seconds turning once, looking down from about 30° whatever your view: a mechanism plays its motion, then an assembly comes apart and back",
-  };
   const viewDisabled = disabled && !canDraw;
-  const fitDisabled = disabled && !canDraw;
   const captureDisabled = disabled && !inkVisible;
-  const moreDisabled = !more.some((id) => {
-    if (id === "view") return !viewDisabled;
-    if (id === "fit") return !fitDisabled;
-    if (id === "capture") return !captureDisabled;
-    if (id === "drawings") return !!canDraw;
-    return !disabled;
-  });
-  const trigger = (on = false, off = false) => `inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 font-medium text-meta hover:bg-surface-3 hover:text-foreground pointer-coarse:h-control ${on ? "text-primary" : "text-muted-foreground"} ${off ? "opacity-40" : ""}`;
+  const trigger = (on = false, off = false) => `inline-flex h-7 items-center rounded-md px-1.5 text-meta hover:bg-surface-3 hover:text-foreground pointer-coarse:h-control pointer-coarse:min-w-control pointer-coarse:justify-center ${on ? "bg-primary/15 text-primary" : "text-muted-foreground"} ${off ? "opacity-40" : ""}`;
   const onOff = (on: boolean) => on && <CheckIcon className="ml-auto size-4 text-primary" />;
   const viewItems = (done: () => void) => (
     <>
+      <MenuItem
+        title={disabled ? "Fit the sketch in view" : "Fit the whole part in view"}
+        hint="As it is seen from now"
+        onSelect={() => {
+          viewport.current?.fit();
+          done();
+        }}
+      >
+        <ScanIcon className="size-4 text-muted-foreground" />
+        Fit
+      </MenuItem>
       {views.map(([id, name]) => (
         <MenuItem
           key={id}
@@ -262,212 +244,138 @@ export function ViewportToolbar({
           {name}
         </MenuItem>
       ))}
-      {(compact || mode === "draw") && onOrtho && (
-        <>
-          <div className="my-1 h-px bg-border" role="separator" />
-          <MenuItem
-            pressed={!ortho}
-            onSelect={() => {
-              onOrtho(false);
-              done();
-            }}
-          >
-            Perspective
-            {onOff(!ortho)}
-          </MenuItem>
-          <MenuItem
-            pressed={!!ortho}
-            onSelect={() => {
-              onOrtho(true);
-              done();
-            }}
-          >
-            Orthographic
-            {onOff(!!ortho)}
-          </MenuItem>
-        </>
-      )}
+      <div className="my-1 h-px bg-border" role="separator" />
+      {([[false, "Perspective"], [true, "Orthographic"]] as const).map(([flat, name]) => (
+        <MenuItem
+          key={name}
+          pressed={ortho === flat}
+          onSelect={() => {
+            onOrtho(flat);
+            done();
+          }}
+        >
+          {name}
+          {onOff(ortho === flat)}
+        </MenuItem>
+      ))}
     </>
   );
-  const captureItems = (done: () => void) => (
-    <>
-      <MenuItem
-        hint={said.picture}
-        disabled={captureDisabled}
-        onSelect={() => {
-          done();
-          capture.picture();
-        }}
-      >
-        <ImageIcon className="size-4 text-muted-foreground" />
-        Screenshot (PNG)
-      </MenuItem>
-      <MenuItem
-        hint={said.clip}
-        disabled={disabled || recording}
-        onSelect={() => {
-          done();
-          capture.clip();
-        }}
-      >
-        <VideoIcon className="size-4 text-muted-foreground" />
-        Orbit clip (video)
-      </MenuItem>
-    </>
+  const switchItem = (s: Switch, done: () => void) => (
+    <MenuItem
+      key={s.id}
+      pressed={s.on}
+      hint={s.fault?.about ?? s.about}
+      disabled={s.disabled}
+      onSelect={() => {
+        done();
+        s.onChange(!s.on);
+      }}
+    >
+      <s.icon className="size-4 text-muted-foreground" />
+      {s.label}
+      {onOff(s.on)}
+    </MenuItem>
   );
+  const given = switches.filter((s) => inMore(`switch:${s.id}`));
 
   return (
-    <div ref={row} className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-border bg-surface/95 p-1 shadow-lg shadow-black/30 backdrop-blur [scrollbar-width:none] *:shrink-0" role="toolbar" aria-label="Viewport tools">
-      <div className="flex items-center gap-0.5" role="radiogroup" aria-label="What a click does">
-        {tools.map((t) => (
-          <Button key={t.id} size="sm" variant={mode === t.id && !t.disabled ? "active" : "ghost"} role="radio" aria-checked={mode === t.id && !t.disabled} title={t.title} onClick={() => onMode(t.id)} disabled={t.disabled}>
-            <t.icon />
-            {word(t.label)}
-          </Button>
-        ))}
-      </div>
-      <span className="mx-0.5 h-5 w-px bg-border" />
-      {!inMore("section") && (
-        <Button size="sm" variant={section ? "active" : "ghost"} aria-pressed={section} onClick={onSection} title={said.section} disabled={disabled}>
-          <SplitSquareHorizontalIcon />
-          {word("Section")}
-        </Button>
-      )}
-      {finishes && !inMore("finishes") && (
-        <Button size="sm" variant={finishes.on ? "active" : "ghost"} aria-pressed={finishes.on} onClick={() => finishes.onChange(!finishes.on)} title={said.finishes} disabled={disabled}>
-          <SparklesIcon />
-          {word("Finishes")}
-        </Button>
-      )}
-      {drawings && !inMore("drawings") && (
-        <Button size="sm" variant="ghost" aria-pressed={drawings.shown} onClick={() => drawings.onChange(!drawings.shown)} title={said.drawings} disabled={!canDraw}>
-          {drawings.shown ? <SplineIcon /> : <EyeOffIcon />}
-          {word("Drawings")}
-        </Button>
-      )}
-      {!inMore("fit") && (
-        <Button size="sm" variant="ghost" onClick={() => viewport.current?.fit()} title={said.fit} disabled={fitDisabled}>
-          <ScanIcon />
-          {word("Fit")}
-        </Button>
-      )}
+    <div ref={row} className="pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border bg-surface/95 p-1 shadow-lg shadow-black/30 backdrop-blur [scrollbar-width:none] *:shrink-0" role="toolbar" aria-label="Viewport tools">
+      <Button size={compact ? "icon-sm" : "sm"} variant="ghost" onClick={() => viewport.current?.setView("iso")} title="Put the view back: the whole part, from its corner" disabled={viewDisabled}>
+        <RotateCcwIcon />
+        {word("Reset view")}
+      </Button>
       {!inMore("view") && (
         <Popover
           disabled={viewDisabled}
           label={
-            <span className={trigger(false, viewDisabled)}>
-              <EyeIcon className="size-3.5" />
-              {word("View")}
+            <span className={`${trigger(false, viewDisabled)} px-0.5`}>
+              <ChevronDownIcon className="size-3.5" />
+              <span className="sr-only">View</span>
             </span>
           }
-          title={said.view}
+          title="Look from a standard direction"
           panelClassName="min-w-44"
+          align="end"
           boundary={boundary}
         >
           {(done) => viewItems(done)}
         </Popover>
       )}
-      {!inMore("capture") && (
-        <Popover
-          disabled={captureDisabled}
-          label={
-            <span className={trigger(recording, captureDisabled)}>
-              <CameraIcon className="size-3.5" />
-              {word(captureWord)}
-            </span>
-          }
-          title={said.capture}
-          panelClassName="min-w-64"
-          boundary={boundary}
-        >
-          {(done) => captureItems(done)}
-        </Popover>
-      )}
-      {controls?.({ compact, folded, inMore, slot: (id) => slots[id] ?? null, close, boundary })}
-      {more.length > 0 && (
-        <Popover
-          disabled={moreDisabled}
-          label={
-            <span className={trigger(false, moreDisabled)}>
-              <EllipsisIcon className="size-3.5" />
-              <span className="sr-only">More</span>
-            </span>
-          }
-          title={`More of the viewport's tools, which the stage has no room for: ${more.map((id) => ({ capture: "Capture", speed: "Play's speed", view: "the standard views", finishes: "Finishes", drawings: "the drawings shown", fit: "Fit", motion: "which motion Play plays", section: "Section" })[id]).join(", ")}`}
-          align="end"
-          panelClassName="min-w-64"
-          open={moreOpen}
-          onOpenChange={setMoreOpen}
-          boundary={boundary}
-        >
-          {(done) => (
-            <>
-              {inMore("section") && (
-                <MenuItem
-                  pressed={section}
-                  hint={said.section}
-                  disabled={disabled}
-                  onSelect={() => {
-                    done();
-                    onSection();
-                  }}
-                >
-                  <SplitSquareHorizontalIcon className="size-4 text-muted-foreground" />
-                  Section
-                  {onOff(section)}
-                </MenuItem>
-              )}
-              {finishes && inMore("finishes") && (
-                <MenuItem
-                  pressed={finishes.on}
-                  hint={said.finishes}
-                  disabled={disabled}
-                  onSelect={() => {
-                    done();
-                    finishes.onChange(!finishes.on);
-                  }}
-                >
-                  <SparklesIcon className="size-4 text-muted-foreground" />
-                  Finishes
-                  {onOff(finishes.on)}
-                </MenuItem>
-              )}
-              {drawings && inMore("drawings") && (
-                <MenuItem
-                  pressed={drawings.shown}
-                  hint={said.drawings}
-                  disabled={!canDraw}
-                  onSelect={() => {
-                    done();
-                    drawings.onChange(!drawings.shown);
-                  }}
-                >
-                  <SplineIcon className="size-4 text-muted-foreground" />
-                  Drawings
-                  {onOff(drawings.shown)}
-                </MenuItem>
-              )}
-              {inMore("fit") && (
-                <MenuItem
-                  hint={said.fit}
-                  disabled={fitDisabled}
-                  onSelect={() => {
-                    done();
-                    viewport.current?.fit();
-                  }}
-                >
-                  <ScanIcon className="size-4 text-muted-foreground" />
-                  Fit
-                </MenuItem>
-              )}
-              {inMore("view") && <MenuGroup label="View">{viewItems(done)}</MenuGroup>}
-              {inMore("capture") && <MenuGroup label={recording ? "Capture · recording…" : "Capture"}>{captureItems(done)}</MenuGroup>}
-              {inMore("motion") && <div ref={slotFor("motion")} />}
-              {inMore("speed") && <div ref={slotFor("speed")} />}
-            </>
-          )}
-        </Popover>
+      {switches.length > given.length && <Divide />}
+      {switches
+        .filter((s) => !given.includes(s))
+        .map((s) => (
+          <Fragment key={s.id}>
+            <Button size="icon-sm" variant={s.on ? "active" : "ghost"} aria-pressed={s.on} aria-label={s.label} onClick={() => s.onChange(!s.on)} title={`${s.label}: ${s.about}`} disabled={s.disabled}>
+              <s.icon className={s.busy ? "animate-pulse" : undefined} />
+            </Button>
+            {s.fault && (
+              <span className="flex h-7 items-center gap-1.5 rounded-md bg-destructive/15 px-2 text-destructive text-meta ring-1 ring-destructive/40 ring-inset" title={s.fault.about}>
+                <AlertTriangleIcon className="size-4" />
+                <span className="font-medium">{s.fault.said}</span>
+              </span>
+            )}
+          </Fragment>
+        ))}
+      {controls?.({ inMore, slot: (id) => slots[id] ?? null, close, boundary })}
+      <Divide />
+      <Popover
+        disabled={captureDisabled && viewDisabled}
+        label={
+          <span className={trigger(recording || always.some((s) => s.on) || given.some((s) => s.on), captureDisabled && viewDisabled)}>
+            <EllipsisIcon className={recording ? "size-4 animate-pulse" : "size-4"} />
+            <span className="sr-only">More</span>
+          </span>
+        }
+        title="More ways to look at the part, and a picture or a clip of it"
+        align="end"
+        panelClassName="min-w-64 max-w-80"
+        open={moreOpen}
+        onOpenChange={setMoreOpen}
+        boundary={boundary}
+      >
+        {(done) => (
+          <>
+            {given.length + always.length > 0 && <MenuGroup label="Show">{[...given, ...always].map((s) => switchItem(s, done))}</MenuGroup>}
+            {inMore("motion") && <div ref={slotFor("motion")} />}
+            {inMore("speed") && <div ref={slotFor("speed")} />}
+            <MenuGroup label={recording ? "Capture · recording…" : "Capture"}>
+              <MenuItem
+                hint={disabled ? "Your sketch as you see it now" : "The model as you see it now, without selection or measurement"}
+                disabled={captureDisabled}
+                onSelect={() => {
+                  done();
+                  capture.picture();
+                }}
+              >
+                <ImageIcon className="size-4 text-muted-foreground" />
+                Screenshot (PNG)
+              </MenuItem>
+              <MenuItem
+                hint="Six seconds turning once, looking down from about 30° whatever your view: a mechanism plays its motion, then an assembly comes apart and back"
+                disabled={disabled || recording}
+                onSelect={() => {
+                  done();
+                  capture.clip();
+                }}
+              >
+                <VideoIcon className="size-4 text-muted-foreground" />
+                Orbit clip (video)
+              </MenuItem>
+            </MenuGroup>
+            {inMore("view") && <MenuGroup label="View">{viewItems(done)}</MenuGroup>}
+          </>
+        )}
+      </Popover>
+      {parts && (
+        <Button size={compact ? "icon-sm" : "sm"} variant={parts.open ? "active" : "ghost"} aria-pressed={parts.open} onClick={() => parts.onOpen(!parts.open)} title="The part's pieces, to search, highlight, and hide or isolate" disabled={disabled}>
+          <ListTreeIcon />
+          {word("Parts")}
+        </Button>
       )}
     </div>
   );
 }
+
+/** Between the row's groups. */
+export const Divide = () => <span aria-hidden className="mx-0.5 h-5 w-px bg-border" />;

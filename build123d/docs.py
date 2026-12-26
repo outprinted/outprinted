@@ -10,6 +10,7 @@ import os
 import pkgutil
 import sys
 import sysconfig
+import types
 import typing
 import warnings
 
@@ -344,7 +345,7 @@ entries.extend(
             "kind": "attribute",
             "builtin": True,
             "signature": "",
-            "doc": "Set `part.finish = 'matte' | 'glossy' | 'satin' | 'metal' | 'glass' | 'rubber'` to control viewport material shading.",
+            "doc": "Set `part.finish = 'matte' | 'satin' | 'gloss paint' | 'metal' | 'chrome' | 'rubber' | 'glass'` for what the part looks made of.",
         },
         {
             "library": "build123d",
@@ -367,14 +368,11 @@ entries.extend(
 )
 
 # Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, assembly.py).
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import assembly  # noqa: E402
-import links  # noqa: E402
-import loads  # noqa: E402
-import physics  # noqa: E402
-import queries  # noqa: E402
-import sizes  # noqa: E402
-import supports  # noqa: E402
+# They find each other as the runner has them, in a package of its own (runner.py).
+package = types.ModuleType("_cad_runner")
+package.__path__ = [os.path.dirname(os.path.abspath(__file__))]
+sys.modules["_cad_runner"] = package
+from _cad_runner import assembly, links, loads, physics, queries, sizes, supports  # noqa: E402
 
 for helper in (
     queries.clearance,
@@ -407,6 +405,7 @@ for helper in (
     physics.contact_pair,
     physics.prop,
     physics.trial,
+    physics.readout,
     physics.spawn_pose,
     physics.physics_scene,
     physics.col_box,

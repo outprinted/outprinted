@@ -6,7 +6,7 @@ import { AlertTriangleIcon, ChevronDownIcon, PauseIcon, PlayIcon, SquareIcon } f
 import { phaseOf, swept, sweepSeconds } from "../../cad/moves";
 import { FRAMES, type MotionRange } from "../../cad/shared";
 import type { ViewportHandle } from "./Viewport";
-import { MenuGroup, type Room } from "./ViewportToolbar";
+import { Divide, MenuGroup, type Room } from "./ViewportToolbar";
 import { CAD_CHECKS, type Loop } from "./workbench";
 import { plural } from "@platform/shared/fmt.ts";
 
@@ -147,7 +147,7 @@ export function SpinControl({ programMotion, motions, posed, busy, epoch, viewpo
 
   if (!playOffered(motions) || !played) return null;
   const loop = CAD_CHECKS.loop;
-  const { compact, boundary } = room;
+  const { boundary } = room;
   /** Rows of More's panel, drawn into it while it is open. */
   const inMore = (id: "motion" | "speed", rows: ReactNode) => {
     const slot = room.slot(id);
@@ -186,7 +186,7 @@ export function SpinControl({ programMotion, motions, posed, busy, epoch, viewpo
 
   return (
     <>
-      <span className="mx-0.5 h-5 w-px bg-border" />
+      <Divide />
       <button
         type="button"
         // Not played while something renders, but always paused: a part playing as a change renders is still the person's to hold.
@@ -201,7 +201,7 @@ export function SpinControl({ programMotion, motions, posed, busy, epoch, viewpo
           setPlaying(!playing);
         }}
         className={cn(
-          "flex h-7 items-center gap-1.5 rounded-md px-2 text-meta disabled:opacity-40",
+          "flex size-7 cursor-pointer items-center justify-center rounded-md disabled:cursor-default disabled:opacity-40 pointer-coarse:size-control",
           playing ? "bg-primary/15 text-foreground ring-1 ring-primary/40 ring-inset" : "text-muted-foreground hover:bg-surface-3 hover:text-foreground",
         )}
         title={
@@ -211,7 +211,7 @@ export function SpinControl({ programMotion, motions, posed, busy, epoch, viewpo
         }
       >
         {playing ? <PauseIcon className="size-4" /> : <PlayIcon className="size-4" />}
-        <span className={cn("font-medium", compact && "sr-only")}>{playing ? "Pause" : "Play"}</span>
+        <span className="sr-only">{playing ? "Pause" : "Play"}</span>
       </button>
       {motions && motions.length > 1 && room.inMore("motion") && inMore("motion", <MenuGroup label="Which motion Play plays">{motionItems(room.close)}</MenuGroup>)}
       {motions && motions.length > 1 && !room.inMore("motion") && (
@@ -240,7 +240,7 @@ export function SpinControl({ programMotion, motions, posed, busy, epoch, viewpo
             setPlaying(false);
             viewport.current?.showRest();
           }}
-          className="flex h-7 items-center rounded-md px-2 text-muted-foreground hover:bg-surface-3 hover:text-foreground"
+          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-surface-3 hover:text-foreground pointer-coarse:size-control"
           title="Back to rest"
         >
           <SquareIcon className="size-3.5 fill-current" />

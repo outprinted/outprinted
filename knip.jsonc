@@ -3,8 +3,8 @@
   // A pattern's last `!` is for `--production` too, where no test stands: scripts/seams.test.ts reads that.
   "workspaces": {
     ".": {
-      // The Node server entry; the chat a browser test draws a part's view in (e2e/mcpapp.spec.ts).
-      "entry": ["src/server.ts!", "scripts/**/*.{ts,mjs}!", "e2e/own.ts", "e2e/fixtures/mcp-host.ts", "src/ui/cad/mcpapp/view.tsx!", "!**/*.{test,testing,setup}.{ts,tsx}!"],
+      // The Node server's entry, and that of its physics solver's threads; the chat a browser test draws a part's view in (e2e/mcpapp.spec.ts).
+      "entry": ["src/server.ts!", "src/cad/physics/headless.ts!", "scripts/**/*.{ts,mjs}!", "e2e/own.ts", "e2e/fixtures/mcp-host.ts", "src/ui/cad/mcpapp/view.tsx!", "!**/*.{test,testing,setup}.{ts,tsx}!"],
       "project": ["src/**/*.{ts,tsx,css}!", "scripts/**/*.{ts,mjs}!", "e2e/**/*.ts", "!**/*.{test,testing,setup}.{ts,tsx}!", "!src/testing/**!", "!src/**/fixtures/**!"]
     },
     // The product app, the scripts that make its runtime packs & release layers, and its command: the program, and what builds it.

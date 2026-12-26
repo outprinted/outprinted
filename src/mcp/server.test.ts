@@ -1100,8 +1100,8 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     expect((read.contents[0] as { text: string }).text).toContain("size = 12");
     const prompt = await client.getPrompt({ name: "modeling-guide" });
     expect((prompt.messages[0].content as { text: string }).text).toContain("revolve(face, Axis.Z)");
-    // What a client lists among its own commands (Claude Code's /mcp__<server>__fix): the guide, and the app's Fix, review, /shop and /ams.
-    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["adversarial-review", "ams", "fix", "modeling-guide", "shop"]);
+    // What a client lists among its own commands (Claude Code's /mcp__<server>__fix): the guide, the app's Fix and review, and what its slash commands and its tabs ask for.
+    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["adversarial-review", "ams", "fix", "modeling-guide", "safety", "shop", "try"]);
   });
 
   it("Fix is a prompt in the app's words, for every problem the checks flag on the document it names, refused when they flag none", async () => {

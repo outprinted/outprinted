@@ -58,8 +58,8 @@ prop("capsule", pos=(12, 0, height + 86), rot=(0, 5, 0), size=(3.8, 76), mass_g=
 prop("capsule", pos=(-10, 11, height + 94), rot=(-5, -4, 0), size=(3.8, 82), mass_g=6, color="#1952ab", friction=0.42, label="Blue pencil")
 prop("capsule", pos=(-9, -11, height + 88), rot=(5, -4, 0), size=(3.8, 72), mass_g=6, color="#fab728", friction=0.42, label="Yellow pencil")
 
-trial("Nudge 0.60 N", action="push", target=cup_body, force_n=0.60, dir=(1, 0, 0), point=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1600, expect={"max_tilt_deg": 35, "retained_count": 3})
-trial("Tip 0.90 N", action="push", target=cup_body, force_n=0.90, dir=(1, 0, 0), point=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1800, expect={"min_tilt_deg": 45})
+trial("Nudge 0.60 N", action="push", target=cup_body, force_n=0.60, dir=(1, 0, 0), at=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1600, expect={"max_tilt_deg": 35, "retained_count": 3})
+trial("Tip 0.90 N", action="push", target=cup_body, force_n=0.90, dir=(1, 0, 0), at=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1800, expect={"min_tilt_deg": 45})
 
 show(cup)
 `;
@@ -154,7 +154,7 @@ b_hp = rigid_body(headphones, mass_g=380, friction=0.55, exclude_collision=inner
 spawn_pose("On desk (Place test)", {b_hp: ((42 - cx, 0, 165), (0, 74, 0))}, default=True)
 
 trial("Settle in cradle", action="drop", target=b_hp, spawn_pose="cad", settle_ms=800, run_ms=600, expect={"max_drop_mm": 15})
-trial("Outward bump 1.2 N", action="push", target=b_hp, spawn_pose="cad", force_n=1.2, dir=(-1, 0, 0), point=(cx, 0, -2), duration_ms=70, settle_ms=600, run_ms=1200, expect={"max_drop_mm": 25})
+trial("Outward bump 1.2 N", action="push", target=b_hp, spawn_pose="cad", force_n=1.2, dir=(-1, 0, 0), at=(cx, 0, -2), duration_ms=70, settle_ms=600, run_ms=1200, expect={"max_drop_mm": 25})
 
 show(Compound(children=[mount, desk, headphones], label="Fidelio X2HR desk mount"))
 `;
@@ -1474,8 +1474,8 @@ blk = Pos(0, 0, 10) * Box(20, 20, 20)
 blk.label = "Block"
 b = rigid_body(blk, mass_g=50, label="Block")
 spawn_pose("Shifted", {b: {"offset": (300, 0, 0)}})
-trial("Push rest", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), run_ms=500, expect={"max_tilt_deg": 5})
-trial("Push shifted", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), spawn_pose="Shifted", run_ms=500, expect={"max_tilt_deg": 5})
+trial("Push rest", action="push", target=b, force_n=0.3, dir=(0, 1, 0), at=(0, 0, 10), run_ms=500, expect={"max_tilt_deg": 5})
+trial("Push shifted", action="push", target=b, force_n=0.3, dir=(0, 1, 0), at=(0, 0, 10), spawn_pose="Shifted", run_ms=500, expect={"max_tilt_deg": 5})
 show(blk)
 `;
     const ptDoc = await getSession(`phys-p2-point-${Date.now()}`);
@@ -1634,7 +1634,7 @@ from ocp_vscode import show
 pad = Pos(0, 0, -5) * Box(200, 100, 10)
 rigid_body(pad, fixed=True, label="Pad")
 rod = prop("cylinder", pos=(0, 0, 10.5), rot=(0, 90, 0), size=(10, 50), mass_g=40, label="Rod")
-trial("Tip lift", action="push", target=rod, force_n=2.0, dir=(0, 0, 1), point=(50, 0, 10.5), duration_ms=80, settle_ms=100, run_ms=250)
+trial("Tip lift", action="push", target=rod, force_n=2.0, dir=(0, 0, 1), at=(50, 0, 10.5), duration_ms=80, settle_ms=100, run_ms=250)
 show(pad)
 `,
           "N3 rotated prop tip push",

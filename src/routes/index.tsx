@@ -290,7 +290,12 @@ function Workbench({
     setOpening(null);
     setAlert(`The example could not be opened${because(r.error)}.`);
   };
+  /** The inspector stands beside the editor, and what the Print tab puts on the stage goes over it: another tab over the stage has its own panel in their place. */
+  const backToEditor = () => {
+    if (stageRef.current?.fullStage) stageRef.current.open("editor");
+  };
   const showTab = (tab: InspectorTab) => {
+    backToEditor();
     setInspectorTab(tab);
     if (phone) setPane("controls");
     else if (!layout.inspectorOpen) setLayout({ inspectorOpen: true });
@@ -328,7 +333,7 @@ function Workbench({
   const own = !rail;
   const failed = doc.report?.ok === false;
   /** The center pane, the CAD stage, on what the rail says; the rail reads it through `stageRef`. */
-  const stage = stageModule.useCadStage({ sessionId, view, shown, building: busy, rendering: panelWorking, ask, own, phone });
+  const stage = stageModule.useCadStage({ sessionId, view, shown, building: busy, rendering: panelWorking, ask, own, asks: !failed && !elsewhere && !waiting, doing: rail?.doing, phone, showTab });
   stageRef.current = stage;
   /**
    * Undo is "back one version", through the same route the history uses; it
@@ -659,8 +664,11 @@ function Workbench({
             ? undefined
             : {
                 ...(railModule ? { rail: { name: railModule.name, open: layout.chatOpen, onToggle: () => setLayout({ chatOpen: !layout.chatOpen }) } } : {}),
-                inspectorOpen: layout.inspectorOpen,
-                onInspector: () => setLayout({ inspectorOpen: !layout.inspectorOpen }),
+                inspectorOpen: layout.inspectorOpen && !stage.fullStage,
+                onInspector: () => {
+                  backToEditor();
+                  setLayout({ inspectorOpen: stage.fullStage || !layout.inspectorOpen });
+                },
               }
         }
       />
@@ -692,6 +700,7 @@ function Workbench({
               onScreen={onScreen}
               onParam={showParam}
               compact={phone}
+              tucked={stage.fullStage}
               onFix={sessionId && !elsewhere ? () => ask({ request: "fix" }) : undefined}
               own={own}
               sessionId={sessionId ?? undefined}
@@ -708,7 +717,10 @@ function Workbench({
                 view={view}
                 busy={busy}
                 tab={inspectorTab}
-                onTab={setInspectorTab}
+                onTab={(tab) => {
+                  backToEditor();
+                  setInspectorTab(tab);
+                }}
                 focus={focusParam}
                 onClose={phone ? undefined : () => setLayout({ inspectorOpen: false })}
                 checking={checking}

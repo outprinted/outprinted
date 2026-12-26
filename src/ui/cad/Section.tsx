@@ -22,14 +22,14 @@ export function SectionControls({ viewport }: { viewport: RefObject<ViewportHand
   }, [plane, lo, hi, viewport]);
   const span = hi - lo || 1;
   return (
-    <div data-testid="section-controls" className="flex items-center gap-1.5 rounded-md border border-section/30 bg-surface/90 px-2 py-1 text-meta text-foreground">
+    <div data-testid="section-controls" className="flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 py-1.5 shadow-black/30 shadow-lg backdrop-blur text-meta text-foreground">
       {SECTION_AXES.map((axis) => (
         <button
           key={axis}
           onClick={() => setPlane({ ...plane, axis })}
           title={`Cut across ${axis.toUpperCase()}`}
           aria-pressed={plane.axis === axis}
-          className={`h-6 rounded px-2 font-mono uppercase ${plane.axis === axis ? "bg-section/25 text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+          className={`h-6 cursor-pointer rounded px-2 font-mono uppercase pointer-coarse:size-control ${plane.axis === axis ? "bg-section/25 text-foreground" : "text-muted-foreground hover:text-foreground"}`}
         >
           {axis}
         </button>
@@ -42,7 +42,7 @@ export function SectionControls({ viewport }: { viewport: RefObject<ViewportHand
         step={span / 200}
         value={plane.offset}
         onChange={(e) => setPlane({ ...plane, offset: Number(e.target.value) })}
-        className="w-28 min-w-0"
+        className="w-24 min-w-0 flex-1 pointer-coarse:h-control"
       />
       <span className="whitespace-nowrap font-mono">{sectionLabel(plane)}</span>
     </div>

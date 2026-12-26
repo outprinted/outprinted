@@ -47,6 +47,11 @@ describe.skipIf(!installed)("library_docs for build123d", () => {
     }
   });
 
+  it("finds what fills the tabs beside the model by the words an agent would look for", async () => {
+    const finds = { trial: ["tilt", "tip over", "push", "drop", "lift", "carried", "lever", "steady", "hold it still", "comes along"], joint: ["hinge friction", "wheel axle rubs"], readout: ["speed", "wheel turns"] };
+    for (const [helper, asked] of Object.entries(finds)) for (const words of asked) expect((await searchDocs(words)).text, words).toMatch(new RegExp(`^(- )?${helper}\\b`, "m"));
+  });
+
   it("lists word matches and reports when nothing matches", async () => {
     const found = await searchDocs("fillet edges");
     expect(found.confidence).toBe("words");

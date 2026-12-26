@@ -35,6 +35,12 @@ export function useDoor() {
   });
 }
 
+/** Whether the beta tools of Labs are on; undefined until the door has answered. */
+export const useLabs = (): boolean | undefined => {
+  const door = useDoor().data;
+  return door ? door.labs === true : undefined;
+};
+
 /** A change to the door or the switches, POSTed: the answer as it then is, kept for the page, with what came with it (a file left, why not). */
 export function useDoorChange() {
   const client = useQueryClient();

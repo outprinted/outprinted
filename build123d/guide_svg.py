@@ -1,9 +1,9 @@
-# Progressive HLR assembly guide renderer: generates per-step vector SVGs
+# Progressive HLR assembly guide renderer: draws per-step vector SVGs
 # (prior fitted solids in grey, newly added parts in black pulled along their
 # insertion axis, dashed landing trajectories, and lettered callout balloons)
 # plus per-part isometric thumbnails directly from OpenCascade B-Rep solids.
+# What the steps are is worked out in one place, src/cad/making/steps.ts.
 import math
-import re
 from html import escape
 
 from OCP.Bnd import Bnd_Box
@@ -70,74 +70,12 @@ def _center_of(shapes):
     return ((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)
 
 
-def _extent_of(shapes):
-    x0, y0, z0, x1, y1, z1 = _bbox_of(shapes)
-    return (x1 - x0, y1 - y0, z1 - z0)
-
-
-def _box_gap_sq(a, b):
-    dx = max(0.0, a[0] - b[3], b[0] - a[3])
-    dy = max(0.0, a[1] - b[4], b[1] - a[4])
-    dz = max(0.0, a[2] - b[5], b[2] - a[5])
-    return dx * dx + dy * dy + dz * dz
-
-
 def _translate_shape(shape, vec):
     if abs(vec[0]) < 1e-6 and abs(vec[1]) < 1e-6 and abs(vec[2]) < 1e-6:
         return shape
     trsf = gp_Trsf()
     trsf.SetTranslation(gp_Vec(vec[0], vec[1], vec[2]))
     return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
-
-
-def _letter(index):
-    out = ""
-    n = index
-    while True:
-        out = chr(ord("A") + (n % 26)) + out
-        n = n // 26 - 1
-        if n < 0:
-            break
-    return out
-
-
-def _classify_bought(name, specs, press_fit):
-    """Classify bought hardware into (prep_before_mating, order_rank, verb, note) using specs.kind first."""
-    kind = str((specs or {}).get("kind", "")).strip().lower()
-    n = name.lower()
-    if "heat-set" in kind or re.search(r"\bheat[- ]?set|threaded insert\b", n):
-        return (True, 0, "Press in", "Use a soldering iron tip; press flush and let cool before assembling.")
-    if press_fit:
-        return (True, 1, "Press in", "Press squarely until flush with the seat before joining parts.")
-    if re.search(r"\bbearing\b|\b608\b", n):
-        return (False, 1, "Press in", "Press squarely until flush with the seat.")
-    if re.search(r"\brod\b|\bshaft\b|\baxle\b|\bmotor\b|\bmagnet\b", n):
-        return (False, 1, "Fit", f"Install {name} in place.")
-    if kind in ("shcs", "bhcs", "fhcs", "hex bolt", "set screw") or re.search(r"\bscrew|\bbolt|\bshcs|\bbhcs|\bfhcs\b", n):
-        return (False, 2, "Fasten with", "Thread all screws snug first, then tighten evenly.")
-    if kind in ("hex nut", "flange nut", "washer") or re.search(r"\bnut\b|\bwasher\b", n):
-        return (False, 2, "Fit", f"Seat {name} in place.")
-    if re.search(r"\bfoot|\bfeet|\bpad|\badhesive\b", n):
-        return (False, 3, "Stick on", "Wipe the underside clean first so the adhesive holds.")
-    return (False, 2, "Fit", f"Install {name} in place.")
-
-
-def _pull_vector(inst_shapes, base_center, base_diag, explode_vec):
-    """Insertion pull-back vector for a newly fitted part, preferring exploded() direction."""
-    standoff = max(16.0, min(46.0, base_diag * 0.24))
-    if explode_vec is not None:
-        mag = math.sqrt(explode_vec[0] ** 2 + explode_vec[1] ** 2 + explode_vec[2] ** 2)
-        if mag > 1.0:
-            scale = min(mag, standoff * 1.35) / mag
-            return (explode_vec[0] * scale, explode_vec[1] * scale, explode_vec[2] * scale)
-    c = _center_of(inst_shapes)
-    dx, dy, dz = c[0] - base_center[0], c[1] - base_center[1], c[2] - base_center[2]
-    if abs(dx) + abs(dy) + abs(dz) < 1e-3:
-        return (0.0, 0.0, standoff)
-    nx, ny, nz = _norm((dx, dy, dz))
-    if abs(nz) > 0.65:
-        return (0.0, 0.0, math.copysign(standoff, nz))
-    return (nx * standoff, ny * standoff, nz * standoff)
 
 
 def _edges_to_svg(edges, to_svg, scale, *, stroke, width, dash=None):
@@ -317,226 +255,21 @@ def _render_step_svg(step_num, prior_shapes, new_entries, view_name="iso", width
     return "".join(parts)
 
 
-def _host_printed_group(bought_grp, printed_groups):
-    """Find the printed piece group whose bounding box sits closest to `bought_grp` (for pre-assembly inserts)."""
-    if not printed_groups:
-        return None
-    b_boxes = [_bbox_of(inst["shapes"]) for inst in bought_grp["instances"]]
-    best_grp = printed_groups[0]
-    best_score = float("inf")
-    for p_grp in printed_groups:
-        p_boxes = [_bbox_of(inst["shapes"]) for inst in p_grp["instances"]]
-        # Average minimum box gap from each hardware instance to its nearest instance of p_grp.
-        score = sum(min(_box_gap_sq(bb, pb) for pb in p_boxes) for bb in b_boxes) / max(1, len(b_boxes))
-        if score < best_score:
-            best_score = score
-            best_grp = p_grp
-    return best_grp
-
-
-def render_assembly_guide(printed_instances, bought_instances, *, title="Part"):
+def draw(plan, shapes_at):
     """
-    Build a progressive HLR assembly guide dict from printed and post-print bought solid instances.
-
-    Each instance dict carries:
-      - `name`: display label (identical labels share one kit letter)
-      - `shapes`: list of OCP TopoDS_Shape solids in at-rest world coordinates
-      - `explode`: optional (dx, dy, dz) translation vector from `exploded()`
-      - `kind`: "printed" or "bought"
-      - `specs`: optional dict of CAD specs
-      - `press_fit`: optional bool (marks hardware pressed into a host part before mating)
+    The pictures of an assembly guide: `{"items": [svg], "steps": [svg]}`, one of each item of the kit and one of each step, in the order `plan` lists them.
+    `plan` is what src/cad/making works out (print/assembly/guide.ts): every item's `solids`, and for every step what is there already (`prior`), what goes in (`parts`, each with its `letter`, its `solids` and how far it is pulled back, `pull`), and whether it is seen from `below`.
+    `shapes_at` gives the shapes of some solids by their places in the build, where they stand in the assembly.
     """
-    all_shapes = [sh for inst in (*printed_instances, *bought_instances) for sh in inst["shapes"]]
-    if not all_shapes:
-        return {"title": title, "items": [], "steps": []}
-
-    bx0, by0, bz0, bx1, by1, bz1 = _bbox_of(all_shapes)
-    base_center = ((bx0 + bx1) * 0.5, (by0 + by1) * 0.5, (bz0 + bz1) * 0.5)
-    base_diag = max(math.sqrt((bx1 - bx0) ** 2 + (by1 - by0) ** 2 + (bz1 - bz0) ** 2), 20.0)
-
-    printed_groups = []
-    printed_by_name = {}
-    for inst in printed_instances:
-        if not inst["shapes"]:
-            continue
-        lbl = inst["name"].strip() or "Part"
-        if lbl not in printed_by_name:
-            grp = {"name": lbl, "kind": "printed", "instances": []}
-            printed_by_name[lbl] = grp
-            printed_groups.append(grp)
-        printed_by_name[lbl]["instances"].append(inst)
-
-    bought_groups = []
-    bought_by_name = {}
-    for inst in bought_instances:
-        if not inst["shapes"]:
-            continue
-        lbl = inst["name"].strip() or "Hardware"
-        if lbl not in bought_by_name:
-            prep, rank, verb, note = _classify_bought(lbl, inst.get("specs"), bool(inst.get("press_fit")))
-            grp = {"name": lbl, "kind": "bought", "instances": [], "prep": prep, "rank": rank, "verb": verb, "note": note}
-            bought_by_name[lbl] = grp
-            bought_groups.append(grp)
-        bought_by_name[lbl]["instances"].append(inst)
-
-    if len(printed_groups) > 1:
-        def _vol(grp):
-            ex, ey, ez = _extent_of(grp["instances"][0]["shapes"])
-            return max(ex, 0.1) * max(ey, 0.1) * max(ez, 0.1)
-        base_idx = max(range(len(printed_groups)), key=lambda i: _vol(printed_groups[i]))
-        if base_idx != 0:
-            printed_groups.insert(0, printed_groups.pop(base_idx))
-
-    prep_bought = sorted([g for g in bought_groups if g["prep"]], key=lambda g: (g["rank"], g["name"]))
-    post_bought = sorted([g for g in bought_groups if not g["prep"]], key=lambda g: (g["rank"], g["name"]))
-
-    ordered_groups = printed_groups + prep_bought + post_bought
-    for idx, grp in enumerate(ordered_groups):
-        grp["letter"] = _letter(idx)
-        grp["thumbSvg"] = _render_item_svg(grp["instances"][0]["shapes"], grp["name"])
-        grp["steps"] = []
-
-    raw_steps = []
-    # Fit heat-set inserts and press-fit parts into their host piece before joining covers their seats.
-    prepped_by_host = {}
-    for grp in prep_bought:
-        host = _host_printed_group(grp, printed_groups)
-        host_shapes = [sh for inst in host["instances"] for sh in inst["shapes"]] if host else []
-        host_center = _center_of(host_shapes) if host_shapes else base_center
-        hx, hy, hz = _extent_of(host_shapes) if host_shapes else (base_diag, 0.0, 0.0)
-        host_diag = max(math.sqrt(hx * hx + hy * hy + hz * hz), 20.0)
-        raw_steps.append({
-            "title": f"{grp['verb']} {grp['name']}" + (f" into {host['name']}" if host else ""),
-            "note": grp["note"],
-            "isolated_prior": host_shapes,
-            "base_groups": [host] if host else [],
-            "new_groups": [grp],
-            "pull_center": host_center,
-            "pull_diag": host_diag,
-            "add_to_assembly": False,
-        })
-        if host is not None:
-            prepped_by_host.setdefault(id(host), []).append(grp)
-
-    p_cursor = 0
-    if printed_groups:
-        base_grp = printed_groups[0]
-        if len(printed_groups) > 1:
-            second = printed_groups[1]
-            raw_steps.append({
-                "title": f"Fit {second['name']} onto {base_grp['name']}",
-                "note": f"Align {second['name']} with {base_grp['name']} before tightening hardware.",
-                "base_groups": [base_grp],
-                "new_groups": [second],
-                "include_prepped": [base_grp, second],
-                "add_to_assembly": True,
-            })
-            p_cursor = 2
-        elif post_bought:
-            first_hw = post_bought.pop(0)
-            raw_steps.append({
-                "title": f"{first_hw['verb']} {first_hw['name']} into {base_grp['name']}",
-                "note": first_hw["note"],
-                "base_groups": [base_grp],
-                "new_groups": [first_hw],
-                "include_prepped": [base_grp],
-                "add_to_assembly": True,
-            })
-            p_cursor = 1
-        elif not prep_bought:
-            raw_steps.append({
-                "title": f"Inspect {base_grp['name']}",
-                "note": "Single printed piece — remove any supports and check fit.",
-                "base_groups": [],
-                "new_groups": [base_grp],
-                "include_prepped": [base_grp],
-                "add_to_assembly": True,
-            })
-            p_cursor = 1
-
-    while p_cursor < len(printed_groups):
-        grp = printed_groups[p_cursor]
-        raw_steps.append({
-            "title": f"Attach {grp['name']}",
-            "note": f"Position {grp['name']} onto the assembly.",
-            "base_groups": [],
-            "new_groups": [grp],
-            "include_prepped": [grp],
-            "add_to_assembly": True,
-        })
-        p_cursor += 1
-
-    for grp in post_bought:
-        raw_steps.append({
-            "title": f"{grp['verb']} {grp['name']}",
-            "note": grp["note"],
-            "base_groups": [],
-            "new_groups": [grp],
-            "add_to_assembly": True,
-        })
-
-    rendered_steps = []
-    assembly_prior = []
-    for step_idx, st in enumerate(raw_steps, start=1):
-        entries = []
-        step_items = []
-        avg_dz = 0.0
-        n_pulls = 0
-        isolated = st.get("isolated_prior")
-        prior_for_step = list(isolated) if isolated is not None else list(assembly_prior)
-        p_center = st.get("pull_center", base_center)
-        p_diag = st.get("pull_diag", base_diag)
-
-        # In isolated prep steps the host is already rendered as grey prior context, while in step 1 of mating
-        # the base group is drawn in black at rest so it receives its callout balloon.
-        if isolated is None:
-            for grp in st["base_groups"]:
-                grp["steps"].append(step_idx)
-                step_items.append({"letter": grp["letter"], "name": grp["name"], "kind": grp["kind"], "count": len(grp["instances"])})
-                for inst in grp["instances"]:
-                    entries.append({"letter": grp["letter"], "shapes": inst["shapes"], "pull": (0.0, 0.0, 0.0)})
-        else:
-            for grp in st["base_groups"]:
-                if not grp["steps"]:
-                    grp["steps"].append(step_idx)
-
-        for grp in st["new_groups"]:
-            grp["steps"].append(step_idx)
-            step_items.append({"letter": grp["letter"], "name": grp["name"], "kind": grp["kind"], "count": len(grp["instances"])})
-            for inst in grp["instances"]:
-                pull = (0.0, 0.0, 0.0) if (not prior_for_step and not st["base_groups"]) else _pull_vector(inst["shapes"], p_center, p_diag, inst.get("explode"))
-                entries.append({"letter": grp["letter"], "shapes": inst["shapes"], "pull": pull})
-                avg_dz += pull[2]
-                n_pulls += 1
-
-        view_name = "below" if (n_pulls > 0 and avg_dz / n_pulls < -8.0) else "iso"
-        svg = _render_step_svg(step_idx, prior_for_step, entries, view_name=view_name)
-        rendered_steps.append({
-            "number": step_idx,
-            "title": st["title"],
-            "note": st["note"],
-            "items": step_items,
-            "svg": svg,
-        })
-
-        if st.get("add_to_assembly", True):
-            for grp in (*st["base_groups"], *st["new_groups"]):
-                for inst in grp["instances"]:
-                    assembly_prior.extend(inst["shapes"])
-            for host in st.get("include_prepped", ()):
-                for prep_grp in prepped_by_host.get(id(host), ()):
-                    for inst in prep_grp["instances"]:
-                        assembly_prior.extend(inst["shapes"])
-
-    items_out = [
-        {
-            "letter": grp["letter"],
-            "name": grp["name"],
-            "kind": grp["kind"],
-            "count": len(grp["instances"]),
-            "steps": sorted(set(grp["steps"])),
-            "thumbSvg": grp["thumbSvg"],
-        }
-        for grp in ordered_groups
-    ]
-    return {"title": title, "items": items_out, "steps": rendered_steps}
+    return {
+        "items": [_render_item_svg(shapes_at(item["solids"]), item["name"]) for item in plan["items"]],
+        "steps": [
+            _render_step_svg(
+                number,
+                shapes_at(step["prior"]),
+                [{"letter": part["letter"], "shapes": shapes_at(part["solids"]), "pull": tuple(part["pull"])} for part in step["parts"]],
+                view_name="below" if step["below"] else "iso",
+            )
+            for number, step in enumerate(plan["steps"], start=1)
+        ],
+    }

@@ -105,7 +105,7 @@ export interface Stage {
   savedDrawings: boolean;
   /** True while a tab other than the editor owns the stage, whose own panel takes the inspector's place. */
   fullStage: boolean;
-  /** Open a tab over the stage: "editor", "try". */
+  /** Open a tab over the stage: "editor", "try", "build". */
   open: (tab: StageTab) => void;
   commands: Pick<Commands, "picture" | "clip" | "draw">;
 }

@@ -137,16 +137,16 @@ describe("the guide for clients outside the app", () => {
       if (!("text" in core)) return;
       expect(core.text).not.toContain("- physics:");
       expect("error" in guideTopic(sections, "physics")).toBe(true);
-      expect(sections.tabs).toBeUndefined();
+      expect(sections.tabs).toContain("`build_step(");
       expect(guideTopic(sections, "all")).toMatchObject({ text: expect.not.stringMatching(/Try it|\btrials?\b/) });
     }
   });
 
   it("sends every agent to what fills the tabs beside the model, unasked, and names the helpers there", () => {
     for (const sections of [guide(), externalSections()]) {
-      expect(guideTopic(sections, "core")).toMatchObject({ text: expect.stringMatching(/without being asked \(read_guide `tabs`/) });
+      expect(guideTopic(sections, "core")).toMatchObject({ text: expect.stringMatching(/declare what fits the part without being asked: .*read_guide `tabs`/) });
       const tabs = guideTopic(sections, "tabs");
-      for (const helper of ["`trial`", "`readout`"]) expect(tabs).toMatchObject({ text: expect.stringContaining(helper) });
+      for (const helper of ["`trial`", "`readout`", "`before_start(", "`build_step(", "made_by"]) expect(tabs).toMatchObject({ text: expect.stringContaining(helper) });
     }
   });
 });

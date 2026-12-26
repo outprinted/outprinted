@@ -271,6 +271,12 @@ def parse_motion_directives(main_text):
     return motions_at, motions_in_steps
 
 
+def parse_guide_directive(main_text):
+    """What an assembly guide is to draw, from the comment directive its run ends in (`# guide draws: {...}`; guide_svg.py `draw`)."""
+    said = [line for line in main_text.splitlines() if line.startswith("# guide draws:")]
+    return json.loads(said[-1][len("# guide draws:") :])
+
+
 def apply_motions_at(root, built, all_motions, motions_at, scope, main_rel, say_error_and_exit, failed):
     """Pose the assembly at `# motions at: {...}` before exporting STEP and VXOB; the move each leaf it moves makes, by the leaf's id."""
     moves = {}

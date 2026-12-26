@@ -1,6 +1,6 @@
 import { SHOP } from "../cad/print/bom/shop";
 import { AMS } from "../cad/print/requests";
-import { SAFETY, TRY } from "../cad/requests";
+import { SAFETY, STEPS, TRY } from "../cad/requests";
 import { afterRead, type Session, viewOf } from "../document/session";
 import { fixRequest, NOTHING_TO_FIX, problemsOf } from "../engine/checks/checks";
 
@@ -24,6 +24,6 @@ const FIX: Worded = {
   },
 };
 
-export const requests = (): readonly Worded[] => [FIX, SHOP, AMS, TRY, SAFETY];
+export const requests = (): readonly Worded[] => [FIX, SHOP, AMS, TRY, STEPS, SAFETY];
 
 export const requestNamed = (name: string): Worded | undefined => requests().find((r) => r.name === name);

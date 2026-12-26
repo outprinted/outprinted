@@ -15,6 +15,7 @@ import { getJson, sendJson } from "@platform/ui/fetch.ts";
 import { useHeldWrites } from "@platform/ui/held.ts";
 import type { TabProps } from "../../workbench/rail";
 import { Heading, Note, Row } from "../../workbench/rows";
+import { makingPlan } from "../making/asked";
 import { boughtAs, focusPart, setHoveredPart, useHoveredPart } from "../partFocus";
 import { plural } from "@platform/shared/fmt.ts";
 
@@ -114,7 +115,9 @@ export function BoughtParts({ sessionId, view, busy, ask: onAsk, own }: TabProps
     if (part) move(part, to);
   };
 
-  const tools = inferTools(bought);
+  // By their names alone, but for a nut: whether its pocket holds it, and no wrench has to, is the shape's to say (making/plan.ts).
+  const plan = useQuery({ ...makingPlan(sessionId, view?.build ?? ""), enabled: !!view?.build && bought.some((b) => /\bnut\b/i.test(b.name)) });
+  const tools = plan.data?.plan.tools ?? inferTools(bought);
 
   return (
     <>

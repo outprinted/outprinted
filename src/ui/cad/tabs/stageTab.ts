@@ -1,13 +1,16 @@
-import { ActivityIcon, BoxIcon, type LucideIcon, PointerIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { ActivityIcon, BoxIcon, type LucideIcon, PointerIcon, WrenchIcon } from "lucide-react";
+import { createElement, lazy, type ReactNode } from "react";
 import type { CadView } from "../../../cad/shared";
 import type { StageTabProps } from "./TabPanel";
 import { markOf, type Statement, statements } from "./written";
 
+// Loaded as one opens: the editor needs none of it.
+const MakingStage = lazy(() => import("../making/MakingStage").then((m) => ({ default: m.MakingStage })));
+
 /**
  * What the stage is given over to: the part as it is edited, the part in use
- * (Try it), or under load (Stress test). A tab is its kind's id, or that,
- * a colon and which one it is ("study:pressure"). The address
+ * (Try it), under load (Stress test), or how it is made (Build it). A tab is its kind's
+ * id, or that, a colon and which one it is ("study:pressure"). The address
  * keeps it (`?tab=`), so a link opens on what it was copied from.
  */
 export type StageTab = string;
@@ -69,6 +72,14 @@ const KINDS: readonly TabKind[] = [
     icon: ActivityIcon,
     tabs: () => [{ id: "stress", label: "Stress test" }],
     helpers: ["clamp", "load"],
+  },
+  {
+    id: "build",
+    icon: WrenchIcon,
+    tabs: () => [{ id: "build", label: "Build it" }],
+    helpers: ["build_step", "before_start"],
+    add: { request: "steps", label: "How it goes together", icon: WrenchIcon, about: "What to have at hand, then each step in order" },
+    draw: ({ which: _, ...props }) => createElement(MakingStage, props),
   },
 ];
 

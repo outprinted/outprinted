@@ -106,6 +106,12 @@ export const CAD_REQUESTS: readonly PageRequest[] = [
     },
   },
   {
+    name: "steps",
+    command: { description: "The agent writes how the part is made and put together, for its Build it tab", takesText: true },
+    display: (about) => `Show how it goes together${about ? `: ${about}` : ""}`,
+    useOffered: (view) => !!view,
+  },
+  {
     name: "safety",
     command: { description: "The agent looks the part over for what could hurt someone: advice, not a certification", takesText: true },
     display: (focus) => `Check its safety${focus ? `: ${focus}` : ""}`,

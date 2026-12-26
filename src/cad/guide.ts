@@ -102,8 +102,12 @@ export const PAGE_PER_SIZE =
 const MAT_OPTIONS = MATERIALS.join(", ");
 
 /** What fills Try it: said only where it is, with Labs on (commands/table.ts). */
-const TRYING = `- **Try it**: the two to four things a person would do to the part, each a \`trial\` named as its button says it ("Push it along"), with \`at=\` the piece or point the action is applied to. \`lift\` for what is picked up, \`tilt\`, \`bump\` or \`shake\` for what must stay standing, \`push\` for what rolls, \`slide\` for what is pushed across a table, \`drive\` for a lever, a crank or a lid, \`spin\` for a wheel, \`drop\` for what gets dropped. Add \`expect\` where there is a right outcome, \`slider\` where the amount is worth playing with, and one or two \`readout\`s that show what the part is for. Weights and forces are the real ones, and check_physics runs them all. What moves on its own, or is not one plain solid, is declared first (read_guide \`physics\`).
-- **Where it is tried**: \`physics_scene(setting="kitchen")\` draws the place the part is used in round it, or \`"desk"\`, \`"table"\`, \`"workbench"\`, \`"garden"\`, \`"playroom"\`, \`"shelf"\`, \`"wall"\`, \`"studio"\`; left out, one is chosen by what the part is called. The place lies under the part, so what clamps to an edge or hangs from something main.py draws itself takes \`"studio"\`: a desk drawn below a desk edge is a second desk. Add what the part is for with \`prop("phone")\`, \`"mug"\`, \`"book"\` and so on, each of its real size and weight: \`pos=(x, y)\` stands it on the floor beside the part, \`(x, y, z)\` puts its middle there, where the part holds it. None may overlap the part at the start.`;
+const TRYING = (commands: ReadonlySet<string>) =>
+  commands.has("check_physics")
+    ? `- **Try it**: the two to four things a person would do to the part, each a \`trial\` named as its button says it ("Push it along"), with \`at=\` the piece or point the action is applied to. \`lift\` for what is picked up, \`tilt\`, \`bump\` or \`shake\` for what must stay standing, \`push\` for what rolls, \`slide\` for what is pushed across a table, \`drive\` for a lever, a crank or a lid, \`spin\` for a wheel, \`drop\` for what gets dropped. Add \`expect\` where there is a right outcome, \`slider\` where the amount is worth playing with, and one or two \`readout\`s that show what the part is for. Weights and forces are the real ones, and check_physics runs them all. What moves on its own, or is not one plain solid, is declared first (read_guide \`physics\`).
+- **Where it is tried**: \`physics_scene(setting="kitchen")\` draws the place the part is used in round it, or \`"desk"\`, \`"table"\`, \`"workbench"\`, \`"garden"\`, \`"playroom"\`, \`"shelf"\`, \`"wall"\`, \`"studio"\`; left out, one is chosen by what the part is called. The place lies under the part, so what clamps to an edge or hangs from something main.py draws itself takes \`"studio"\`: a desk drawn below a desk edge is a second desk. Add what the part is for with \`prop("phone")\`, \`"mug"\`, \`"book"\` and so on, each of its real size and weight: \`pos=(x, y)\` stands it on the floor beside the part, \`(x, y, z)\` puts its middle there, where the part holds it. None may overlap the part at the start.
+`
+    : "";
 
 /** CAD's sections of the modeling guide, by id: the guide places each (commands/guide.ts `buildGuide`). */
 export const CAD_GUIDE: readonly PlacedSection[] = [
@@ -112,7 +116,9 @@ main.py starts empty. Write the part with named dimensions at the top, ${parts.l
 
 A part that fits a product with published sizes (a phone, a board with a datasheet) has them looked up before main.py is written, even where the person gives sizes of their own. Where two sources are more than about 1 mm apart on a size the part must fit — the person's measurement and the maker's size, a photo and a drawing — build nothing yet, and do not pick one yourself, theirs included: say both, ask which holds and, of a measurement, where and how it was taken, and end your turn there.
 
-${commands.has("check_physics") ? "Beside the model the person has a tab to try the part, which main.py fills. Once the shape is right, declare trials for a part that moves, stands, carries or holds something, without being asked (read_guide `tabs`).\n\n" : ""}Design for 3D printing by default unless the person says otherwise (e.g. "not for printing"): closed solids, printable walls (at least 0.8 mm), stable bed orientation via \`def printed():\` (read_guide \`defaults\`) when pieces print better turned rather than distorting the assembled shape or collapsing separate components into one piece, and \`# [Print]\` settings when overhangs still need supports.` },
+Beside the model the person has tabs to ${commands.has("check_physics") ? "try the part and build it" : "build it"}, which main.py fills. Once the shape is right, declare what fits the part without being asked: ${commands.has("check_physics") ? "trials for one that moves, stands, carries or holds something, " : ""}steps where putting it together takes knowing how (read_guide \`tabs\`).
+
+Design for 3D printing by default unless the person says otherwise (e.g. "not for printing"): closed solids, printable walls (at least 0.8 mm), stable bed orientation via \`def printed():\` (read_guide \`defaults\`) when pieces print better turned rather than distorting the assembled shape or collapsing separate components into one piece, and \`# [Print]\` settings when overhangs still need supports.` },
   { id: "units", text: () => `## Units and conventions
 Millimeters. Z is up. Put the part roughly on z = 0 with its main axis near the origin, so the numbers are easy to check. A few millimeters off is fine and never worth another render.` },
   { id: "parameters", text: ({ said }) => `## Parameters: the part is a family, not one part
@@ -137,12 +143,9 @@ Do not fake a split by cutting one piece into two, and do not weld an assembly i
   { id: "motion", text: (inputs) => `## A mechanism that moves\n${parts.motion(inputs)}` },
   {
     id: "tabs",
-    text: ({ commands }) =>
-      commands.has("check_physics")
-        ? `## The tab beside the model: Try it
-main.py fills it with helpers that need no import${commands.has("library_docs") ? "; library_docs has each one's arguments" : ""}. Declare them last, once the pieces are right, with every size by the part's own variables, so they follow the sliders.
-${TRYING}`
-        : undefined,
+    text: ({ commands }) => `## The tabs beside the model: ${commands.has("check_physics") ? "Try it, " : ""}Build it
+main.py fills them with helpers that need no import${commands.has("library_docs") ? "; library_docs has each one's arguments" : ""}. Declare them last, once the pieces are right, with every size by the part's own variables, so they follow the sliders.
+${TRYING(commands)}- **Build it** works out how each piece is made and how they go together. Say only what it cannot know: \`before_start(...)\` for what to have or decide first; \`build_step(title, *parts, note=, tool=, look=, up=)\` for the steps whose order or trick matters, the rest following them; and on a piece that is not printed \`panel.made_by = "laser"\`, \`"mill"\`, \`"mold"\` or \`"hand"\` with a \`material\`. Set \`material\` before \`color\`: it brings a color of its own.`,
   },
   {
     id: "physics",

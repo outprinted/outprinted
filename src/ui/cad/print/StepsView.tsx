@@ -29,7 +29,8 @@ import { useLoaded } from "./Loaded";
 import { usePrinterMake } from "./Printer";
 import { atWork, PrinterMonitor } from "./PrinterMonitor";
 import { choose, showPrintView } from "./shown";
-import { EditsSaid, LiveSettings, plain, StepCard, stepKey, Steps, useTicks } from "./StepCards";
+import { EditsSaid, LiveSettings, plain, StepCard, stepKey, Steps } from "./StepCards";
+import { type Ticks, useTicks } from "./ticks";
 import { TestCard } from "./TestCard";
 
 /**
@@ -254,7 +255,7 @@ export function StepsView({ job, ...tab }: TabProps & { job: PrintJob }) {
 }
 
 /** Steps under their group's title, which folds them away and opens them again, with how many of them are done either way. */
-function Group({ title: written, keys, ticks, children }: { title: string; keys: string[]; ticks: ReturnType<typeof useTicks>; children: ReactNode }) {
+function Group({ title: written, keys, ticks, children }: { title: string; keys: string[]; ticks: Ticks; children: ReactNode }) {
   const title = plain(written);
   const folded = useStore(folds).has(title);
   const done = keys.filter(ticks.done).length;

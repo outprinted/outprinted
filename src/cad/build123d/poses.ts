@@ -4,6 +4,7 @@ import type { RenderResult } from "../../engine/build/runner";
 import { compose, IDENTITY, inverse, type Moments } from "../moves";
 import type { MarkedBought } from "../print/bom/types";
 import type { MotionRange } from "../shared";
+import type { DeclaredMaking, Process } from "../making/types";
 import type { DeclaredPhysics } from "../physics/types";
 import type { DeclaredLoadCase } from "../sim/types";
 
@@ -79,12 +80,37 @@ export interface Made {
   pauses?: number[];
   /** Per-solid exact mass/inertia and explicit MuJoCo rigid bodies, joints, props, and trials. */
   physics?: DeclaredPhysics;
+  /** How its printed solids are made where that is not by printing (`panel.made_by = "laser"`), by their places. */
+  madeBy?: Record<number, Exclude<Process, "print" | "buy">>;
+  /** What those are of, as their `material` is said, by their places. */
+  madeOf?: Record<number, string>;
+  /** The steps it is put together by and what to know first, as its program says them (`build_step`, `before_start`; build123d/making.py). */
+  making?: DeclaredMaking;
   /** Structural load cases declared via `clamp()` and `load()` for `check_load` and the simulation viewport. */
   loadCases?: DeclaredLoadCase[];
 }
 
 /** The printed solids that are no part of what is made, by their places: the supports made with it and its pause blanks. */
 export const supportsIn = (made: Made): Set<number> => new Set([...(made.supports ?? []), ...(made.blanks ?? []).map((b) => b.solid)]);
+
+/** Non-bought, non-support solid indices that are printed: drops a piece (`made.pieces[i]`) only when every solid in it is marked `made_by`. */
+export function printedSolids(made: Made): number[] {
+  const rested = made.pieces.length - made.bought;
+  const props = supportsIn(made);
+  const byPiece = new Map<number, number[]>();
+  for (let i = 0; i < rested; i++) {
+    if (props.has(i)) continue;
+    const g = made.pieces[i]!;
+    const list = byPiece.get(g);
+    if (list) list.push(i);
+    else byPiece.set(g, [i]);
+  }
+  const out: number[] = [];
+  for (const solids of byPiece.values()) {
+    if (!made.madeBy || !solids.every((i) => made.madeBy![i])) out.push(...solids);
+  }
+  return out;
+}
 
 /** The line a run says what it made on. */
 const SAID = "MADE: ";

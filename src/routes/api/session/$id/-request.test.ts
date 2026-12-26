@@ -29,7 +29,7 @@ describe.skipIf(!!cannotRender())("the request route", () => {
     expect(await asked(s.id, "for=fix")).toEqual([200, { ok: true, prompt: "fix", text: expect.stringMatching(/^Fix all 2 problems the checks flag on version #1:\n- [^\n]+\n- [^\n]+$/) }]);
     await mutateCode(s, () => py(`show(${block(10)})`), "one cube");
     expect(await asked(s.id, "for=fix")).toEqual([409, { ok: false, prompt: "fix", error: NOTHING_TO_FIX }]);
-    expect(await asked(s.id, "for=adversarial-review")).toEqual([400, { ok: false, error: "for is one of fix, shop, ams, try, safety" }]);
+    expect(await asked(s.id, "for=adversarial-review")).toEqual([400, { ok: false, error: "for is one of fix, shop, ams, try, steps, safety" }]);
     expect(await asked(`request-route-none-${Date.now()}`, "for=fix")).toEqual([404, { ok: false, error: "no such document" }]);
   });
 });

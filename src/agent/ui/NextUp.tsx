@@ -7,6 +7,7 @@ export function NextUp({ asks, open, ask }: { /** A model can be asked. */ asks:
   const says = (words: string) => () => ask({ words, send: true });
   const chips: Array<{ label: string; title: string; run: () => void; asks?: true }> = [
     ...(labs ? [{ label: "Try it", title: "Drop it, push it, work it: the part in use, on the stage", run: () => open("try") }] : []),
+    { label: "See how it goes together", title: "Each step of making it, played on the stage", run: () => open("build") },
     { label: "Explain this design", title: "Ask why it is made the way it is", run: says("Explain this design: what each piece does, why it is shaped as it is, and which sizes matter most."), asks: true },
     { label: "More ideas", title: "Ask what else it could be", run: says("What would make this better, or take it further? Give me a few ideas, a line each, and wait for me to pick one."), asks: true },
   ];

@@ -9,6 +9,9 @@ import type { Value } from "../../shared/echo";
  * `<!-- picture ... -->` directives. Browser-safe.
  */
 
+/** What a plate, from 1, is ticked off as printed by, on the Print tab and in Build it (`Session.ticked`). */
+export const plateTick = (plate: number): string => `plate ${plate}`;
+
 /** What the steps can name: each value, and how a `{name}` shows it (a choice's label, a number without float noise). */
 export type Scope = Map<string, { value: Value; text: string }>;
 

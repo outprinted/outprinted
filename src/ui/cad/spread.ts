@@ -11,20 +11,36 @@ const GO = { waited: 12, ahead: 5 };
 /** Do `work` between frames till `signal` stops it, sooner while `waited` says someone is waiting for it. One that is stopped never settles. */
 export function spread<T>(work: Work<T>, waited: () => boolean, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
+    let finished = false;
+    const stop = () => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener("abort", stop);
+      work.return(undefined as T);
+    };
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
     const go = () => {
-      if (signal.aborted) return;
+      if (finished || signal.aborted) return stop();
       try {
         const until = performance.now() + (waited() ? GO.waited : GO.ahead);
         do {
           const step = work.next();
-          if (step.done) return resolve(step.value);
+          if (step.done) {
+            finished = true;
+            signal.removeEventListener("abort", stop);
+            return resolve(step.value);
+          }
         } while (performance.now() < until);
       } catch (e) {
+        finished = true;
+        signal.removeEventListener("abort", stop);
         return reject(e);
       }
       next();
     };
     const next = () => {
+      if (finished) return;
       if (waited()) return atOnce(go);
       // Not every browser says when it is idle (Safari does not).
       typeof requestIdleCallback === "undefined" ? setTimeout(go, 16) : requestIdleCallback(go, { timeout: 100 });

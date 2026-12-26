@@ -328,6 +328,8 @@ warnings.showwarning = warned
 
 
 def failed(e):
+    if isinstance(e, errors.AtLine):
+        say_error_and_exit(str(e), rel(e.file), e.line)
     frames = traceback.extract_tb(e.__traceback__)
     own = [f for f in frames if _in_project(f.filename)]
     file_at = rel(own[-1].filename) if own else None
@@ -349,7 +351,7 @@ def failed(e):
 
 
 import build123d as bd  # noqa: E402
-from _cad_runner import assembly, errors, kept, letters, links, loads, mesh, opcache, patches, physics, poses, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, errors, kept, letters, links, loads, making, mesh, opcache, patches, physics, poses, queries, sizes, supports  # noqa: E402
 
 patches.register_shipped_fonts(fonts_dir)
 patches.install_build123d_fixes()
@@ -357,6 +359,7 @@ letters.install(bd)
 letters.begin(_in_project, rel, main)
 loads.begin()
 physics.begin()
+making.begin()
 opcache.configure(cache_dir, uses_select, lambda: _warn_count[0], project_key)
 opcache.install_patches()
 patches.install_warehouse_patches(opcache)
@@ -469,6 +472,8 @@ builtins.col_box = physics.col_box
 builtins.col_cylinder = physics.col_cylinder
 builtins.col_capsule = physics.col_capsule
 builtins.col_sphere = physics.col_sphere
+builtins.build_step = making.build_step
+builtins.before_start = making.before_start
 builtins._cad_keeping = kept.keeping
 builtins._cad_sub = opcache.cad_sub
 builtins._cad_add = opcache.cad_add
@@ -851,92 +856,10 @@ if guide_only:
     try:
         from _cad_runner import guide_svg
 
-        _echo_budget[0] = 8
-        kept_guide = poses.evaluate_poses(
-            root,
-            built,
-            scope,
-            rel(main),
-            [],
-            set(),
-            has_params,
-            False,
-            solids_at,
-            held_of,
-            bought_as,
-            _in_project,
-            rel,
-            say_warning,
-            moment,
-        )
-        _echo_budget[0] = None
-        exp_pose = (kept_guide or {}).get("exploded") or {}
-
-        printed_by_key = {}
-        printed_order = []
-        leaf_solid_index = {}
-        cur_k = 0
-        for name, leaf in piece_list:
-            for solid in solids_at[id(leaf)]:
-                h_idx = held_of[cur_k]
-                leaf_solid_index.setdefault(id(leaf), []).append((h_idx, solid))
-                cur_k += 1
-
-        for name, leaf in piece_list:
-            if not solids_at[id(leaf)]:
-                continue
-            if bought_of(name, leaf) is not None:
-                continue
-            if poses.mark_of(leaf, "support") in (True, "blank"):
-                continue
-            op_grp = poses.one_piece_of(leaf, root)
-            gkey = ("one_piece", id(op_grp)) if op_grp is not None else ("leaf", id(leaf))
-            gname = (op_grp.label or name) if op_grp is not None else (leaf.label or name)
-            loc_above = above(leaf)
-            world_solids = [(loc_above * s).wrapped for s in solids_at[id(leaf)]]
-            first_h = leaf_solid_index[id(leaf)][0][0]
-            mv = exp_pose.get(str(first_h))
-            exp_vec = (float(mv[3]), float(mv[7]), float(mv[11])) if mv and len(mv) >= 12 else None
-            if gkey not in printed_by_key:
-                entry = {"name": gname, "kind": "printed", "shapes": [], "explode": exp_vec}
-                printed_by_key[gkey] = entry
-                printed_order.append(entry)
-            printed_by_key[gkey]["shapes"].extend(world_solids)
-
-        # Include only post-print hardware (`bought == "after"`); `bought == True` parts are fitted during print pauses.
-        bought_order = []
-        for b_idx, thing in enumerate(bought_whole):
-            b_shapes = []
-            b_exp = None
-            has_after = False
-            is_press_fit = bool(poses.mark_of(thing, "press_fit"))
-            for leaf in poses.leaves(thing):
-                if id(leaf) not in solids_at or not solids_at[id(leaf)]:
-                    continue
-                if bought_of(poses.path_of(leaf, root), leaf) == "after":
-                    has_after = True
-                if poses.mark_of(leaf, "press_fit"):
-                    is_press_fit = True
-                loc_above = above(leaf)
-                b_shapes.extend((loc_above * s).wrapped for s in solids_at[id(leaf)])
-                if b_exp is None and id(leaf) in leaf_solid_index:
-                    first_h = leaf_solid_index[id(leaf)][0][0]
-                    mv = exp_pose.get(str(first_h))
-                    if mv and len(mv) >= 12:
-                        b_exp = (float(mv[3]), float(mv[7]), float(mv[11]))
-            if b_shapes and has_after:
-                bought_order.append({
-                    "name": marked[b_idx]["name"],
-                    "kind": "bought",
-                    "shapes": b_shapes,
-                    "explode": b_exp,
-                    "specs": marked[b_idx].get("specs"),
-                    "press_fit": is_press_fit,
-                })
-
-        guide_payload = guide_svg.render_assembly_guide(printed_order, bought_order, title=getattr(root, "label", "") or "Part")
+        placed = {held_of[k]: (above(leaf) * solid).wrapped for k, (leaf, solid) in enumerate((leaf, solid) for _, leaf in piece_list for solid in solids_at[id(leaf)])}
+        drawn = guide_svg.draw(poses.parse_guide_directive(main_text), lambda solids: [placed[i] for i in solids])
         with open(out, "w", encoding="utf-8") as fh:
-            json.dump(guide_payload, fh, separators=(",", ":"))
+            json.dump(drawn, fh, separators=(",", ":"))
     except BaseException as e:
         say_error_and_exit(f"what the program shows could not be drawn as an assembly guide: {type(e).__name__}: {e}")
     done(0)
@@ -1083,6 +1006,35 @@ physics_meta = physics.collect(
 )
 if physics_meta:
     said_made["physics"] = physics_meta
+
+
+def solids_in(node):
+    """The solids of a part the program names, by their places in the build."""
+    inside = physics.leaf_ids_of(node)
+    return [h for h, k in enumerate(held) if id(step_solids[k][1]) in inside]
+
+
+made_by, made_of = {}, {}
+for h, k in enumerate(held):
+    process = poses.mark_of(step_solids[k][1], "made_by")
+    if process is None or bought[k]:
+        continue
+    if process not in making.PROCESSES:
+        say_error_and_exit(f"{solid_names[h]}.made_by is {process!r}: say one of {', '.join(repr(p) for p in making.PROCESSES)}")
+    if process != "print":
+        made_by[h] = process
+        if stuff := making.named_material(poses.mark_of(step_solids[k][1], "material")):
+            made_of[h] = stuff
+if made_by:
+    said_made["madeBy"] = made_by
+if made_of:
+    said_made["madeOf"] = made_of
+try:
+    steps_said = making.collect(solids_in)
+except BaseException as e:
+    failed(e)
+if steps_said:
+    said_made["making"] = steps_said
 load_cases = loads.collect(solid_names, solid_boxes, bought_count)
 if load_cases:
     said_made["loadCases"] = load_cases

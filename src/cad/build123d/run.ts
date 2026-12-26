@@ -30,6 +30,7 @@ import QUERIES_PY from "../../../build123d/queries.py?raw";
 import RUNNER_PY from "../../../build123d/runner.py?raw";
 import SIZES_PY from "../../../build123d/sizes.py?raw";
 import SOURCES_PY from "../../../build123d/sources.py?raw";
+import STUDIES_PY from "../../../build123d/studies.py?raw";
 import SUPPORTS_PY from "../../../build123d/supports.py?raw";
 import WARM_PY from "../../../build123d/warm.py?raw";
 import { fontsIn, pythonBootstrap, type PythonInstall, pythonUnder } from "./locate";
@@ -81,6 +82,7 @@ const RUNNER_MODULES: Record<string, string> = {
   queries: QUERIES_PY,
   sizes: SIZES_PY,
   sources: SOURCES_PY,
+  studies: STUDIES_PY,
   supports: SUPPORTS_PY,
 };
 

@@ -288,7 +288,7 @@ describe("a client over HTTP", () => {
       const off = await inspect();
       expect(off.tools).not.toContain("check_physics");
       expect(off.tools).not.toContain("check_load");
-      expect(off.prompts).toEqual(expect.arrayContaining(["steps"]));
+      expect(off.prompts).toEqual(expect.arrayContaining(["steps", "study"]));
       expect(off.prompts).not.toContain("try");
       expect(off.core).not.toContain("- physics:");
       expect(off.motion).not.toContain("check_physics");

@@ -30,6 +30,7 @@ import { attachmentsFrom, type Attachment } from "@platform/ui/attachments.ts";
 import { Button } from "@platform/ui/button.tsx";
 import { Resizer } from "@platform/ui/resizer.tsx";
 import { cn } from "@platform/ui/utils.ts";
+import type { CadView } from "../../cad/shared";
 import type { Example } from "../../shared/examples";
 import { openSettings } from "../../ui/account/settingsOpen";
 import { CAD_REQUESTS } from "../../ui/cad/workbench";
@@ -539,7 +540,7 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
    * A button of the workbench's: Fix and a request that does not take words
    * ("Optimize for AMS printing") each start a turn, with no words of the
    * page's, the server wording them (agent.ts prepare), or with the button's
-   * own (`text`); one that waits for the person's (the
+   * own (`text`: a suggested study); one that waits for the person's (the
    * BOM's /shop) puts its command in the box; the rest put their words there,
    * a measurement after what is written, or send them (`send`).
    */
@@ -790,6 +791,7 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
                 }
                 {view && built && !failed && !busy && !elsewhere && !waiting && !voice.active && (
                   <NextUp
+                    view={view as CadView}
                     asks={!noModel}
                     open={(tab) => {
                       stage.current?.open(tab);

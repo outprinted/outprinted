@@ -116,7 +116,7 @@ main.py starts empty. Write the part with named dimensions at the top, ${parts.l
 
 A part that fits a product with published sizes (a phone, a board with a datasheet) has them looked up before main.py is written, even where the person gives sizes of their own. Where two sources are more than about 1 mm apart on a size the part must fit — the person's measurement and the maker's size, a photo and a drawing — build nothing yet, and do not pick one yourself, theirs included: say both, ask which holds and, of a measurement, where and how it was taken, and end your turn there.
 
-Beside the model the person has tabs to ${commands.has("check_physics") ? "try the part and build it" : "build it"}, which main.py fills. Once the shape is right, declare what fits the part without being asked: ${commands.has("check_physics") ? "trials for one that moves, stands, carries or holds something, " : ""}steps where putting it together takes knowing how (read_guide \`tabs\`).
+Beside the model the person has tabs to ${commands.has("check_physics") ? "try the part, build it" : "build it"} and study it, which main.py fills. Once the shape is right, declare what fits the part without being asked: ${commands.has("check_physics") ? "trials for one that moves, stands, carries or holds something, " : ""}steps where putting it together takes knowing how, a study for one that has to hold, carry, seal, keep warm or last (read_guide \`tabs\`).
 
 Design for 3D printing by default unless the person says otherwise (e.g. "not for printing"): closed solids, printable walls (at least 0.8 mm), stable bed orientation via \`def printed():\` (read_guide \`defaults\`) when pieces print better turned rather than distorting the assembled shape or collapsing separate components into one piece, and \`# [Print]\` settings when overhangs still need supports.` },
   { id: "units", text: () => `## Units and conventions
@@ -143,9 +143,10 @@ Do not fake a split by cutting one piece into two, and do not weld an assembly i
   { id: "motion", text: (inputs) => `## A mechanism that moves\n${parts.motion(inputs)}` },
   {
     id: "tabs",
-    text: ({ commands }) => `## The tabs beside the model: ${commands.has("check_physics") ? "Try it, " : ""}Build it
+    text: ({ commands }) => `## The tabs beside the model: ${commands.has("check_physics") ? "Try it, " : ""}Build it, studies
 main.py fills them with helpers that need no import${commands.has("library_docs") ? "; library_docs has each one's arguments" : ""}. Declare them last, once the pieces are right, with every size by the part's own variables, so they follow the sliders.
-${TRYING(commands)}- **Build it** works out how each piece is made and how they go together. Say only what it cannot know: \`before_start(...)\` for what to have or decide first; \`build_step(title, *parts, note=, tool=, look=, up=)\` for the steps whose order or trick matters, the rest following them; and on a piece that is not printed \`panel.made_by = "laser"\`, \`"mill"\`, \`"mold"\` or \`"hand"\` with a \`material\`. Set \`material\` before \`color\`: it brings a color of its own.`,
+${TRYING(commands)}- **Build it** works out how each piece is made and how they go together. Say only what it cannot know: \`before_start(...)\` for what to have or decide first; \`build_step(title, *parts, note=, tool=, look=, up=)\` for the steps whose order or trick matters, the rest following them; and on a piece that is not printed \`panel.made_by = "laser"\`, \`"mill"\`, \`"mold"\` or \`"hand"\` with a \`material\`. Set \`material\` before \`color\`: it brings a color of its own.
+- **A study** is \`@study\` over a function of one input that returns what the part does at it, by formulas. Put the value that answers the person's question first: of several ways it can fail, the first to come. Give each value its unit, its piece, and its limit with a few words on what that limit is. Have the picture follow the slider: \`fill\` says what the input fills and how high, \`push\` where it presses and which way. Formulas, limits and what a bought part does are looked up and named in \`sources\`; \`assumes\` says what they leave out.`,
   },
   {
     id: "physics",

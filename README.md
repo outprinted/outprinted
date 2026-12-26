@@ -63,6 +63,7 @@ Prefer a window? [Download the desktop app](https://outprinted.com/#download) fo
 - **Checks before you print.** Thin walls, overhangs, open meshes, parts that tip over, and joints that collide.
 - **Try it (beta).** Push, tilt or drop the part where it is used and see it react. Not a strength test. Turn it on in Settings, under Labs.
 - **Build it.** How it is made and put together, to tick off step by step.
+- **Studies.** A chart of what it does as one thing changes, such as a planter's water, with its limits.
 - **Slices in the app.** Presets for Bambu Lab, Prusa, Voron, Creality, Anycubic and Elegoo. Supported Bambu Lab printers print straight from it, once you confirm.
 - **Builds on kits.** Gridfinity bins, threads, knobs. Install a [kit](https://outprinted.com/kits) once, then ask for the part.
 - **Leaves you the source.** A part is a folder of Python to read, edit and keep in Git. Export STEP, STL, 3MF, GLB or a dimensioned drawing.

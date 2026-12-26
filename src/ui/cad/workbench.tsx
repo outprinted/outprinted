@@ -112,6 +112,13 @@ export const CAD_REQUESTS: readonly PageRequest[] = [
     useOffered: (view) => !!view,
   },
   {
+    name: "study",
+    command: { description: "The agent adds a study: a tab that shows what the part does as one thing changes; words after it say what", takesText: true },
+    display: (of) => `Study ${of || "what matters most to it"}`,
+    useOffered: (view) => !!view,
+    fills: true,
+  },
+  {
     name: "safety",
     command: { description: "The agent looks the part over for what could hurt someone: advice, not a certification", takesText: true },
     display: (focus) => `Check its safety${focus ? `: ${focus}` : ""}`,

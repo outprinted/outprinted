@@ -4,7 +4,8 @@ import { labsOn, seed, test, write } from "./page";
 
 /**
  * What the tabs over the stage are for: Build it plays and keeps what is
- * ticked off, Try it does an action and reads it.
+ * ticked off, Try it does an action and reads it, a study answers its slider.
+ * The bar that opens them is tabs.spec.ts's.
  */
 
 const PART = py(`box = ${block(40, 30, 20)}
@@ -16,6 +17,10 @@ physics_scene(setting="studio")
 trial("Slide it", action="slide", target=whole, target_mm=60, dir=(1, 0, 0), run_ms=1500)
 readout("Moved", of=whole, measure="distance")
 build_step("Put the lid on", lid, note="Its corners over the box's.")
+
+@study("Draining", input="Hole", unit="mm", to=(1, 9), start=6, fill=(box, lambda hole: 2 * hole))
+def drain(hole):
+    return {"Time": (60 / hole, "s", box, "max", 20, "long enough to walk away from")}
 
 show(box, lid)`);
 
@@ -125,4 +130,44 @@ show(box)`);
   // Stood on its edge, it falls over with nothing done to it.
   await write(page, id, stands(30));
   await expect.poll(leans, { timeout: 90_000 }).toBeGreaterThan(20);
+});
+
+test("a study's slider moves its number, says when it is past its limit, and shows in the cut how full it is", async ({ page }) => {
+  await on(page, "study:study_1");
+  const result = page.getByTestId("study-result");
+  await expect(result).toContainText("10");
+  await expect(result).toContainText("Within its limit");
+  await expect(page.getByTestId("study-holds")).toContainText("from 3 mm");
+  await page.getByRole("slider", { name: "Hole" }).fill("2");
+  await expect(result).toContainText("30");
+  await expect(result).toContainText("Over its limit");
+  await expect(page.getByTestId("study-label-input")).toHaveText("Hole2 mm");
+});
+
+test("a study of the part in another state is drawn in it, each name at the place its value is", async ({ page }) => {
+  const raised = py(`box = ${block(40, 30, 20)}
+box.label = "box"
+lid = Pos(0, 0, 20) * ${block(40, 30, 4)}
+lid.label = "lid"
+low = lid.location
+
+def raise_lid(up):  # [0:80] Lid raised (mm)
+    lid.location = Pos(0, 0, up) * low
+
+@study("Held open", input="Load", unit="N", to=(0, 10), motions={"raise_lid": 60}, section=("y", 0))
+def held(load):
+    return {"Foot": (load, "N", box, (0, 0, 0)), "Rim": (load, "N", box, (0, 0, 20)), "Bend": (load, "MPa", lid)}
+
+show(box, lid)`);
+  await on(page, "study:study_1", raised);
+  await expect(page.getByTestId("study-label")).toHaveText([/^box/, /^lid/]);
+  /** How high on the stage each name's line ends, px from its top. */
+  const ends = () => page.getByTestId("study-labels").locator("circle").evaluateAll((all) => all.map((c) => Number(c.getAttribute("cy"))));
+  await expect.poll(async () => (await ends())[0]).toBeGreaterThan(0);
+  const [foot, lid] = await ends();
+  await page.getByRole("button", { name: "Rim" }).click();
+  await expect.poll(async () => (await ends())[0]).toBeLessThan(foot! - 10);
+  const [rim] = await ends();
+  // The middle of the lid is 22 mm up where it is built, and 60 more where the study has it.
+  expect((20 * (foot! - lid!)) / (foot! - rim!)).toBeCloseTo(82, 0);
 });

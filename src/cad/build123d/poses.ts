@@ -6,6 +6,7 @@ import type { MarkedBought } from "../print/bom/types";
 import type { MotionRange } from "../shared";
 import type { DeclaredMaking, Process } from "../making/types";
 import type { DeclaredPhysics } from "../physics/types";
+import type { DeclaredStudy } from "../study/types";
 import type { DeclaredLoadCase } from "../sim/types";
 
 /**
@@ -86,6 +87,8 @@ export interface Made {
   madeOf?: Record<number, string>;
   /** The steps it is put together by and what to know first, as its program says them (`build_step`, `before_start`; build123d/making.py). */
   making?: DeclaredMaking;
+  /** What it does as one thing about it changes (`@study`; build123d/studies.py). */
+  studies?: DeclaredStudy[];
   /** Structural load cases declared via `clamp()` and `load()` for `check_load` and the simulation viewport. */
   loadCases?: DeclaredLoadCase[];
 }

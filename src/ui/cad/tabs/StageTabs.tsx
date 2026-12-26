@@ -4,6 +4,7 @@ import { MenuItem, Popover } from "@platform/ui/popover.tsx";
 import { cn } from "@platform/ui/utils.ts";
 import type { Ask } from "../../workbench/rail";
 import { type Adding, type StageTab, type StageTabItem } from "./stageTab";
+import type { StudyIdea } from "./suggest";
 
 /** The panel the bar's tabs show: the stage, whichever is open. */
 export const STAGE_PANEL = "stage-panel";
@@ -39,11 +40,13 @@ function useOverflow() {
 }
 
 /**
- * The bar over the stage: what it is given over to, then a + with what else
+ * The bar over the stage: what it is given over to, then what it could be
+ * and is not yet — a study the part asks for, dashed, and a + with what else
  * there is to add, each asking the agent. It scrolls sideways where the tabs
  * do not fit, the open one kept in sight. A dot marks a tab with something
- * new since it was last open; one the agent is writing says so. At its end,
- * what the page has to say of the agent (`atWork`).
+ * new since it was last open; one the agent is writing says so, a study that
+ * is not built yet among them. At its end, what the page has to say of the
+ * agent (`atWork`).
  */
 export function StageTabs({
   tabs,
@@ -51,6 +54,7 @@ export function StageTabs({
   onTab,
   unseen,
   writing,
+  ideas,
   adds,
   ask,
   refusal,
@@ -65,6 +69,7 @@ export function StageTabs({
   unseen: ReadonlySet<StageTab>;
   /** Those the agent is writing, built or not. */
   writing: readonly StageTabItem[];
+  ideas: readonly StudyIdea[];
   /** The rows of its +. */
   adds: readonly Adding[];
   /** Asks the agent; none on a part there is nothing to add to. */
@@ -148,6 +153,21 @@ export function StageTabs({
               <Writing />
             </span>
           ))}
+          {ask &&
+            !coming.length &&
+            ideas.map((idea) => (
+              <button
+                key={idea.id}
+                type="button"
+                data-testid="tab-idea"
+                disabled={!!refusal}
+                title={`${idea.why}. ${refusal ?? (own ? "Copies the request, for your own agent" : "Asks the agent for a study of it")}`}
+                onClick={() => ask({ request: "study", text: idea.about })}
+                className={cn(PILL, "border border-border-strong border-dashed text-dim hover:border-primary/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-50")}
+              >
+                {idea.label}
+              </button>
+            ))}
         </div>
         {more.left && chevron(-1)}
         {more.right && chevron(1)}

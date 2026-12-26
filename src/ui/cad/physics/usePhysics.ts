@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { applyMassOverrides } from "../../../cad/physics/mjcf";
 import type { GrabMode, PhysicsSnapshot } from "../../../cad/physics/sim";
+import { planLiveTrialAction, resolveSpawnPose } from "../../../cad/physics/trialValidation";
 import type {
   CompiledPhysicsScene,
   DeclaredTrial,
@@ -261,13 +262,24 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
 
   const onSelectPose = useCallback(
     (poseId: string) => {
-      if (!readyRef.current) return;
+      const sc = sceneRef.current;
+      if (!sc || !readyRef.current) return;
+      const resolved = resolveSpawnPose(sc, poseId);
+      if (!resolved.found) {
+        setError(`Unknown spawn pose "${poseId}".`);
+        return;
+      }
+      if (resolved.pose?.invalidTargets?.length) {
+        setError(`Spawn pose "${resolved.pose.name}" has invalid targets: ${resolved.pose.invalidTargets.join(", ")}`);
+        return;
+      }
+      setError(null);
       setHeldBody(null);
       setGrabbingLabel(null);
       setGrabMode(null);
-      const pens = posePensRef.current[poseId] ?? [];
+      const pens = posePensRef.current[resolved.id] ?? [];
       setPenetrations(pens);
-      setActivePoseId(poseId);
+      setActivePoseId(resolved.id);
       viewport.current?.setPhysicsPenetrations(pens);
       if (pens.length > 0) {
         setPlaying(false);
@@ -276,7 +288,7 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
       } else {
         setPlaying(true);
       }
-      post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId });
+      post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId: resolved.id });
     },
     [post, viewport],
   );
@@ -376,120 +388,64 @@ export function usePhysics({ sessionId, build, viewport, ask, onExit }: Options)
     (tr: DeclaredTrial) => {
       const sc = sceneRef.current;
       if (!sc || !readyRef.current) return;
-      const rawPose = tr.spawnPose ?? "cad";
-      let poseId = "cad";
-      if (rawPose !== "cad") {
-        const matchedPose =
-          sc.spawnPoses.find((p) => p.id === rawPose) ??
-          sc.spawnPoses.find((p) => p.name.toLowerCase() === rawPose.toLowerCase()) ??
-          null;
-        if (!matchedPose) {
-          setError(`Trial "${tr.name}" references unknown spawn pose "${rawPose}".`);
-          return;
-        }
-        poseId = matchedPose.id;
+      const plan = planLiveTrialAction(sc, tr, posePensRef.current);
+      if (!plan.ok) {
+        setError(plan.error);
+        return;
       }
       setError(null);
       setHeldBody(null);
       setGrabbingLabel(null);
       setGrabMode(null);
-      const pens = posePensRef.current[poseId] ?? [];
-      setActivePoseId(poseId);
+      const pens = posePensRef.current[plan.poseId] ?? [];
+      setActivePoseId(plan.poseId);
       setPenetrations(pens);
       viewport.current?.setPhysicsPenetrations(pens);
       // Do not blast an overlapping start pose with live impulses: show red collision overlay and pause at t = 0.
-      if (pens.length > 0) {
+      if (plan.kind === "overlapPause") {
         setPlaying(false);
         setShowCollisions(true);
         viewport.current?.setPhysicsCollisions(true);
-        post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId });
+        post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId: plan.poseId });
         return;
       }
-      if (tr.targetError) {
-        setError(`Trial "${tr.name}": ${tr.targetError}`);
-        return;
-      }
-      let targetBody = null;
-      let targetProp = null;
-      let targetJoint = null;
-      if (tr.target !== null && tr.target !== undefined) {
-        if (tr.target.trim().length === 0) {
-          setError(`Trial "${tr.name}" has an empty target.`);
-          return;
-        }
-        const low = tr.target.toLowerCase();
-        targetJoint =
-          sc.joints.find((j) => j.id === tr.target || j.child === tr.target || j.label.toLowerCase() === low) ?? null;
-        targetBody =
-          sc.bodies.find((b) => b.id === tr.target || b.label.toLowerCase() === low) ??
-          (targetJoint ? (sc.bodies.find((b) => b.id === targetJoint!.child) ?? null) : null);
-        if (!targetBody && !targetJoint) {
-          targetProp = sc.props.find((p) => p.id === tr.target || p.label.toLowerCase() === low) ?? null;
-        }
-        if (!targetBody && !targetProp && !targetJoint) {
-          setError(`Trial "${tr.name}" target "${tr.target}" was not found in the scene.`);
-          return;
-        }
-      } else {
-        targetBody = sc.bodies.find((b) => !b.fixed) ?? sc.bodies[0] ?? null;
-        targetJoint = targetBody ? (sc.joints.find((j) => j.child === targetBody!.id) ?? null) : null;
-      }
-
-      const targetEntity = targetBody ?? targetProp;
       setPlaying(true);
-      if (tr.action === "drop") {
-        if (targetEntity && targetEntity.fixed) {
-          setError(`Trial "${tr.name}" action "drop" cannot drive fixed body "${targetEntity.label}".`);
-          return;
-        }
-        post({ type: "reset", buildId: buildIdRef.current, settleMs: 0, poseId });
-        return;
-      }
-      if ((tr.action === "push" || tr.action === "pull") && targetEntity && !targetEntity.fixed) {
-        const dir: Vec3 = tr.dir ?? (tr.action === "pull" ? [0, 0, 1] : [1, 0, 0]);
+      if (plan.kind === "reset") {
+        post({ type: "reset", buildId: buildIdRef.current, settleMs: plan.settleMs, poseId: plan.poseId });
+      } else if (plan.kind === "pulse") {
         post({
           type: "pulse",
           buildId: buildIdRef.current,
-          bodyId: targetEntity.id,
-          forceN: tr.forceN ?? 1.0,
-          dir,
-          durationMs: tr.durationMs,
-          pointMm: tr.point ?? null,
-          resetSettleMs: tr.settleMs,
-          poseId,
+          bodyId: plan.bodyId,
+          forceN: plan.forceN,
+          dir: plan.dir,
+          durationMs: plan.durationMs,
+          pointMm: plan.pointMm,
+          resetSettleMs: plan.resetSettleMs,
+          poseId: plan.poseId,
         });
-      } else if ((tr.action === "turn" || tr.action === "press") && targetJoint) {
+      } else if (plan.kind === "jointDrive") {
         post({
           type: "jointDrive",
           buildId: buildIdRef.current,
-          jointId: targetJoint.id,
-          force: tr.torqueNm ?? tr.forceN ?? (tr.action === "turn" ? 0.08 : 5.0),
-          durationMs: tr.durationMs,
-          resetSettleMs: tr.settleMs,
-          poseId,
+          jointId: plan.jointId,
+          force: plan.force,
+          durationMs: plan.durationMs,
+          resetSettleMs: plan.resetSettleMs,
+          poseId: plan.poseId,
         });
-      } else if (tr.action === "drive" && targetJoint && targetJoint.kind !== "ball") {
-        const isHinge = targetJoint.kind === "hinge";
-        const targetUser = isHinge ? tr.targetDeg : tr.targetMm;
-        if (targetUser === null || targetUser === undefined || !Number.isFinite(targetUser)) {
-          setError(`Trial "${tr.name}" action "drive" requires ${isHinge ? "target_deg" : "target_mm"}.`);
-          return;
-        }
+      } else {
         post({
           type: "jointMotorDrive",
           buildId: buildIdRef.current,
-          jointId: targetJoint.id,
-          targetUser,
-          maxEffort: isHinge
-            ? (tr.maxTorqueNm ?? tr.torqueNm ?? 0.06)
-            : (tr.maxForceN ?? tr.forceN ?? 6.0),
-          speedUser: tr.speed ?? (isHinge ? 180 : 60),
-          durationMs: tr.durationMs > 70 ? tr.durationMs : tr.runMs,
-          resetSettleMs: tr.settleMs,
-          poseId,
+          jointId: plan.jointId,
+          targetUser: plan.targetUser,
+          maxEffort: plan.maxEffort,
+          speedUser: plan.speedUser,
+          durationMs: plan.durationMs,
+          resetSettleMs: plan.resetSettleMs,
+          poseId: plan.poseId,
         });
-      } else {
-        setError(`Trial "${tr.name}" action "${tr.action}" is incompatible with its target.`);
       }
     },
     [post, viewport],

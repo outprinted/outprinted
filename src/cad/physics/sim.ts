@@ -1,6 +1,7 @@
 import type { MainModule, MjData, MjModel } from "@mujoco/mujoco";
 import { compose, inverse } from "../moves";
 import { axisAngleToQuat, eulerDegToQuat, quatErrorVec, quatMul, quatNormalize } from "./inertia";
+import { resolveAndValidateTrial, resolveSpawnPose } from "./trialValidation";
 import type {
   BodyTelemetry,
   CompiledBody,
@@ -612,22 +613,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
   let lastMotorStalled = false;
   let peakContactForceN = 0;
   let resetCount = 0;
-  let substepJointTrack: { jb: JointBinding; min: number; max: number } | null = null;
+  let substepJointTracks: Array<{ jb: JointBinding; min: number; max: number }> = [];
 
   const defaultPoseId = scene.spawnPoses.find((p) => p.default)?.id ?? "cad";
   let activePoseId = defaultPoseId;
 
   const mjMeshType = Number(mj.mjtGeom?.mjGEOM_MESH?.value ?? 7);
 
-  /** Resolve a pose reference unambiguously: `"cad"` -> CAD rest, exact `id` match first, case-insensitive name second. */
-  function resolvePose(ref: string | null | undefined): { id: string; pose: DeclaredSpawnPose | null; found: boolean } {
-    if (!ref || ref === "cad") return { id: "cad", pose: null, found: true };
-    const byId = scene.spawnPoses.find((p) => p.id === ref);
-    if (byId) return { id: byId.id, pose: byId, found: true };
-    const low = ref.toLowerCase();
-    const byName = scene.spawnPoses.find((p) => p.name.toLowerCase() === low);
-    if (byName) return { id: byName.id, pose: byName, found: true };
-    return { id: "cad", pose: null, found: false };
+  /** Resolve a pose reference consistently with Live trials (`resolveSpawnPose`). */
+  function resolvePose(ref: string | null | undefined) {
+    return resolveSpawnPose(scene, ref);
   }
 
   /**
@@ -1503,10 +1498,10 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         if (d.time < prevTime + subDt * 0.25) {
           resetCount++;
         }
-        if (substepJointTrack) {
-          const jv = readJointValue(substepJointTrack.jb);
-          if (jv < substepJointTrack.min) substepJointTrack.min = jv;
-          if (jv > substepJointTrack.max) substepJointTrack.max = jv;
+        for (const trk of substepJointTracks) {
+          const jv = readJointValue(trk.jb);
+          if (jv < trk.min) trk.min = jv;
+          if (jv > trk.max) trk.max = jv;
         }
       }
 
@@ -2008,23 +2003,11 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
   }
 
   function runTrial(tr: DeclaredTrial): PhysicsTrialReport {
-    const notes: string[] = [];
-    let invalidReason = false;
+    const resolved = resolveAndValidateTrial(scene, tr);
+    const notes: string[] = [...resolved.errors];
+    let invalidReason = resolved.errors.length > 0;
 
-    if (scene.validationErrors && scene.validationErrors.length > 0) {
-      invalidReason = true;
-      for (const err of scene.validationErrors) notes.push(err);
-    }
-
-    const poseResolved = resolvePose(tr.spawnPose ?? "cad");
-    if (!poseResolved.found) {
-      invalidReason = true;
-      notes.push(`Unknown spawn pose "${tr.spawnPose}"`);
-    } else if (poseResolved.pose?.invalidTargets?.length) {
-      invalidReason = true;
-      notes.push(`Spawn pose "${poseResolved.pose.name}" has invalid targets: ${poseResolved.pose.invalidTargets.join(", ")}`);
-    }
-    reset(0, poseResolved.found ? poseResolved.id : "cad");
+    reset(0, resolved.poseFound ? resolved.poseId : "cad");
     const initPens = detectInitialPenetrations();
     if (initPens.length > 0) {
       invalidReason = true;
@@ -2033,109 +2016,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       );
     }
 
-    // Resolve explicit target honestly without silently falling back on unregistered CAD objects or bogus names.
-    const findExplicitBody = (t: string) =>
-      bodyMeta.get(t) ?? scene.bodies.find((b) => b.label.toLowerCase() === t.toLowerCase()) ?? null;
-    const findExplicitProp = (t: string) =>
-      propMeta.get(t) ?? scene.props.find((p) => p.label.toLowerCase() === t.toLowerCase()) ?? null;
-    const findExplicitJoint = (t: string) =>
-      jointById.get(t) ??
-      jointByChild.get(t) ??
-      [...jointById.values()].find((j) => j.decl.label.toLowerCase() === t.toLowerCase()) ??
-      null;
-
-    let targetBody: CompiledBody | null = null;
-    let targetProp: DeclaredProp | null = null;
-    let targetJoint: JointBinding | null = null;
-
-    if (tr.targetError) {
-      invalidReason = true;
-      notes.push(tr.targetError);
-    } else if (tr.target !== null && tr.target !== undefined) {
-      if (tr.target.trim().length === 0) {
-        invalidReason = true;
-        notes.push('Target "" not found in physics scene');
-      } else {
-        targetJoint = findExplicitJoint(tr.target);
-        targetBody = findExplicitBody(tr.target) ?? (targetJoint ? (bodyMeta.get(targetJoint.decl.child) ?? null) : null);
-        if (!targetBody && !targetJoint) {
-          targetProp = findExplicitProp(tr.target);
-        }
-        if (!targetBody && !targetProp && !targetJoint) {
-          invalidReason = true;
-          notes.push(`Target "${tr.target}" not found in physics scene`);
-        }
-      }
-    } else {
-      targetBody = scene.bodies.find((b) => !b.fixed) ?? scene.bodies[0] ?? null;
-      if (targetBody) targetJoint = jointByChild.get(targetBody.id) ?? null;
-    }
-
-    // Reject trials honestly when any declared coupling in the scene failed validation.
-    for (const c of scene.couplings ?? []) {
-      if (c.error) {
-        invalidReason = true;
-        notes.push(`Invalid coupling "${c.label}": ${c.error}`);
-      }
-    }
+    const targetBody = resolved.targetBody;
+    const targetProp = resolved.targetProp;
+    const targetJoint = resolved.targetJoint ? (jointById.get(resolved.targetJoint.id) ?? null) : null;
+    const observedJoint = resolved.observedJoint ? (jointById.get(resolved.observedJoint.id) ?? null) : null;
 
     const targetId = targetBody?.id ?? targetProp?.id ?? null;
     const targetMj = targetId ? idToMj.get(targetId) : undefined;
-
-    let observedJoint: JointBinding | null = null;
-    if (tr.observeError) {
+    if ((tr.action === "push" || tr.action === "pull" || tr.action === "drop") && targetId && targetMj === undefined) {
       invalidReason = true;
-      notes.push(tr.observeError);
-    } else if (tr.observe !== null && tr.observe !== undefined) {
-      if (tr.observe.trim().length === 0) {
-        invalidReason = true;
-        notes.push('Observed target "" not found in physics scene');
-      } else {
-        observedJoint = findExplicitJoint(tr.observe);
-        if (!observedJoint) {
-          const ob = findExplicitBody(tr.observe);
-          if (ob) observedJoint = jointByChild.get(ob.id) ?? null;
-        }
-        if (!observedJoint) {
-          invalidReason = true;
-          notes.push(`Observed joint "${tr.observe}" not found in physics scene`);
-        }
-      }
-    }
-
-    if (tr.action === "turn" || tr.action === "press") {
-      if (!targetJoint) {
-        invalidReason = true;
-        notes.push(`Action "${tr.action}" requires a joint target`);
-      } else if (tr.action === "turn" && targetJoint.decl.kind !== "hinge") {
-        invalidReason = true;
-        notes.push(`Action "turn" is incompatible with ${targetJoint.decl.kind} joint "${targetJoint.decl.label}"`);
-      } else if (tr.action === "press" && targetJoint.decl.kind !== "slide") {
-        invalidReason = true;
-        notes.push(`Action "press" is incompatible with ${targetJoint.decl.kind} joint "${targetJoint.decl.label}"`);
-      }
-    } else if (tr.action === "drive") {
-      if (!targetJoint) {
-        invalidReason = true;
-        notes.push('Action "drive" requires a 1-DOF hinge or slide joint target');
-      } else if (targetJoint.decl.kind === "ball") {
-        invalidReason = true;
-        notes.push(`Action "drive" does not support ball joint "${targetJoint.decl.label}"`);
-      } else if (targetJoint.decl.kind === "hinge" && (tr.targetDeg === null || tr.targetDeg === undefined || !Number.isFinite(tr.targetDeg))) {
-        invalidReason = true;
-        notes.push('Action "drive" on a hinge requires finite target_deg');
-      } else if (targetJoint.decl.kind === "slide" && (tr.targetMm === null || tr.targetMm === undefined || !Number.isFinite(tr.targetMm))) {
-        invalidReason = true;
-        notes.push('Action "drive" on a slide requires finite target_mm');
-      }
-    } else if (tr.action === "push" || tr.action === "pull" || tr.action === "drop") {
-      if (targetMj === undefined) {
-        invalidReason = true;
-        notes.push(`Action "${tr.action}" requires a target body`);
-      } else if (targetBody?.fixed || targetProp?.fixed) {
-        invalidReason = true;
-        notes.push(`Action "${tr.action}" cannot drive fixed body "${targetBody?.label ?? targetProp?.label}"`);
-      }
+      notes.push(`Action "${tr.action}" requires a target body`);
     }
 
     // Settle phase before applying external action (for drop, start from t=0 so drop height is measured accurately).
@@ -2243,10 +2133,21 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       const f = tr.forceN ?? 1.0;
       const dir: Vec3 = tr.dir ?? (tr.action === "pull" ? [0, 0, 1] : [1, 0, 0]);
       applyPulse(targetId, f, dir, tr.durationMs, tr.point);
-    } else if (!diverged && (tr.action === "turn" || tr.action === "press") && targetJoint) {
+    } else if (
+      !diverged &&
+      targetJoint &&
+      ((tr.action === "turn" && targetJoint.decl.kind === "hinge") ||
+        (tr.action === "press" && targetJoint.decl.kind === "slide"))
+    ) {
       const effort = tr.torqueNm ?? tr.forceN ?? (tr.action === "turn" ? 0.08 : 5.0);
       applyJointDrive(targetJoint.decl.id, effort, tr.durationMs);
-    } else if (!diverged && tr.action === "drive" && targetJoint && targetJoint.decl.kind !== "ball") {
+    } else if (
+      !diverged &&
+      tr.action === "drive" &&
+      targetJoint &&
+      targetJoint.decl.kind !== "ball" &&
+      resolved.errors.length === 0
+    ) {
       const isHinge = targetJoint.decl.kind === "hinge";
       const targetUser = isHinge ? (tr.targetDeg ?? 0) : (tr.targetMm ?? 0);
       const maxEffort = isHinge
@@ -2261,8 +2162,24 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     let peakTiltDeg = targetMj !== undefined ? tiltDegOf(d, targetMj) : 0;
     let maxDispMm = 0;
     let motorStalled = false;
-    const jInit = targetJoint ? readJointValue(targetJoint) : null;
-    substepJointTrack = targetJoint && jInit !== null ? { jb: targetJoint, min: jInit, max: jInit } : null;
+    const targetTrack =
+      targetJoint !== null
+        ? (() => {
+            const jInit = readJointValue(targetJoint);
+            return { jb: targetJoint, min: jInit, max: jInit };
+          })()
+        : null;
+    const observedTrack =
+      observedJoint !== null && observedJoint !== targetJoint
+        ? (() => {
+            const jInit = readJointValue(observedJoint);
+            return { jb: observedJoint, min: jInit, max: jInit };
+          })()
+        : null;
+    substepJointTracks = [
+      ...(targetTrack ? [targetTrack] : []),
+      ...(observedTrack ? [observedTrack] : []),
+    ];
 
     // Sample joint extrema inside EVERY MuJoCo substep so sub-millisecond transient stop peaks never hide!
     const chunk = 10;
@@ -2293,18 +2210,20 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     } finally {
       // Captured before clearing tracker below.
     }
-    const jMin = substepJointTrack ? substepJointTrack.min : null;
-    const jMax = substepJointTrack ? substepJointTrack.max : null;
-    substepJointTrack = null;
+    const jMin = targetTrack ? targetTrack.min : null;
+    const jMax = targetTrack ? targetTrack.max : null;
+    const trackedJoints = substepJointTracks;
+    substepJointTracks = [];
 
-    // Unconditionally verify physical stop integrity on any limited observed joint (even without min_travel!).
-    if (targetJoint?.decl.range && jMin !== null && jMax !== null) {
-      const [rLo, rHi] = targetJoint.decl.range;
-      const stopTol = targetJoint.decl.kind === "hinge" ? 3.5 : 0.4;
-      if (jMax > rHi + stopTol || jMin < rLo - stopTol) {
+    // Unconditionally verify physical stop integrity on every tracked limited joint (even without min_travel!).
+    for (const trk of trackedJoints) {
+      if (!trk.jb.decl.range) continue;
+      const [rLo, rHi] = trk.jb.decl.range;
+      const stopTol = trk.jb.decl.kind === "hinge" ? 3.5 : 0.4;
+      if (trk.max > rHi + stopTol || trk.min < rLo - stopTol) {
         invalidReason = true;
         notes.push(
-          `Joint breached declared stop [${rLo}, ${rHi}] (substep peak [${jMin.toFixed(2)}, ${jMax.toFixed(2)}])`,
+          `Joint "${trk.jb.decl.label}" breached declared stop [${rLo}, ${rHi}] (substep peak [${trk.min.toFixed(2)}, ${trk.max.toFixed(2)}])`,
         );
       }
     }

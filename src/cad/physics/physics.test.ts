@@ -714,6 +714,13 @@ trial("Turn tiny knob", action="turn", target=j_knob, torque_nm=0.004, duration_
 trial("Impossible 150 deg on 120 deg knob", action="turn", target=j_knob, torque_nm=0.004, duration_ms=180, settle_ms=100, run_ms=400, expect={"min_travel": 150})
 # Substep stop-breach detection MUST fail even when min_travel is NOT requested!
 trial("Overdriven 0.08 Nm stop breach", action="turn", target=j_knob, torque_nm=0.08, duration_ms=180, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+# P1-5: Off-axis push breaching the 120 deg stop MUST produce identical verdicts across body ID, body label, joint ID, and joint label!
+trial("Push stop breach by body ID", action="push", target=b_knob, force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by body label", action="push", target="Tiny undamped knob", force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by joint ID", action="push", target=j_knob, force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by joint label", action="push", target="Knob dial", force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+# P1-3: Empty spawn_pose="" MUST fail headless verification just like Live!
+trial("Empty spawn pose rejected", action="turn", target=j_knob, torque_nm=0.004, duration_ms=180, settle_ms=100, run_ms=400, spawn_pose="", expect={"min_travel": 60})
 show(Compound(children=[case_part, handle, button, knob], label="Reversed joints"))
 `;
     const permDoc = await getSession(`phys-perm-${Date.now()}`);
@@ -727,6 +734,19 @@ show(Compound(children=[case_part, handle, button, knob], label="Reversed joints
     // Excessive 0.08 Nm torque breaching the 120 deg stop inside a substep MUST fail even without min_travel!
     expect(permReports[2]!.jointMax!).toBeGreaterThan(123.5);
     expect(permReports[2]!.passed).toBe(false);
+    // P1-5: All four target references (body ID, body label, joint ID, joint label) MUST report identical stop breaches and fail!
+    const fourRefs = permReports.slice(3, 7);
+    for (const r of fourRefs) {
+      expect(r.passed, `${r.name}: ${r.notes.join("; ")}`).toBe(false);
+      expect(r.jointMax, r.name).not.toBeNull();
+      expect(r.jointMax!, r.name).toBeGreaterThan(123.5);
+      expect(r.jointMax!, r.name).toBeCloseTo(fourRefs[0]!.jointMax!, 2);
+      expect(r.jointFinal!, r.name).toBeCloseTo(fourRefs[0]!.jointFinal!, 2);
+      expect(r.notes.some((n) => n.includes("breached declared stop")), `${r.name}: ${r.notes.join("; ")}`).toBe(true);
+    }
+    // P1-3: spawn_pose="" MUST fail cleanly in headless verification.
+    expect(permReports[7]!.passed).toBe(false);
+    expect(permReports[7]!.notes.some((n) => n.includes('Unknown spawn pose ""'))).toBe(true);
 
     const permSim = createPhysicsSim(mj, permScene);
     try {

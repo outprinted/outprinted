@@ -4,6 +4,7 @@ import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { DRAWING_LIMITS, simplify, type Drawer, type Drawing, type Label, type Stroke, strokeNumbers } from "../../cad/drawings";
 import { IDENTITY, moved } from "../../cad/moves";
+import { matrixOf } from "./matrix";
 import type { V3 } from "./measure";
 
 /**
@@ -356,8 +357,7 @@ export class InkLayer {
     const m = new THREE.Matrix4();
     for (const d of this.strokes.values()) {
       d.move = move(d.stroke);
-      const M = d.move ?? IDENTITY;
-      m.set(M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8], M[9], M[10], M[11], 0, 0, 0, 1).decompose(d.object.position, d.object.quaternion, d.object.scale);
+      matrixOf(d.move ?? IDENTITY, m).decompose(d.object.position, d.object.quaternion, d.object.scale);
       // Where it is found on the screen before the next frame draws it there.
       d.object.updateMatrix();
     }

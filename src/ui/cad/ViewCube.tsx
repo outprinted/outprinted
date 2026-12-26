@@ -34,10 +34,11 @@ interface Props {
   viewport: RefObject<ViewportHandle | null>;
   ortho: boolean;
   onOrtho: (ortho: boolean) => void;
-  disabled?: boolean;
+  /** Iso, the projection and Fit under it, where no toolbar has them. */
+  tools: boolean;
 }
 
-export function ViewCube({ viewport, ortho, onOrtho, disabled }: Props) {
+export function ViewCube({ viewport, ortho, onOrtho, tools }: Props) {
   const groups = useRef<Partial<Record<StandardView, SVGGElement | null>>>({});
   const polys = useRef<Partial<Record<StandardView, SVGPolygonElement | null>>>({});
   const texts = useRef<Partial<Record<StandardView, SVGTextElement | null>>>({});
@@ -88,7 +89,7 @@ export function ViewCube({ viewport, ortho, onOrtho, disabled }: Props) {
   return (
     <div
       data-testid="viewcube"
-      className={cn("pointer-events-auto absolute right-3 bottom-3 z-10 flex flex-col items-end gap-1 select-none", disabled && "pointer-events-none opacity-45")}
+      className="pointer-events-auto absolute right-3 bottom-3 z-10 flex flex-col items-end gap-1 select-none"
     >
       <div
         className="grid size-[82px] place-items-center rounded-lg border border-border-strong bg-surface/90 shadow-lg shadow-black/35 backdrop-blur"
@@ -101,7 +102,7 @@ export function ViewCube({ viewport, ortho, onOrtho, disabled }: Props) {
               ref={(el) => {
                 groups.current[face.view] = el;
               }}
-              tabIndex={disabled ? -1 : 0}
+              tabIndex={0}
               onClick={() => viewport.current?.setView(face.view)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -140,52 +141,54 @@ export function ViewCube({ viewport, ortho, onOrtho, disabled }: Props) {
           ))}
         </svg>
       </div>
-      <div className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface/95 p-0.5 text-[11px] shadow-md backdrop-blur">
-        <button
-          type="button"
-          onClick={() => viewport.current?.setView("iso")}
-          title="Isometric view"
-          className="cursor-pointer rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-surface-3 hover:text-foreground"
-        >
-          Iso
-        </button>
-        <div className="inline-flex items-center rounded bg-background p-0.5" role="radiogroup" aria-label="Camera projection">
+      {tools && (
+        <div className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface/95 p-0.5 text-[11px] shadow-md backdrop-blur">
           <button
             type="button"
-            role="radio"
-            aria-checked={!ortho}
-            onClick={() => onOrtho(false)}
-            title="Perspective projection"
-            className={cn(
-              "cursor-pointer rounded px-1.5 py-0.5 font-medium transition-colors",
-              !ortho ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
-            )}
+            onClick={() => viewport.current?.setView("iso")}
+            title="Isometric view"
+            className="cursor-pointer rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-surface-3 hover:text-foreground"
           >
-            Persp
+            Iso
           </button>
+          <div className="inline-flex items-center rounded bg-background p-0.5" role="radiogroup" aria-label="Camera projection">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!ortho}
+              onClick={() => onOrtho(false)}
+              title="Perspective projection"
+              className={cn(
+                "cursor-pointer rounded px-1.5 py-0.5 font-medium transition-colors",
+                !ortho ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Persp
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={ortho}
+              onClick={() => onOrtho(true)}
+              title="Orthographic projection"
+              className={cn(
+                "cursor-pointer rounded px-1.5 py-0.5 font-medium transition-colors",
+                ortho ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Ortho
+            </button>
+          </div>
           <button
             type="button"
-            role="radio"
-            aria-checked={ortho}
-            onClick={() => onOrtho(true)}
-            title="Orthographic projection"
-            className={cn(
-              "cursor-pointer rounded px-1.5 py-0.5 font-medium transition-colors",
-              ortho ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
-            )}
+            onClick={() => viewport.current?.fit()}
+            title="Reframe part in view"
+            className="cursor-pointer rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-surface-3 hover:text-foreground"
           >
-            Ortho
+            Fit
           </button>
         </div>
-        <button
-          type="button"
-          onClick={() => viewport.current?.fit()}
-          title="Reframe part in view"
-          className="cursor-pointer rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-surface-3 hover:text-foreground"
-        >
-          Fit
-        </button>
-      </div>
+      )}
     </div>
   );
 }

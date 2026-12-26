@@ -18,7 +18,7 @@ pnpm dev
 
 `pnpm install` also makes what the app runs on, in `.cache/`: the C++ engine with the compiler that builds it, Python with build123d, and OrcaSlicer. The first time that takes some minutes and 3 GB of disk. `pnpm setup:engine`, `pnpm setup:build123d` and `pnpm setup:orca` each make one of them again.
 
-`pnpm dev` serves the app at `http://localhost:3010` (or `http://dev.outprinted.localhost:1355` when portless is running), apart from an installed one, with its parts in `.cad/`. Four examples there need no agent. To have your own agent work in it, give it the MCP server `http://localhost:3010/api/mcp` (already wired in `.mcp.json` for Claude Code).
+`pnpm dev` serves the app at `http://localhost:3010` (or `http://dev.outprinted.localhost:1355` when portless is running), apart from an installed one, with its parts in `.cad/`. The examples there need no agent. To have your own agent work in it, give it the MCP server `http://localhost:3010/api/mcp` (already wired in `.mcp.json` for Claude Code).
 
 `.env.example` has the settings a machine may need. `src/shared/settings.d.ts` has all that the code reads.
 

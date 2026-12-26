@@ -41,7 +41,9 @@ import { RAIL } from "../../ui/workbench/layout";
 import type { Ask, Bench, Commands, Rail, RailModule } from "../../ui/workbench/rail";
 import type { TurnAsked } from "../agent";
 import { type ChatMessage, part } from "./cards";
+import { doingOf, STILL } from "./doing";
 import { Kept } from "./kept";
+import { NextUp } from "./NextUp";
 import { ConversationsMenu } from "@platform/chat/Conversations.tsx";
 import { NoModelNotice } from "@platform/chat/NoModel.tsx";
 import { AnswerNote } from "./NoteMenu";
@@ -517,15 +519,37 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
   const lastTurn = Object.entries(view?.turnVersions ?? {}).at(-1);
   const built = !!sessionId && onScreen;
 
+  /** Words that are the person's as they stand (a tab's Change), as a message of their own: what is written in the box stays there, and what is pointed at goes with it. While the model works they are queued for its next step. */
+  const say = async (words: string) => {
+    if (busy) return void conversation.queue(words);
+    if (noModel) return openAgents();
+    const giveBack = () => setInput((now) => (now.trim() ? `${words}\n${now}` : words));
+    if (await unsignedNow()) return giveBack();
+    const p = stage.current?.pointing;
+    const reference = p?.chips.map((c) => c.words).join(" · ") || undefined;
+    const pointed = p?.asked ?? {};
+    const back = p?.keep();
+    p?.clear();
+    if (await runTurn(words, [], { reference, asked: { ...pointed, added: [] }, written: words })) return;
+    giveBack();
+    back?.();
+  };
+
   /**
    * A button of the workbench's: Fix and a request that does not take words
    * ("Optimize for AMS printing") each start a turn, with no words of the
-   * page's, the server wording them (agent.ts prepare); one that does (the
-   * BOM's /shop) puts its command in the box, for words after it; the rest
-   * put their words there, a measurement after what is written.
+   * page's, the server wording them (agent.ts prepare), or with the button's
+   * own (`text`); one that waits for the person's (the
+   * BOM's /shop) puts its command in the box; the rest put their words there,
+   * a measurement after what is written, or send them (`send`).
    */
   const ask = (a: Ask) => {
     if ("words" in a) {
+      if (a.send && !elsewhere) {
+        // On a phone the person stays with the tab they asked from, whose stage says what the agent is at.
+        if (!phone) showChat();
+        return void say(a.words);
+      }
       if (a.add) {
         setInput((t) => `${t}${t && !t.endsWith("\n") ? "\n" : ""}${a.words} `);
         showChat();
@@ -539,11 +563,11 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
       void runTurn("", [], { display: `${problems === 1 ? "Fix the problem" : `Fix all ${problems} problems`} the checks flag on version #${version}`, asked: { fix: true } });
     } else {
       const request = CAD_REQUESTS.find((r) => r.name === a.request);
-      if (request?.fills) {
+      if (request?.fills && !a.text) {
         setInput(`/${request.name} `);
         focusBox();
       } else if (request) {
-        void runTurn("", [], { display: request.display(""), asked: { [request.name]: true } });
+        void runTurn(a.text ?? "", [], { display: request.display(a.text ?? ""), asked: { [request.name]: true } });
       }
     }
     showChat();
@@ -764,6 +788,16 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
                     />
                   ) : undefined
                 }
+                {view && built && !failed && !busy && !elsewhere && !waiting && !voice.active && (
+                  <NextUp
+                    asks={!noModel}
+                    open={(tab) => {
+                      stage.current?.open(tab);
+                      setPane("model");
+                    }}
+                    ask={ask}
+                  />
+                )}
               </>
             }
             onAttach={(files) => void attach(attachmentsFrom({ files }))}
@@ -802,9 +836,13 @@ function useRail({ sessionId, view, onScreen, waiting, documents, examples, open
     );
   };
 
+  const last = messages.at(-1);
+  const doing = useMemo(() => (busy ? doingOf(last) : elsewhere ? { said: STILL, writing: "" } : undefined), [busy, elsewhere, last]);
+
   return {
     busy,
     elsewhere,
+    doing,
     answering: conversation.shown === "streaming",
     onEvent: conversation.onEvent,
     ask,

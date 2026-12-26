@@ -61,6 +61,7 @@ Prefer a window? [Download the desktop app](https://outprinted.com/#download) fo
 
 - **Fits what you own.** Fill in a caliper sheet on your phone, or attach a photo, a STEP file or a KiCad board.
 - **Checks before you print.** Thin walls, overhangs, open meshes, parts that tip over, and joints that collide.
+- **Try it (beta).** Push, tilt or drop the part where it is used and see it react. Not a strength test. Turn it on in Settings, under Labs.
 - **Slices in the app.** Presets for Bambu Lab, Prusa, Voron, Creality, Anycubic and Elegoo. Supported Bambu Lab printers print straight from it, once you confirm.
 - **Builds on kits.** Gridfinity bins, threads, knobs. Install a [kit](https://outprinted.com/kits) once, then ask for the part.
 - **Leaves you the source.** A part is a folder of Python to read, edit and keep in Git. Export STEP, STL, 3MF, GLB or a dimensioned drawing.

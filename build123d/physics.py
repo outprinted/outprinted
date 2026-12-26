@@ -1,6 +1,8 @@
-# Build-time physics declarations (`rigid_body`, `joint`, `contact_pair`, `prop`, `trial`, `physics_scene`),
+# Build-time physics declarations (`rigid_body`, `joint`, `contact_pair`, `prop`, `trial`, `readout`, `physics_scene`),
 # OCCT exact mass/inertia parallel-axis aggregation, and analytical collision primitive detection for MuJoCo.
 import math
+import re
+
 import numpy as np
 
 # Default material densities in g/cm^3 (= 1e-3 g/mm^3).
@@ -20,7 +22,24 @@ MATERIAL_DENSITY = {
     "BRASS": 8.50,
     "WOOD": 0.70,
     "BAMBOO": 0.72,
+    "GLASS": 2.50,
+    "ACRYLIC": 1.18,
+    "RUBBER": 1.20,
+    # Drawn as one solid, and mostly room and plastic inside: a phone, a motor, a board with its parts.
+    "DEVICE": 1.50,
 }
+
+# What a bought thing's name says it is made of, the first that fits; a wood screw is steel.
+_NAMED = (
+    (re.compile(r"\bbrass\b", re.I), "BRASS"),
+    (re.compile(r"\b(screw|bolt|nut|washer|nail|bearing|magnet|spring|rod|shaft|axle|pin|weight)s?\b|\bsteel\b", re.I), "STEEL"),
+    (re.compile(r"\b(ply)?wood(en)?\b|\b(oak|birch|beech|pine|walnut|mdf)\b", re.I), "WOOD"),
+    (re.compile(r"\bbamboo\b", re.I), "BAMBOO"),
+    (re.compile(r"\bglass\b", re.I), "GLASS"),
+    (re.compile(r"\b(acrylic|plexiglas)", re.I), "ACRYLIC"),
+    (re.compile(r"\b(rubber|silicone|o-rings?|bumper)\b", re.I), "RUBBER"),
+    (re.compile(r"\balumini?um\b|\bextrusion\b", re.I), "ALUMINUM"),
+)
 
 _STATE = None
 
@@ -35,6 +54,7 @@ def begin():
         "pairs": [],
         "props": [],
         "trials": [],
+        "readouts": [],
         "spawnPoses": [],
         "scene": {},
     }
@@ -78,21 +98,21 @@ def _friction(val):
     raise ValueError("friction must be a float or (sliding, torsional, rolling) triple")
 
 
-def _leaf_ids_of(target):
+def leaf_ids_of(target):
     """Collect Python object IDs of all leaf shapes inside a build123d Part, Solid, Compound, or list thereof."""
     if target is None:
         return []
     if isinstance(target, (list, tuple)):
         out = []
         for item in target:
-            out.extend(_leaf_ids_of(item))
+            out.extend(leaf_ids_of(item))
         return out
     kids = list(getattr(target, "children", ()))
     if not kids:
         return [id(target)]
     out = []
     for kid in kids:
-        out.extend(_leaf_ids_of(kid))
+        out.extend(leaf_ids_of(kid))
     return out
 
 
@@ -162,7 +182,7 @@ def rigid_body(
     `part` may be a single Part/Solid, a Compound (grouping sub-parts and bolted hardware),
     or a list of parts that move rigidly together. `mass_g` overrides density-based mass.
     `fixed=True` welds the body to the world (e.g. a desk edge or wall-bolted mount).
-    `collision` is `"auto"` (analytical primitive or cached CoACD), `"convex"`, `"coacd"`,
+    `collision` is `"auto"` (its plain shape where it is one, or else convex pieces), `"convex"` (one hull round each solid), `"coacd"` (pieces always),
     or a list of authored primitives (`col_box`, `col_cylinder`, `col_capsule`, `col_sphere`).
     `exclude_collision` names sub-parts (e.g. a soft fabric strap) that stay visually attached
     and keep their mass/inertia, but are explicitly excluded from rigid collision shapes.
@@ -195,8 +215,8 @@ def rigid_body(
         "id": body_id,
         "label": str(inferred_label or f"Body {idx}"),
         "target": part,
-        "leafIds": _leaf_ids_of(part),
-        "excludeLeafIds": _leaf_ids_of(exclude_collision) if exclude_collision is not None else [],
+        "leafIds": leaf_ids_of(part),
+        "excludeLeafIds": leaf_ids_of(exclude_collision) if exclude_collision is not None else [],
         "massG": _finite(mass_g, "mass_g", positive=True) if mass_g is not None else None,
         "material": str(material) if material is not None else None,
         "fixed": bool(fixed),
@@ -218,7 +238,7 @@ def joint(
     damping=0.02,
     stiffness=0.0,
     springref=0.0,
-    frictionloss=0.0,
+    frictionloss=None,
     collide_parent=False,
     label=None,
 ):
@@ -226,6 +246,8 @@ def joint(
     Connect `child` rigid body (body id returned by `rigid_body()` or the part itself)
     to `parent` (body id, part, or None for world) via a `"hinge"` (degrees), `"slide"` (mm),
     or `"ball"` joint. Set `collide_parent=True` when parent-child contact matters (e.g. physical stops).
+    A hinge has the friction of a printed pin in its hole, more the more weight is on it: the pin is found where both sides are round about the axis, as a wheel's axle and its hole are.
+    On a part named a bearing it runs nearly free. `frictionloss` sets a drag of its own instead, the same under any load (N·m, or N on a slide), and 0 is none. `damping` is what grows with speed.
     """
     if kind not in ("hinge", "slide", "ball"):
         raise ValueError(f"joint kind must be 'hinge', 'slide', or 'ball', got {kind!r}")
@@ -257,7 +279,7 @@ def joint(
         "damping": _finite(damping, "damping"),
         "stiffness": _finite(stiffness, "stiffness"),
         "springref": _finite(springref, "springref"),
-        "frictionloss": _finite(frictionloss, "frictionloss"),
+        "frictionloss": _finite(frictionloss, "frictionloss") if frictionloss is not None else None,
         "collideParent": bool(collide_parent),
     }
     st["joints"].append(entry)
@@ -301,49 +323,139 @@ def contact_pair(a, b, *, friction=None, margin=0.0):
     st["pairs"].append({"a": a, "b": b, "friction": _friction(friction), "margin": _finite(margin, "margin")})
 
 
+# Where a part is tried (`physics_scene(setting=...)`): src/cad/physics/types.ts SettingKind says the same.
+SETTINGS = ("studio", "desk", "kitchen", "table", "workbench", "garden", "playroom", "wall", "shelf")
+
+# The everyday things `prop` knows by name (src/cad/physics/types.ts PropLook): the plain shape the physics has of each,
+# its half-sizes (mm), its weight (g), its color, its friction and how it lies when nothing turns it. The page draws
+# the real thing over that shape, as large.
+THINGS = {
+    "mug": ("cylinder", (41.0, 47.5), 340.0, "#3f78ad", 0.45, (0.0, 0.0, 0.0)),
+    "glass": ("cylinder", (36.0, 62.0), 260.0, "#cfe6ea", 0.35, (0.0, 0.0, 0.0)),
+    "bottle": ("cylinder", (36.5, 130.0), 420.0, "#e0634a", 0.45, (0.0, 0.0, 0.0)),
+    "can": ("cylinder", (33.0, 57.5), 350.0, "#c8453a", 0.35, (0.0, 0.0, 0.0)),
+    "plate": ("cylinder", (105.0, 10.0), 420.0, "#f3efe6", 0.4, (0.0, 0.0, 0.0)),
+    "book": ("box", (67.0, 100.0, 13.0), 340.0, "#b23b3b", 0.4, (0.0, 0.0, 0.0)),
+    "phone": ("box", (35.8, 73.5, 4.0), 190.0, "#2b3040", 0.4, (0.0, 0.0, 0.0)),
+    "laptop": ("box", (152.0, 106.0, 8.0), 1300.0, "#9aa3b0", 0.4, (0.0, 0.0, 0.0)),
+    "pencil": ("cylinder", (3.7, 88.0), 5.0, "#f0b429", 0.4, (0.0, 90.0, 0.0)),
+    "coin": ("cylinder", (12.13, 0.875), 5.7, "#c9c6bd", 0.3, (0.0, 0.0, 0.0)),
+    "ball": ("sphere", (33.0,), 58.0, "#2f9e52", 0.6, (0.0, 0.0, 0.0)),
+    "block": ("box", (20.0, 20.0, 20.0), 42.0, "#c62f35", 0.45, (0.0, 0.0, 0.0)),
+    "apple": ("sphere", (37.0,), 170.0, "#c8372d", 0.5, (0.0, 0.0, 0.0)),
+    "plant": ("cylinder", (52.0, 85.0), 520.0, "#d98a5f", 0.5, (0.0, 0.0, 0.0)),
+    "lamp": ("cylinder", (75.0, 130.0), 700.0, "#e8a33d", 0.5, (0.0, 0.0, 0.0)),
+}
+PLAIN_KINDS = ("box", "cylinder", "capsule", "sphere")
+
+
+def _mug_handle(radius, half):
+    """A mug's handle as three bars standing out from its side toward +X, so that a hook goes through it."""
+    out = 24.0 * radius / 41.0
+    bar = 5.0 * radius / 41.0
+    top, low = 0.5 * half, -0.42 * half
+    path = [(radius - bar, 0.0, top), (radius + out - bar, 0.0, top - 0.1 * half), (radius + out - bar, 0.0, low + 0.2 * half), (radius - bar, 0.0, low)]
+    bars = []
+    for a, b in zip(path, path[1:]):
+        run = [b[i] - a[i] for i in range(3)]
+        bars.append(
+            {
+                "kind": "capsule",
+                "pos": [round((a[i] + b[i]) / 2, 4) for i in range(3)],
+                "radius": round(bar, 4),
+                "halfHeight": round(math.hypot(*run) / 2, 4),
+                "quat": _quat_from_z_axis(run),
+            }
+        )
+    return bars
+
+
+def _half_height(kind, size, rot):
+    """How far a prop reaches below its middle as it is turned (XYZ Euler, deg)."""
+    if kind == "sphere":
+        return size[0]
+    ax, ay, az = (math.radians(r) for r in rot)
+    # The last row of the matrix those angles make: how much of each of its own axes stands up.
+    up = (
+        abs(math.sin(ax) * math.sin(az) - math.cos(ax) * math.sin(ay) * math.cos(az)),
+        abs(math.sin(ax) * math.cos(az) + math.cos(ax) * math.sin(ay) * math.sin(az)),
+        abs(math.cos(ax) * math.cos(ay)),
+    )
+    if kind == "box":
+        return sum(u * h for u, h in zip(up, size))
+    if kind == "capsule":
+        return up[2] * size[1] + size[0]
+    return up[2] * size[1] + math.sqrt(max(0.0, 1.0 - up[2] ** 2)) * size[0]
+
+
 def prop(
     kind,
     *,
     pos=(0.0, 0.0, 0.0),
-    rot=(0.0, 0.0, 0.0),
-    size,
-    mass_g=10.0,
-    color="#e95b29",
+    rot=None,
+    size=None,
+    mass_g=None,
+    color=None,
     fixed=False,
     friction=None,
     label=None,
 ):
     """
-    Add a functional test prop that lives only in MuJoCo `Try it` and `check_physics` (never printed or exported).
-    `kind`: `"box"` (`size=(hx, hy, hz)` mm), `"cylinder"` (`size=(r, half_h)` mm),
+    Add something the part is tried with, that lives only in `Try it` and `check_physics` (never printed or exported).
+
+    `kind` is an everyday thing by name, of its real size and weight, drawn as the real thing:
+    `"mug"`, `"glass"`, `"bottle"`, `"can"`, `"plate"`, `"book"`, `"phone"`, `"laptop"` (closed), `"pencil"` (lying down),
+    `"coin"` (24 mm across, for scale), `"ball"`, `"block"`, `"apple"`, `"plant"`, `"lamp"`: `prop("phone", pos=(0, 4, 62), rot=(70, 0, 0))`.
+    Or a plain shape, which needs its `size`: `"box"` (`size=(hx, hy, hz)` mm), `"cylinder"` (`size=(r, half_h)` mm),
     `"capsule"` (`size=(r, half_len)` mm), or `"sphere"` (`size=r` mm).
+
+    `pos` is its middle, mm; with only `(x, y)` it stands on the floor there. A phone's screen faces its +Z and its top
+    its +Y; a book lies flat, and `rot=(90, 90, 0)` stands it up with its spine to the front; a mug's handle stands out to
+    its +X, and a hook goes through it. `size`, `mass_g`, `rot`, `color` and
+    `friction` override what a named thing comes with.
     """
-    if kind not in ("box", "cylinder", "capsule", "sphere"):
-        raise ValueError(f"prop kind must be box, cylinder, capsule, or sphere, got {kind!r}")
+    thing = THINGS.get(kind)
+    if thing is None and kind not in PLAIN_KINDS:
+        raise ValueError(f"prop kind must be one of {', '.join(PLAIN_KINDS)}, or a thing: {', '.join(THINGS)}; got {kind!r}")
+    shape = thing[0] if thing else kind
+    if size is None:
+        if thing is None:
+            raise ValueError(f"a plain {kind} prop needs a size: only the named things ({', '.join(THINGS)}) come with one")
+        size = thing[1]
     st = _state()
     idx = len(st["props"]) + 1
-    if kind == "sphere":
+    if shape == "sphere":
         sz = [_finite(size[0] if isinstance(size, (list, tuple)) else size, "size", positive=True)]
-    elif kind in ("cylinder", "capsule"):
+    elif shape in ("cylinder", "capsule"):
         if not isinstance(size, (list, tuple)) or len(size) != 2:
             raise ValueError(f"{kind} prop size must be (radius, half_length) in mm")
         sz = [_finite(size[0], "size[0]", positive=True), _finite(size[1], "size[1]", positive=True)]
     else:
         sz = _vec3_positive(size, "size")
+    turned = _vec3(rot if rot is not None else thing[5] if thing else (0.0, 0.0, 0.0), "rot")
+    # On the floor, whose height is known once the scene is put together (src/cad/physics/compile.ts): until then, how far over it.
+    standing = isinstance(pos, (list, tuple)) and len(pos) == 2
     entry = {
         "id": f"prop_{idx}",
-        "label": str(label or f"Prop {idx}"),
-        "kind": kind,
-        "pos": _vec3(pos, "pos"),
-        "eulerDeg": _vec3(rot, "rot"),
+        "label": str(label or (kind.capitalize() if thing else f"Prop {idx}")),
+        **({"look": kind} if thing else {}),
+        "kind": shape,
+        "pos": _vec3((*pos, _half_height(shape, sz, turned)) if standing else pos, "pos"),
+        **({"standing": True} if standing else {}),
+        "eulerDeg": turned,
         "size": sz,
-        "massG": _finite(mass_g, "mass_g", positive=True),
-        "color": str(color),
+        **({"more": _mug_handle(*sz)} if kind == "mug" else {}),
+        "massG": _finite(mass_g if mass_g is not None else thing[2] if thing else 10.0, "mass_g", positive=True),
+        "color": str(color or (thing[3] if thing else "#e95b29")),
         "fixed": bool(fixed),
-        "friction": _friction(friction),
+        "friction": _friction(friction if friction is not None else thing[4] if thing else None),
     }
     st["props"].append(entry)
     return entry["id"]
+
+
+# What `trial` can do to a part, and how long each acts for where the program does not say (ms). A drive's 70 stands for the whole of `run_ms`.
+_ACTS = {"drop": 70, "lift": 70, "push": 70, "pull": 70, "press": 70, "turn": 70, "drive": 70, "tilt": 70, "bump": 40, "shake": 1500, "slide": 70, "spin": 700}
 
 
 def trial(
@@ -361,24 +473,39 @@ def trial(
     max_torque_nm=None,
     max_force_n=None,
     speed=None,
-    duration_ms=70,
+    duration_ms=None,
     settle_ms=1100,
     run_ms=2000,
     spawn_pose=None,
+    slider=None,
+    at=None,
+    steady=None,
     expect=None,
 ):
     """
-    Declare a repeatable physics trial runnable in the `Try it` viewport and headlessly via `check_physics`.
-    `action`: `"drop"`, `"push"`, `"pull"`, `"press"`, `"turn"`, or `"drive"` (torque/force-bounded servo to `target_deg` or `target_mm`).
-    `observe`: optional secondary joint/body to report and validate (e.g. a coupled follower gear).
-    `force_n`: force magnitude in Newtons; `dir`: 3D direction vector; `point`: optional application point in mm.
-    `spawn_pose`: optional pose id or name declared via `spawn_pose()`.
-    `expect`: optional dict of thresholds (`max_tilt_deg`, `min_tilt_deg`, `max_drop_mm`, `min_displacement_mm`,
-    `min_travel`, `returns_within`, `retained_count`, `joint_final_min`, `joint_final_max`,
-    `observed_final_min`, `observed_final_max`, `max_contact_force_n`, `stalled`).
+    Something a person does to the part in the `Try it` tab, by a button on it, and that `check_physics` plays the exact same way without a screen.
+    `name` is what the button says ("Push it along"). `action`, with what says how much of it:
+    `"lift"`: taken at `at`, carried `target_mm` straight up, held a moment, and put back where it was, with no more than `max_force_n`: reports what it takes to hold.
+    `"slide"`: pushed `target_mm` along `dir` where it stands, `speed` mm a second (60), with no more than `max_force_n`: reports the push that took. Given further than the wall behind it, it ends against that.
+    `"push"`: a shove of `force_n` along `dir` for `duration_ms`, and it goes on by itself. `"bump"`: the same as a short knock. `"pull"`: taken and drawn along `dir` with `force_n`.
+    `"drive"`: a lever, knob, crank, drawer or lid on a joint is taken to `target_deg` or `target_mm` at `speed`, with no more than `max_torque_nm` or `max_force_n`.
+    `"press"`: `force_n` on a slide joint, such as a button, or down on a part that stands there (or along `dir`), held for `duration_ms`. `"turn"`: `torque_nm` on a hinge for `duration_ms`.
+    `"spin"`: a hinge, or a free part about `dir`, is brought to `speed` degrees a second in `duration_ms` and let go.
+    `"tilt"`: the surface it stands on leans to `target_deg`, down along `dir`, `speed` degrees a second (15), to see whether it slides or tips over. It has a lip at its foot.
+    `"shake"`: the surface moves `target_mm` either way along `dir`, `speed` times a second (3), for `duration_ms`.
+    `"drop"`: let go of `target_mm` above where it stands.
+    `target`: the part, body, prop or joint it is done to. `observe`: a second joint to report, such as a gear it turns.
+    `at`: where on the part the action is applied and where its button stands: a piece of the part (`at=handle`), or a point of its surface (mm), on the side a push comes from.
+    `steady`: the body, or a piece of one, held still in place until all is at rest again, as a toy truck is held by its cab for its lever to be pulled (`steady=cab`): give it for what is light or on wheels and comes along when a joint is driven.
+    `point`: what older programs call `at`.
+    `slider`: lets the person set how much, in the action's own unit: `("Tilt angle", 0, 30)`.
+    `spawn_pose`: the start pose it is done from. `settle_ms`: how long all comes to rest first. `run_ms`: how long it is watched.
+    `expect`: what must come of it, or the trial fails: `max_tilt_deg`, `min_tilt_deg` (from the surface it stands on), `max_drop_mm`,
+    `min_displacement_mm`, `max_displacement_mm`, `min_travel`, `returns_within`, `retained_count`, `joint_final_min`, `joint_final_max`,
+    `observed_final_min`, `observed_final_max`, `max_contact_force_n` (at one point; for what presses, as a knock's is the solver's own), `stalled`.
     """
-    if action not in ("drop", "push", "pull", "press", "turn", "drive"):
-        raise ValueError(f"trial action must be drop, push, pull, press, turn, or drive, got {action!r}")
+    if action not in _ACTS:
+        raise ValueError(f"trial action must be one of {', '.join(_ACTS)}, got {action!r}")
     st = _state()
     d = None
     if dir is not None:
@@ -387,7 +514,6 @@ def trial(
         if L < 1e-9:
             raise ValueError("trial dir must be non-zero")
         d = [x / L for x in v]
-    pt = _vec3(point, "point") if point is not None else None
     clean_expect = None
     if expect is not None:
         if not isinstance(expect, dict):
@@ -400,6 +526,22 @@ def trial(
                 clean_expect[str(ek)] = _finite(ev, f"expect[{ek!r}]")
             else:
                 clean_expect[str(ek)] = ev
+    ends = None
+    if slider is not None:
+        parts = [slider] if isinstance(slider, str) else list(slider)
+        said = parts.pop(0) if isinstance(parts[0], str) else ""
+        if not parts:
+            much = {"deg": target_deg, "mm": target_mm, "n": force_n, "nm": torque_nm, "speed": speed}
+            top = next((abs(v) for v in much.values() if v), None)
+            if top is None:
+                raise ValueError('trial slider needs its ends, such as ("Tilt angle", 0, 30)')
+            parts = [0, 2 * top]
+        if len(parts) != 2:
+            raise ValueError('trial slider must be ("label", min, max)')
+        lo, hi = _finite(parts[0], "slider min"), _finite(parts[1], "slider max")
+        if hi <= lo:
+            raise ValueError(f"trial slider must end above where it starts, got {lo:g} to {hi:g}")
+        ends = {"label": said, "min": lo, "max": hi}
     entry = {
         "id": f"trial_{len(st['trials']) + 1}",
         "name": str(name),
@@ -408,21 +550,43 @@ def trial(
         "observe": observe,
         "forceN": _finite(force_n, "force_n") if force_n is not None else None,
         "dir": d,
-        "point": pt,
         "torqueNm": _finite(torque_nm, "torque_nm") if torque_nm is not None else None,
         "targetDeg": _finite(target_deg, "target_deg") if target_deg is not None else None,
         "targetMm": _finite(target_mm, "target_mm") if target_mm is not None else None,
         "maxTorqueNm": _finite(max_torque_nm, "max_torque_nm", positive=True) if max_torque_nm is not None else None,
         "maxForceN": _finite(max_force_n, "max_force_n", positive=True) if max_force_n is not None else None,
         "speed": _finite(speed, "speed", positive=True) if speed is not None else None,
-        "durationMs": max(1, int(_finite(duration_ms, "duration_ms"))),
+        "durationMs": max(1, int(_finite(duration_ms if duration_ms is not None else _ACTS[action], "duration_ms"))),
         "settleMs": max(0, int(_finite(settle_ms, "settle_ms"))),
         "runMs": max(100, int(_finite(run_ms, "run_ms"))),
         "spawnPose": str(spawn_pose) if spawn_pose is not None else None,
+        "slider": ends,
+        "at": at if at is not None else point,
+        "steady": steady,
         "expect": clean_expect,
     }
     st["trials"].append(entry)
     return entry["id"]
+
+
+_MEASURES = ("tilt", "speed", "distance", "height", "joint", "turns", "force", "effort")
+
+
+def readout(label, *, of, measure):
+    """
+    A number shown live over the stage while the part is tried in the `Try it` tab: `readout("Wheel turns", of=axle, measure="turns")`.
+    `of`: a part, body, prop or joint, or `"surface"` for what it all stands on.
+    `measure`: `"tilt"` (degrees from upright), `"speed"` (m/s; of a joint's id, turns a second), `"distance"` (from where it started), `"height"`
+    (of its lowest point), `"joint"` (how far its joint has turned or slid), `"turns"` (how often it has gone round, counted past one),
+    `"force"` (how hard it is pressed on, the most of the last half second) or `"effort"` (how hard the action pushes or turns it).
+    Declare the one or two that show what the part is for. Without any, Try it picks them for each action.
+    """
+    if measure not in _MEASURES:
+        raise ValueError(f"readout measure must be one of {', '.join(_MEASURES)}, got {measure!r}")
+    st = _state()
+    rid = f"readout_{len(st['readouts']) + 1}"
+    st["readouts"].append({"id": rid, "label": str(label), "measure": measure, "of": of})
+    return rid
 
 
 def spawn_pose(name, poses, *, default=False):
@@ -457,9 +621,27 @@ def spawn_pose(name, poses, *, default=False):
     return pid
 
 
-def physics_scene(*, floor_z=None, gravity=(0.0, 0.0, -9.81), friction=None):
-    """Configure scene-level MuJoCo physics options (world-fixed `floor_z` in mm, gravity m/s^2, default friction)."""
+def physics_scene(*, setting=None, floor_z=None, gravity=(0.0, 0.0, -9.81), friction=None):
+    """
+    Where the part is tried, and how the world is there.
+
+    `setting` is the place drawn round it, at real size, the surface it stands on at the physics' floor: `"desk"`,
+    `"kitchen"`, `"table"` (a living room's), `"workbench"`, `"garden"`, `"playroom"`, `"wall"` (what is `fixed=True`
+    is mounted on it, by its flat back), `"shelf"`, or `"studio"`, a plain floor, which is
+    also the one for what clamps to an edge or hangs from something the program draws. What is drawn there is there:
+    a shelf, a desk, a counter, a table and a bench end at their edge, and what goes over it falls off, which its
+    trial says; the walls stop what reaches them, first the one behind the part (+Y); and what stands about (a bowl,
+    a row of books, a plant) stops what runs into it, and does not move. Unset, one is chosen by what the part and its
+    props are called. The part is seen from the front, -Y, with the place behind it.
+
+    `floor_z` is the height of that surface (mm; unset, the lowest point of what is tried, or some way under what is
+    mounted), `gravity` in m/s^2, `friction` what every contact has unless a body says its own.
+    """
     st = _state()
+    if setting is not None:
+        if setting not in SETTINGS:
+            raise ValueError(f"setting must be one of {', '.join(SETTINGS)}, got {setting!r}")
+        st["scene"]["setting"] = setting
     if floor_z is not None:
         st["scene"]["floorZ"] = _finite(floor_z, "floor_z")
     if gravity is not None:
@@ -570,6 +752,34 @@ def _detect_analytical_primitive(exact, surfs):
     return None
 
 
+# What a pin rubs in its hole with: printed or steel in printed, and on balls.
+_PIN_FRICTION = 0.25
+_BEARING_FRICTION = 0.002
+
+
+def _round_about(anchor, axis, solids, solid_surfaces):
+    """Every round face `solids` have about the line through `anchor` along `axis`: its radius, and whose it is."""
+    out = []
+    for h in solids:
+        for s in solid_surfaces[h]:
+            if s["kind"] != "cylinder" or abs(float(np.dot(s["axis"], axis))) < 0.999:
+                continue
+            # A pin lies in its hole with room round it, and need not be in the middle.
+            if float(np.linalg.norm(np.cross(np.subtract(s["at"], anchor), axis))) < 0.5:
+                out.append((float(s["radius"]), h))
+    return out
+
+
+def _pin_of(anchor, axis, child, parent, solid_surfaces, solid_names):
+    """The pin a hinge between the solids `child` and `parent` turns on, and how it rubs: the smallest round that both have about its axis, as a wheel's arch is round there too. None where they have none."""
+    outer = _round_about(anchor, axis, parent, solid_surfaces)
+    met = [(min(a, b), h, k) for a, h in _round_about(anchor, axis, child, solid_surfaces) for b, k in outer if abs(a - b) <= 1.0]
+    if not met:
+        return None
+    radius, *pair = min(met)
+    return {"radiusMm": round(radius, 4), "friction": _BEARING_FRICTION if any("bearing" in solid_names[h].lower() for h in pair) else _PIN_FRICTION}
+
+
 def _aggregate_inertia(solid_indices, solid_exacts, densities_g_mm3, override_mass_g=None):
     """
     Aggregate mass (g), COM (mm), and principal-axis inertia (g*mm^2 + unit quat)
@@ -650,10 +860,12 @@ def collect(
     fixed_solids,
     scope,
     say_warning,
+    called="",
 ):
     """
     Resolve build-time physics declarations against final solid indices (`held` order)
     and emit per-solid exact mass/inertia metadata + explicit bodies, joints, props, and trials.
+    `called` is what the program calls the whole of what it shows, which tells what place to try it in.
     """
     st = _state()
     py_warnings = []
@@ -678,7 +890,8 @@ def collect(
     densities = []
     for h, k in enumerate(held):
         is_bought = bought[k]
-        rho = _density_for(default_mat if not is_bought else "STEEL", not is_bought, default_infill)
+        made_of = next((m for named, m in _NAMED if named.search(solid_names[h])), "DEVICE") if is_bought else default_mat
+        rho = _density_for(made_of, not is_bought, default_infill)
         densities.append(rho)
         ex = solid_exacts[h] if h < len(solid_exacts) else None
         surf = solid_surfaces[h] if h < len(solid_surfaces) else None
@@ -698,14 +911,15 @@ def collect(
                 "diagInertiaGmm2": diag,
                 "inertiaQuat": quat,
                 **({"inertiaWorldGmm2": inert_world} if inert_world is not None else {}),
-                "box": [round(float(x), 4) for x in solid_boxes[h]] if h < len(solid_boxes) else None,
+                # The exact box, not `solid_boxes`' own: that one stands off a sculpted face, and the part would hang over the floor.
+                "box": [round(float(x), 4) for x in ((*ex["min"], *ex["max"]) if ex else solid_boxes[h])],
                 "primitive": prim,
             }
         )
 
-    declared = bool(st["bodies"] or st["joints"] or st["couplings"] or st["props"] or st["trials"] or st["spawnPoses"] or st["scene"])
+    declared = bool(st["bodies"] or st["joints"] or st["couplings"] or st["props"] or st["trials"] or st["readouts"] or st["spawnPoses"] or st["scene"])
     if not declared:
-        return {"declared": False, "material": default_mat, "infill": default_infill, "solids": solids_meta}
+        return {"declared": False, **({"called": called} if called else {}), "material": default_mat, "infill": default_infill, "solids": solids_meta}
 
     # Resolve declared rigid bodies -> solid indices.
     body_by_ref = {}
@@ -799,6 +1013,20 @@ def collect(
         lbl = getattr(ref, "label", None)
         return str(lbl) if lbl else (str(ref) if isinstance(ref, str) else type(ref).__name__)
 
+    def place_of(at):
+        """Where a trial's `at` is, and the body that is of: a point as it is, a whole body or prop by its id, and a piece of a body by its middle."""
+        if at is None or isinstance(at, str):
+            return at, None
+        try:
+            return _vec3(at, "at"), None
+        except (TypeError, ValueError):
+            pass
+        mine = [h for leaf in leaf_ids_of(at) for h in leaf_to_held.get(leaf, ())]
+        of = next((b for b in resolved_bodies if mine and set(mine) < set(b["solids"])), None)
+        if of is None:
+            return resolve_ref(at), None
+        return _aggregate_inertia(mine, solid_exacts, densities)[1], of["id"]
+
     validation_errors = []
 
     resolved_joints = []
@@ -816,6 +1044,8 @@ def collect(
             validation_errors.append(msg)
             say_warning(msg)
             continue
+        solids_of = {b["id"]: b["solids"] for b in resolved_bodies}
+        pin = _pin_of(j["anchor"], j["axis"], solids_of.get(cid, ()), solids_of.get(pid, ()), solid_surfaces, solid_names) if j["kind"] == "hinge" and j["frictionloss"] is None and pid else None
         resolved_joints.append(
             {
                 "id": j["id"],
@@ -829,7 +1059,8 @@ def collect(
                 "damping": j["damping"],
                 "stiffness": j["stiffness"],
                 "springref": j["springref"],
-                "frictionloss": j["frictionloss"],
+                "frictionloss": j["frictionloss"] or 0.0,
+                **({"pin": pin} if pin else {}),
                 "collideParent": j["collideParent"],
             }
         )
@@ -908,15 +1139,39 @@ def collect(
             desc = describe_ref(raw_obs)
             obs_err = f"Observed target {desc!r} was not registered with rigid_body(), joint(), or prop()"
             say_warning(f"trial({tr['name']!r}): {obs_err}")
+        mark, mark_of = place_of(tr["at"])
+        if mark is None and tr["at"] is not None:
+            say_warning(f"trial({tr['name']!r}): at={describe_ref(tr['at'])!r} is in no rigid_body() or prop() that is shown, so the action uses its default point")
+        held_at, held_of = place_of(tr["steady"])
+        held = held_of or (held_at if isinstance(held_at, str) else None)
+        held_err = None
+        if tr["steady"] is not None and held is None:
+            held_err = f"What is steadied, {describe_ref(tr['steady'])!r}, is in no rigid_body() that is shown"
+            say_warning(f"trial({tr['name']!r}): {held_err}")
         resolved_trials.append(
             {
                 **tr,
+                "steady": held,
                 "target": res_target,
                 "observe": res_obs,
+                "at": mark,
+                **({"atOf": mark_of} if mark_of else {}),
                 **({"targetError": target_err} if target_err else {}),
                 **({"observeError": obs_err} if obs_err else {}),
+                **({"steadyError": held_err} if held_err else {}),
             }
         )
+
+    resolved_readouts = []
+    known = joint_ids | {j["label"].lower() for j in resolved_joints} | {"surface"}
+    for e in [*resolved_bodies, *st["props"]]:
+        known |= {e["id"], e["label"].lower()}
+    for ro in st["readouts"]:
+        of = resolve_ref(ro["of"])
+        if of is None or (of not in known and of.lower() not in known):
+            say_warning(f"readout({ro['label']!r}): {describe_ref(ro['of'])!r} was not registered with rigid_body(), joint(), or prop(), so it is not shown")
+            continue
+        resolved_readouts.append({**ro, "of": of})
 
     resolved_spawns = []
     for sp in st["spawnPoses"]:
@@ -943,6 +1198,7 @@ def collect(
 
     return {
         "declared": True,
+        **({"called": called} if called else {}),
         "material": default_mat,
         "infill": default_infill,
         "scene": st["scene"],
@@ -953,6 +1209,7 @@ def collect(
         "pairs": resolved_pairs,
         "props": st["props"],
         "trials": resolved_trials,
+        **({"readouts": resolved_readouts} if resolved_readouts else {}),
         **({"spawnPoses": resolved_spawns} if resolved_spawns else {}),
         **({"warnings": py_warnings} if py_warnings else {}),
         **({"validationErrors": validation_errors} if validation_errors else {}),

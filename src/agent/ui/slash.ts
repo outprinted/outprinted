@@ -12,12 +12,14 @@ import { CAD_EXPORTS, CAD_OPENERS } from "../../ui/workbench/exports";
  * button would do it; one that cannot run while the model works is refused
  * then, not queued as words. The export menu's openers (/bambu) and its
  * downloads that have a command (/3mf, /stl, /zip) are its entries'
- * (src/ui/workbench/exports.ts), in the menu's order. Four ask the agent
+ * (src/ui/workbench/exports.ts), in the menu's order. Some ask the agent
  * something (agent.ts prepare): /adversarial-review, a review of the part
  * as built, the words after it saying where to look first; /shop, a
  * shop's page for each part to buy that has none, the words after it naming
  * the shop, which the BOM offers too (Bom.tsx); /ams, the Print
- * tab's "Optimize for AMS", for a part that prints in more than one filament; and
+ * tab's "Optimize for AMS", for a part that prints in more than one filament; /try
+ * and /safety, what the bar over the stage adds
+ * (src/ui/cad/tabs/StageTabs.tsx), the words after each saying what of it; and
  * /bug, a report to the people who build the app, written up from the
  * words after it and the conversation, which the agent also sends unasked
  * (report_issue). /picture and /clip say what they save as the stage's

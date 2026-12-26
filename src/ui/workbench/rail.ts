@@ -34,11 +34,18 @@ export interface TabProps {
  * What a button of the workbench asks: one of the requests the server words
  * for the document as it stands, by its name (src/commands/requests.ts; the
  * copy route, src/routes/api/session/$id/request.ts, and the MCP prompt of
- * the same name) — Fix, shop links, and AMS optimization (`CAD_REQUESTS`) — or
- * words of the button's own, which `add` puts after what the person is writing
- * rather than in its place.
+ * the same name) — Fix, and the page's (`CAD_REQUESTS`), with `text` the words
+ * that go with it — or words of the button's own: put in the message box for
+ * the person to go on from, `add` after what they are writing rather than in
+ * its place, or, with `send`, sent as they are, being the person's own.
  */
-export type Ask = { request: string } | { words: string; add?: boolean };
+export type Ask = { request: string; text?: string } | { words: string; add?: boolean; send?: true };
+
+/** What the agent is at, as a turn runs: the few words the stage shows by the part, and the text of its edits since it last built, which say what it is writing. */
+export interface Doing {
+  said: string;
+  writing: string;
+}
 
 /** On a phone, the view showing: the model, the rail, or the program's controls. */
 export type Pane = "model" | "rail" | "controls";
@@ -86,6 +93,8 @@ export interface Rail {
   busy: boolean;
   /** Work from another tab or window is: nothing new is asked meanwhile. */
   elsewhere: boolean;
+  /** What the agent is at, while it works on the document. */
+  doing?: Doing;
   /** The server answers a message on the document: it has it, so a reload finds the turn. */
   answering: boolean;
   /** Each change event of the document's, as the page hears it. */

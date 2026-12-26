@@ -2,13 +2,16 @@ import * as THREE from "three";
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { colorLight, FINISHES, type Look } from "../../cad/mesh/triangles";
 import { DEFAULT_SECTION, type SectionPlane } from "../../cad/section";
+import { type Hides, hidesOf } from "./hides";
 import { onInk, paintLabels } from "./ink";
+import { fadeInside, glassTable, holding, markGlass, nearestOnly, shadeGlass, shadeGlassShadow } from "./inside";
 import { featureLines, type V3 } from "./measure";
 import type { DerivedMesh, FaceGroup, Lines } from "./mesh";
 import { bodyIndicesFor, matchesPart } from "./partFocus";
 import { disposePhysicsScene } from "./physics/physicsView";
 import { disposeSimRender, syncSimSection } from "./sim/simView";
-import { activeCamera, aimSectionPlane, CAMERA_FOV, GLIDE_REST, GRID_CELL, GRID_MIN, STANDARD, token, type Aabb, type BodyXform, type PartDisplay, type Recolor, type State, type View } from "./viewportState";
+import { spread, whole } from "./spread";
+import { activeCamera, aimSectionPlane, GLIDE_REST, GRID_CELL, GRID_MIN, STANDARD, token, type Aabb, type BodyXform, type PartDisplay, type Recolor, type State, type View } from "./viewportState";
 
 const PLASTIC = { metalness: 0.05, roughness: 0.54 };
 const DARK = 0.12;
@@ -45,7 +48,7 @@ if (uBodyXformOn > 0.5 && aBody >= 0.0) {
 `;
 
 /** Inject GPU per-body rigid-transform vertex displacement sampled from `xform.uniforms`. */
-function injectBodyXform(shader: THREE.WebGLProgramParametersWithUniforms, xform: BodyXform, withNormal: boolean) {
+export function injectBodyXform(shader: THREE.WebGLProgramParametersWithUniforms, xform: BodyXform, withNormal: boolean) {
   shader.uniforms.uBodyXform = xform.uniforms.uBodyXform;
   shader.uniforms.uBodyXformOn = xform.uniforms.uBodyXformOn;
   shader.vertexShader = shader.vertexShader
@@ -77,7 +80,7 @@ interface BodyStyle {
   look: Look | null;
   tint?: string;
   ghost?: boolean;
-  xray?: boolean;
+  glass?: boolean;
   highlight?: boolean;
   dimmed?: boolean;
 }
@@ -87,21 +90,61 @@ interface ResolvedVisuals {
   highlight: Set<number>;
   colors: Map<number, string> | null;
   ghosts: Set<number>;
-  xray: boolean;
-  hardware: Set<number>;
+  /** The bodies that go to glass, so what they hide is seen (inside.ts). */
+  glass: Set<number>;
 }
+
+/** What the pieces of a view hide of each other, kept with its geometry once it is known. */
+const hidesKept = (v: View) => v.mesh.geometry.userData as { hides?: Hides; hiding?: true };
+
+/**
+ * What the pieces of a view hide of each other; null while it is worked out,
+ * between frames, after which the view is dressed anew. A part that takes the
+ * place of one seen into has it at once, or it would flash solid.
+ */
+function hidesIn(s: State, v: View): Hides | null {
+  const kept = hidesKept(v);
+  if (kept.hides) return kept.hides;
+  const g = v.mesh.geometry;
+  const work = () => hidesOf(g.getAttribute("position").array, g.getIndex()!.array, v.xform.bodyGroups, v.xform.bodyCount);
+  if (s.inside.uniform.value > 0) return (kept.hides = whole(work()));
+  if (!kept.hiding) {
+    kept.hiding = true;
+    const gone = new AbortController();
+    g.addEventListener("dispose", () => gone.abort());
+    void spread(work(), () => s.inside.to === 1, gone.signal).then((hides) => {
+      kept.hides = hides;
+      dress(s, v);
+      s.redraw();
+    });
+  }
+  return null;
+}
+
+/** One frame of what hides the rest going to glass, or back; true while the picture changes. */
+export function tickInside(s: State, now: number): boolean {
+  if (s.inside.to && s.shown && s.shown !== s.fitMap?.view && !hidesKept(s.shown).hides) return false;
+  if (!fadeInside(s.inside, now)) return false;
+  // Gone back to nothing it is no glass at all.
+  for (const v of s.views) s.inside.uniform.value ? inkEdges(s, v) : dress(s, v);
+  return true;
+}
+
+const NONE: ReadonlySet<number> = new Set();
 
 /** Resolve `State.display` into per-body sets for `v`. */
 export function resolveVisuals(s: State, v: View): ResolvedVisuals | null {
   const d: PartDisplay | null | undefined = s.display;
   if (!d) return null;
   const isFitMap = s.fitMap?.view === v;
-  const hasAny = d.hiddenIds.size > 0 || !!d.highlight || (!isFitMap && (!!d.readinessColors?.size || !!d.ghostIds?.size || !!d.xray));
+  // On its way back it is glass still, until none of it is left.
+  const hides = !isFitMap && (d.xray || s.inside.uniform.value > 0) ? hidesIn(s, v) : null;
+  const hasAny = d.hiddenIds.size > 0 || !!d.highlight || (!isFitMap && (!!d.readinessColors?.size || !!d.ghostIds?.size)) || !!hides;
   if (!hasAny) return null;
   const hidden = d.hiddenIds.size ? bodyIndicesFor(d.parts.filter((p) => d.hiddenIds.has(p.id))) : new Set<number>();
   const highlight = d.highlight ? bodyIndicesFor(d.parts.filter((p) => matchesPart(p, d.highlight))) : new Set<number>();
   const ghosts = !isFitMap && d.ghostIds?.size ? bodyIndicesFor(d.parts.filter((p) => d.ghostIds!.has(p.id))) : new Set<number>();
-  const hardware = !isFitMap && d.xray ? bodyIndicesFor(d.parts.filter((p) => p.kind === "bought")) : new Set<number>();
+  const glass = hides ? holding(hides, bodyIndicesFor(d.parts.filter((p) => p.kind !== "bought"))) : new Set<number>();
   let colors: Map<number, string> | null = null;
   if (!isFitMap && d.readinessColors?.size) {
     colors = new Map();
@@ -111,12 +154,12 @@ export function resolveVisuals(s: State, v: View): ResolvedVisuals | null {
       for (const b of bodyIndicesFor([p])) colors.set(b, hex);
     }
   }
-  return { hidden, highlight, colors, ghosts, xray: !isFitMap && !!d.xray, hardware };
+  return { hidden, highlight, colors, ghosts, glass };
 }
 
 function materialOf(s: State, style: BodyStyle, xform: BodyXform): THREE.Material {
-  const { look, tint, ghost, xray, highlight, dimmed } = style;
-  const alpha = ghost ? 0.14 : xray ? 0.28 : (look?.alpha ?? 1);
+  const { look, tint, ghost, glass, highlight, dimmed } = style;
+  const alpha = ghost ? 0.14 : (look?.alpha ?? 1);
   const translucent = alpha < 1;
   const useTint = ghost || !!tint;
   const params = {
@@ -127,18 +170,21 @@ function materialOf(s: State, style: BodyStyle, xform: BodyXform): THREE.Materia
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
     clippingPlanes: s.section.on ? [s.section.clip] : [],
-    ...(translucent ? { transparent: true, opacity: alpha, depthWrite: false } : {}),
+    ...(translucent ? { transparent: true, opacity: alpha, depthWrite: false } : glass ? { transparent: true, depthWrite: false } : {}),
     ...(ghost ? { color: new THREE.Color(0x6b7280) } : tint ? { color: new THREE.Color(tint) } : dimmed ? { color: new THREE.Color(0x6f7480) } : {}),
     ...(highlight ? { emissive: token("--select", "#b08cff"), emissiveIntensity: 0.38 } : {}),
   };
-  if (s.finishes && !ghost && !xray && !tint) {
+  const clear = (shader: THREE.WebGLProgramParametersWithUniforms) => glass && shadeGlass(shader, s.inside);
+  const kind = (name: string) => () => (glass ? `${name}-glass` : name);
+  if (s.finishes && !ghost && !tint) {
     const phys = new THREE.MeshPhysicalMaterial({ ...params, ...FINISHES[look?.finish ?? "satin"] });
     if (!translucent) {
       phys.onBeforeCompile = (shader) => {
         injectBodyXform(shader, xform, true);
         shadeFinishCrease(shader);
+        clear(shader);
       };
-      phys.customProgramCacheKey = () => "cad-finish-crease";
+      phys.customProgramCacheKey = kind("cad-finish-crease");
     } else {
       phys.onBeforeCompile = (shader) => injectBodyXform(shader, xform, true);
       phys.customProgramCacheKey = () => "cad-finish-clear";
@@ -150,13 +196,25 @@ function materialOf(s: State, style: BodyStyle, xform: BodyXform): THREE.Materia
     flat.onBeforeCompile = (shader) => {
       injectBodyXform(shader, xform, true);
       shadeDefault(shader);
+      clear(shader);
     };
-    flat.customProgramCacheKey = () => "cad-default";
+    flat.customProgramCacheKey = kind("cad-default");
   } else {
-    flat.onBeforeCompile = (shader) => injectBodyXform(shader, xform, true);
-    flat.customProgramCacheKey = () => "cad-tint";
+    flat.onBeforeCompile = (shader) => {
+      injectBodyXform(shader, xform, true);
+      clear(shader);
+    };
+    flat.customProgramCacheKey = kind("cad-tint");
   }
   return flat;
+}
+
+/** The pass ahead of the glass, which leaves its nearest surface alone to be drawn. */
+function nearestOf(s: State, xform: BodyXform): THREE.Material {
+  const m = nearestOnly({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, clippingPlanes: s.section.on ? [s.section.clip] : [] });
+  m.onBeforeCompile = (shader) => injectBodyXform(shader, xform, false);
+  m.customProgramCacheKey = () => "cad-nearest";
+  return m;
 }
 
 /** The body each vertex of a view's mesh is of, -1 for none: kept with its geometry. */
@@ -172,17 +230,22 @@ export function vertexBodiesOf(v: View): Int32Array {
   return cached;
 }
 
-function syncEdgeVisibility(v: View, hidden: ReadonlySet<number> | null, xray: boolean) {
+/** The edges drawn: of what is not hidden, and in a place, where a part has none, of its glass alone. */
+function syncEdges(s: State, v: View, visuals: ResolvedVisuals | null) {
+  const hidden = visuals?.hidden ?? NONE;
+  const glass = visuals?.glass ?? NONE;
   const raw = v.chains.lines;
   const curIdx = v.edges.geometry.getIndex();
-  if (hidden && hidden.size > 0 && raw.length > 0) {
+  const all = edged(s);
+  const drawn = (body: number) => !hidden.has(body) && (all || glass.has(body));
+  if ((hidden.size > 0 || !all) && raw.length > 0) {
     const vb = vertexBodiesOf(v);
     const kept = new Uint32Array(raw.length);
     let out = 0;
     for (let i = 0; i < raw.length; i += 2) {
       const a = raw[i]!;
       const b = raw[i + 1]!;
-      if (!hidden.has(vb[a]!) && !hidden.has(vb[b]!)) {
+      if (drawn(vb[a]!) && drawn(vb[b]!)) {
         kept[out++] = a;
         kept[out++] = b;
       }
@@ -191,8 +254,20 @@ function syncEdgeVisibility(v: View, hidden: ReadonlySet<number> | null, xray: b
   } else if (curIdx?.array !== raw) {
     v.edges.geometry.setIndex(new THREE.BufferAttribute(raw, 1));
   }
-  const edgeMat = v.edges.material as THREE.LineBasicMaterial;
-  edgeMat.opacity = xray ? 0.72 : 0.6;
+  if (v === s.shown) v.edges.visible = all || glass.size > 0;
+  inkEdges(s, v);
+}
+
+const INK = 0x08090b;
+/** The edges of glass on the dark page, where dark glass in dark ink would be nothing at all. */
+const LIGHT_INK = new THREE.Color(0xa9b3c2);
+
+/** The ink of the edges as the glass comes and goes: where they are the glass's alone they do so with it. */
+function inkEdges(s: State, v: View) {
+  const m = v.edges.material as THREE.LineBasicMaterial;
+  const there = s.inside.uniform.value;
+  m.opacity = edged(s) ? 0.6 : 0.6 * there;
+  m.color.set(INK).lerp(LIGHT_INK, s.physics?.setting ? 0 : there);
 }
 
 export function disposeMaterial(material: THREE.Material | THREE.Material[] | undefined) {
@@ -215,7 +290,7 @@ export function dress(s: State, v: View) {
   const geometry = v.mesh.geometry;
   const visuals = resolveVisuals(s, v);
   const hasHighlight = !!visuals && visuals.highlight.size > 0;
-  const hasOverrides = !!visuals && (visuals.hidden.size > 0 || hasHighlight || !!visuals.colors?.size || visuals.ghosts.size > 0 || visuals.xray);
+  const hasOverrides = !!visuals && (visuals.hidden.size > 0 || hasHighlight || !!visuals.colors?.size || visuals.ghosts.size > 0 || visuals.glass.size > 0);
   const styleOf = (body: number): BodyStyle => {
     const look = v.looks?.[body] ?? null;
     if (!visuals) return { look };
@@ -223,15 +298,20 @@ export function dress(s: State, v: View) {
     // Let active hover/focus highlight override availability-filter ghosting so hovered parts stay clearly visible in 3D.
     const ghost = visuals.ghosts.has(body) && !highlight;
     const tint = !ghost ? visuals.colors?.get(body) : undefined;
-    const xray = visuals.xray && !visuals.hardware.has(body);
+    const glass = visuals.glass.has(body) && !ghost;
     const dimmed = hasHighlight && !highlight && !ghost;
-    return { look, ...(tint ? { tint } : {}), ...(ghost ? { ghost } : {}), ...(xray ? { xray } : {}), ...(highlight ? { highlight } : {}), ...(dimmed ? { dimmed } : {}) };
+    return { look, ...(tint ? { tint } : {}), ...(ghost ? { ghost } : {}), ...(glass ? { glass } : {}), ...(highlight ? { highlight } : {}), ...(dimmed ? { dimmed } : {}) };
   };
   const keyOf = (st: BodyStyle) =>
-    `${(st.look?.alpha ?? 1) < 1 ? st.look!.alpha : ""}/${s.finishes && !st.ghost && !st.xray && !st.tint ? (st.look?.finish ?? "") : ""}/${st.tint ?? ""}/${st.ghost ? 1 : 0}/${st.xray ? 1 : 0}/${st.highlight ? 1 : 0}/${st.dimmed ? 1 : 0}`;
+    `${(st.look?.alpha ?? 1) < 1 ? st.look!.alpha : ""}/${s.finishes && !st.ghost && !st.tint ? (st.look?.finish ?? "") : ""}/${st.tint ?? ""}/${st.ghost ? 1 : 0}/${st.glass ? 1 : 0}/${st.highlight ? 1 : 0}/${st.dimmed ? 1 : 0}`;
 
   geometry.clearGroups();
-  syncEdgeVisibility(v, visuals?.hidden ?? null, !!visuals?.xray);
+  const glass = visuals?.glass ?? NONE;
+  syncEdges(s, v, visuals);
+  markGlass(v.xform.glass, glass);
+  // Over what lies on the floor and the contact darkness there, which its depth would hide; and its edges after it, so those on its far side are hidden.
+  v.mesh.renderOrder = glass.size ? 2 : 0;
+  v.edges.renderOrder = glass.size ? 3 : 0;
 
   if (!v.looks && !hasOverrides) {
     geometry.setDrawRange(0, Infinity);
@@ -266,8 +346,10 @@ export function dress(s: State, v: View) {
   let runStart = -1;
   let runCount = 0;
   let current = -1;
+  /** The glass is drawn after the rest, its depth first and then its color: groups of one mesh are drawn as they come. */
+  const clear: Array<[start: number, count: number, style: number]> = [];
   const flush = () => {
-    if (current >= 0 && runCount > 0) geometry.addGroup(runStart, runCount, current);
+    if (current >= 0 && runCount > 0) styles[current]!.glass ? clear.push([runStart, runCount, current]) : geometry.addGroup(runStart, runCount, current);
     runStart = -1;
     runCount = 0;
     current = -1;
@@ -288,6 +370,8 @@ export function dress(s: State, v: View) {
     }
   }
   flush();
+  for (const [start, count] of clear) geometry.addGroup(start, count, styles.length);
+  for (const run of clear) geometry.addGroup(...run);
 
   disposeMaterial(v.mesh.material);
   if (geometry.groups.length === 0) {
@@ -296,11 +380,11 @@ export function dress(s: State, v: View) {
     return;
   }
   geometry.setDrawRange(0, Infinity);
-  if (styles.length === 1 && !visuals?.hidden.size) {
+  if (styles.length === 1 && !visuals?.hidden.size && !clear.length) {
     geometry.clearGroups();
     v.mesh.material = materialOf(s, styles[0]!, v.xform);
   } else {
-    v.mesh.material = styles.map((st) => materialOf(s, st, v.xform));
+    v.mesh.material = [...styles.map((st) => materialOf(s, st, v.xform)), ...(clear.length ? [nearestOf(s, v.xform)] : [])];
   }
 }
 
@@ -387,7 +471,7 @@ function createBodyXform(geometry: THREE.BufferGeometry, edgesGeometry: THREE.Bu
     geom.computeBoundingSphere = () => syncSphere(geom);
     syncSphere(geom);
   }
-  return { bodyCount, matrices, localBoxes, worldBoxes, bodyGroups, data, texture, uniforms, active: false };
+  return { bodyCount, matrices, localBoxes, worldBoxes, bodyGroups, data, texture, uniforms, glass: glassTable(bodyCount), active: false };
 }
 
 /** Add a mesh and its feature lines to the scene, hidden until showView selects it. */
@@ -398,12 +482,15 @@ export function buildView(s: State, geometry: THREE.BufferGeometry, groups: Face
   const xform = createBodyXform(geometry, lines.lines, groups);
   // Shadow-map depth material uses the exact same GPU body transform so moving MuJoCo solids cast accurate real-time shadows.
   const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-  depthMat.onBeforeCompile = (shader) => injectBodyXform(shader, xform, false);
+  depthMat.onBeforeCompile = (shader) => {
+    shadeGlassShadow(shader, xform.glass, s.inside);
+    injectBodyXform(shader, xform, false);
+  };
   depthMat.customProgramCacheKey = () => "cad-depth-xform";
   mesh.customDepthMaterial = depthMat;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  const edgeMat = new THREE.LineBasicMaterial({ color: 0x08090b, transparent: true, opacity: 0.6, clippingPlanes: s.section.on ? [s.section.clip] : [] });
+  const edgeMat = new THREE.LineBasicMaterial({ transparent: true, clippingPlanes: s.section.on ? [s.section.clip] : [] });
   edgeMat.onBeforeCompile = (shader) => injectBodyXform(shader, xform, false);
   edgeMat.customProgramCacheKey = () => "cad-edge-xform";
   const edges = new THREE.LineSegments(lines.lines, edgeMat);
@@ -439,6 +526,7 @@ export function dropView(s: State, v: View) {
     disposeObject(o);
   }
   v.xform.texture.dispose();
+  v.xform.glass.dispose();
   s.views.delete(v);
   s.redraw();
 }
@@ -494,6 +582,9 @@ function repaintMesh(geometry: THREE.BufferGeometry, groups: FaceGroup[], colors
   attr.needsUpdate = true;
 }
 
+/** Whether the part's edges are drawn in ink: not on what is shown as the thing itself, by its finish or in a place. */
+const edged = (s: State) => !s.finishes && !s.physics?.setting;
+
 /** Show only `v` among the scene's views and make it the active picking target. */
 export function showView(s: State, v: View) {
   for (const other of s.views) {
@@ -503,8 +594,8 @@ export function showView(s: State, v: View) {
     }
   }
   v.mesh.visible = true;
-  v.edges.visible = !s.finishes;
   s.shown = v;
+  syncEdges(s, v, resolveVisuals(s, v));
   s.redraw();
 }
 
@@ -640,14 +731,17 @@ export function frameBox(s: State, box: THREE.Box3, dir: V3) {
   eye.extractBasis(right, above, new THREE.Vector3());
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   const corner = new THREE.Vector3();
+  // What the stage has over its top and its foot is kept clear of, by standing further off and looking lower or higher.
+  const [over, under] = s.covered.map((px) => Math.min(0.3, px / Math.max(1, s.renderer.domElement.clientHeight))) as [number, number];
   let distance = 0;
   for (const x of [box.min.x, box.max.x])
     for (const y of [box.min.y, box.max.y])
       for (const z of [box.min.z, box.max.z]) {
         corner.set(x, y, z).sub(sphere.center);
-        distance = Math.max(distance, corner.dot(toward) + Math.max(Math.abs(corner.dot(right)) / Math.tan(across / 2), Math.abs(corner.dot(above)) / Math.tan(up / 2)) / FILLED);
+        // Without perspective what is near is no larger, and needs no room of its own.
+        distance = Math.max(distance, (s.ortho ? 0 : corner.dot(toward)) + Math.max(Math.abs(corner.dot(right)) / Math.tan(across / 2), Math.abs(corner.dot(above)) / Math.tan(up / 2) / (1 - over - under)) / FILLED);
       }
-  lookFrom(s, sphere.center, dir, distance, { sphere, halfH: 0, box: box.clone() });
+  lookFrom(s, sphere.center.clone().addScaledVector(above, (over - under) * distance * Math.tan(up / 2)), dir, distance, { sphere, halfH: 0, box: box.clone() });
 }
 
 /** Which way the view looks from, from what it turns about. */
@@ -679,7 +773,7 @@ export function syncOrthoCamera(s: State, distance?: number) {
   if (!o) return;
   const dist = Math.max(0.1, distance ?? s.camera.position.distanceTo(s.controls.target));
   const aspect = Number.isFinite(s.camera.aspect) && s.camera.aspect > 0 ? s.camera.aspect : 1.5;
-  const halfH = dist * Math.tan((CAMERA_FOV * Math.PI) / 360);
+  const halfH = dist * Math.tan((s.camera.fov * Math.PI) / 360);
   o.left = -halfH * aspect;
   o.right = halfH * aspect;
   o.top = halfH;
@@ -710,6 +804,8 @@ function frameSphere(s: State, bs: THREE.Sphere, dir: [number, number, number], 
 function lookFrom(s: State, target: THREE.Vector3, dir: V3, distance: number, fitted: Pick<NonNullable<State["fitted"]>, "sphere" | "halfH" | "box">) {
   const d = new THREE.Vector3(...dir).normalize();
   s.flight = null;
+  // What is left of a glide ends where the view was, not where it goes.
+  land(s.controls);
   s.controls.target.copy(target);
   s.camera.position.copy(target).addScaledVector(d, distance);
   s.camera.near = Math.max(0.01, distance / 1000);

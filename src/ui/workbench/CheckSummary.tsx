@@ -56,6 +56,7 @@ export function CheckSummary({
   onFix,
   own = false,
   compact = false,
+  tucked = false,
   sessionId,
   intended = [],
   project = false,
@@ -85,6 +86,8 @@ export function CheckSummary({
   own?: boolean;
   /** A phone's: all clear is a tick over the model's corner, not a row. */
   compact?: boolean;
+  /** The stage's foot is a tab's own: compact and with nothing wrong, it stays out of its way. */
+  tucked?: boolean;
   /** The document the marks are kept on; none, nothing is marked. */
   sessionId?: string;
   /** The faults marked intended, as kept with the document (DocumentView `intended`). */
@@ -147,6 +150,7 @@ export function CheckSummary({
   );
   const panel = "w-[min(560px,calc(100vw-24px))] max-h-[min(70vh,640px)] overflow-y-auto thin-scrollbar p-0";
 
+  if (compact && tucked && report && !failed && !problems && !building && !rendering) return null;
   if (compact && report && !failed && !problems && !building && !rendering)
     return (
       <Popover

@@ -96,6 +96,9 @@ function actionLabel(name: string, known: Known | undefined, running: boolean, f
   return readable.charAt(0).toUpperCase() + readable.slice(1);
 }
 
+/** What a call says of itself while it runs, as its card does. */
+export const runningWords = (part: ToolUIPart): string => actionLabel(getToolName(part), knownAs(getToolName(part), part.kind), true, false, part.title, part.input);
+
 /** Whether a tool part is routine housekeeping that can fold into a compact activity row rather than stand out as a milestone card. */
 export function isQuietToolPart(part: ToolUIPart, live: boolean, hasMedia: boolean): boolean {
   const name = getToolName(part);
@@ -375,7 +378,7 @@ export function ToolGroup({ items, live, media }: { items: readonly ToolUIPart[]
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const summary = [...counts.entries()].map(([label, n]) => (n > 1 ? `${label} ×${n}` : label)).join(", ");
-  const activeLabel = active ? actionLabel(getToolName(active), knownAs(getToolName(active), active.kind), true, false, active.title, active.input) : undefined;
+  const activeLabel = active ? runningWords(active) : undefined;
 
   return (
     <Collapsible className="group not-prose w-full min-w-0 rounded-lg border border-border/60 bg-surface-2/40 transition-colors">

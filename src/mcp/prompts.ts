@@ -9,8 +9,8 @@ import type { McpContext, McpServerOptions } from "./context";
 import { programResource } from "./instructions";
 
 /**
- * MCP prompts (`modeling-guide`, `fix`, `adversarial-review`, `/shop`, `/ams`)
- * and the `program` resource template.
+ * MCP prompts (`modeling-guide`, `adversarial-review`, and each request of
+ * commands/requests.ts, as `fix`) and the `program` resource template.
  */
 
 export function registerPrompts(server: McpServer, ctx: McpContext, opts: McpServerOptions): void {
@@ -59,7 +59,7 @@ export function registerPrompts(server: McpServer, ctx: McpContext, opts: McpSer
       }),
   );
 
-  for (const request of requests()) if (request.name !== "fix") prompt(request);
+  for (const request of requests()) if (request.name !== "fix" && !(request.needs && opts.off?.includes(request.needs))) prompt(request);
 
   const { mime } = BUILD123D;
   server.registerResource(

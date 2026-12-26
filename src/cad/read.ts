@@ -141,17 +141,18 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
 
 /** Computes assembly piece names, faults, and what sits inside what in the background after a page reads a document. */
 export async function cadAfterRead(doc: BuildState, announce: () => void): Promise<void> {
-  const files = doc.filesId ?? "";
+  const { code } = doc, files = doc.filesId ?? "";
   const cache = cadOf(doc);
   if (!doc.report?.ok || !(isAssembly(doc.report as CadReport) || hardwareView(doc)) || (cache.explode?.code === doc.code && cache.explode.files === files && cache.explode.pieces)) return;
   const pending = Promise.all([explodeView(doc), piecesInside(doc)]);
-  const entry = cache.explode;
   try {
     const [view, inside] = await pending;
-    if (!entry || (!view && !inside)) return;
+    // The one kept now: where Explode was pressed meanwhile, that ask put its own in place of this one's (explode.ts explodeView).
+    const entry = cache.explode;
+    if (entry?.code !== code || entry.files !== files || (!view && !inside)) return;
     const several = !!view && view.pieces.length > 1;
     entry.pieces = { names: view?.pieces.map((p) => p.name) ?? [], faults: several ? view.faults : [], ...(inside?.length ? { overlap: overlapFault(inside) } : {}) };
-    if (cache.explode === entry) announce();
+    announce();
   } catch {
     // Not kept: the next read asks again.
   }

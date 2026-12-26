@@ -10,8 +10,9 @@ import type { Ask } from "./rail";
 /**
  * The workbench's buttons where no rail answers them (rail.ts): a request
  * for an agent of the person's own, over MCP. Each button copies the
- * request it would have sent, to paste into that agent, and says so. Fix, "Optimize
- * for AMS" and the BOM's shop links copy the words the server
+ * request it would have sent, to paste into that agent, and says so. A
+ * request that has a name (Fix, "Optimize for AMS", the BOM's shop links,
+ * what the bar over the stage adds) copies the words the server
  * makes for the document as it stands
  * (src/routes/api/session/$id/request.ts), the words the MCP prompt of the
  * same name sends, and name that prompt; the other buttons copy their own
@@ -73,7 +74,7 @@ export function useOwnAgent(sessionId: string | null): { ask: (a: Ask) => void; 
       return;
     }
     if (!sessionId) return;
-    const answer = answered<Answer | null>(fetch(`/api/session/${encodeURIComponent(sessionId)}/request?for=${a.request}`), null);
+    const answer = answered<Answer | null>(fetch(`/api/session/${encodeURIComponent(sessionId)}/request?${new URLSearchParams({ for: a.request, ...(a.text ? { text: a.text } : {}) })}`), null);
     const words = answer.then((r) => (r?.ok && typeof r.text === "string" ? about(r.text) : Promise.reject(new Error(r?.error ?? "no answer"))));
     const refused = async () => {
       const r = await answer;

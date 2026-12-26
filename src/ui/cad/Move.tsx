@@ -31,8 +31,6 @@ interface Props {
   /** The part is off rest (Viewport onPosed): a slider is off 0, or Play moved one. */
   posed: boolean;
   viewport: RefObject<ViewportHandle | null>;
-  /** The toolbar's words are hidden (ViewportToolbar `Room`): its icon, named Move for screen readers. */
-  compact: boolean;
   /** What its panel stays inside: the stage, never the conversation beside it. */
   boundary: HTMLElement | null;
   /** Whether bought hardware is currently drawn in 3D. */
@@ -41,14 +39,14 @@ interface Props {
   onRequireHardware?: () => void;
 }
 
-export function MoveControl({ motions, programMotion, busy, epoch, posed, viewport, compact, boundary, hardwareOn, onRequireHardware }: Props) {
+export function MoveControl({ motions, programMotion, busy, epoch, posed, viewport, boundary, hardwareOn, onRequireHardware }: Props) {
   if (!motions?.length) return null;
   return (
     <Popover
       label={
-        <span className={cn("inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-meta hover:bg-surface-3 hover:text-foreground pointer-coarse:h-control", posed ? "bg-primary/15 text-foreground ring-1 ring-primary/40 ring-inset" : "text-muted-foreground")}>
+        <span className={cn("inline-flex size-7 cursor-pointer items-center justify-center rounded-md hover:bg-surface-3 hover:text-foreground pointer-coarse:size-control", posed ? "bg-primary/15 text-foreground ring-1 ring-primary/40 ring-inset" : "text-muted-foreground")}>
           <SlidersHorizontalIcon className="size-3.5" />
-          <span className={cn("font-medium", compact && "sr-only")}>Move</span>
+          <span className="sr-only">Move</span>
         </span>
       }
       title="A slider for each way the part moves: drag one to move its pieces, the others staying where they are. A view only — the program and its exports stay at rest."

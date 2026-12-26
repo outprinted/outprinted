@@ -8,15 +8,17 @@ import { DEFAULT_SECTION } from "../../cad/section";
 import type { Spot } from "../../shared/types";
 import type { Place } from "./Handles";
 import { InkLayer, onInk } from "./ink";
+import { outside } from "./inside";
 import type { V3 } from "./measure";
 import type { StageScene } from "./onStage";
 import { bodyIndicesFor, matchesPart, type PartRef } from "./partFocus";
-import { disposePhysicsScene, syncPhysicsOverlayScale } from "./physics/physicsView";
+import { disposePhysicsScene, tickPhysics } from "./physics/physicsView";
 import { disposeSimRender } from "./sim/simView";
 import { dropHover } from "./viewportDraw";
 import { placeInk } from "./viewportPose";
-import { disposeMaterial, disposeObject, dress, floorGrid, frameBox, land, lookedFrom, refit, studioBackdrop, syncOrthoCamera } from "./viewportScene";
+import { disposeMaterial, disposeObject, dress, floorGrid, frameBox, land, lookedFrom, refit, studioBackdrop, syncOrthoCamera, tickInside } from "./viewportScene";
 import { activeCamera, aimSectionPlane, CAMERA_FOV, drawn, FLIGHT_MS, GLIDE_REST, GRID_MIN, labelPill, LAMPS_UNDER_FINISHES, RING_PX, ringObject, SPOT_PX, STANDARD, token, worldPerPixel, type PartDisplay, type State } from "./viewportState";
+import { warm } from "./warm";
 
 export interface ViewportDom {
   host: HTMLDivElement;
@@ -39,7 +41,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.localClippingEnabled = true;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -106,6 +108,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     orthoCamera,
     ortho: false,
     onOrientation: null,
+    onFrame: new Set(),
     controls,
     shown: null,
     marks,
@@ -134,6 +137,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     recolor: null,
     framed: null,
     fitted: null,
+    covered: [0, 0],
     grid,
     finishes: false,
     room: null,
@@ -146,21 +150,31 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     spotRing,
     flight: null,
     physics: null,
+    inside: outside(),
     sim: null,
   };
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__viewport = st;
 
   const renderFrame = () => {
     raf = 0;
+    if (st.physics?.coming) return;
+    if (unsized) return fit();
     const cam = activeCamera(st);
     const from = cam.position.clone();
     const aim = controls.target.clone();
     const now = performance.now();
     if (st.flight) {
-      const t = Math.min(1, (now - st.flight.start) / FLIGHT_MS);
+      const t = Math.min(1, (now - st.flight.start) / st.flight.ms);
       const k = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-      cam.position.lerpVectors(st.flight.from.at, st.flight.to.at, k);
       controls.target.lerpVectors(st.flight.from.target, st.flight.to.target, k);
+      // Round what it looks at, not straight across: a chord comes nearer half way, and the part swells and shrinks again.
+      const [a, b] = [st.flight.from.at.clone().sub(st.flight.from.target), st.flight.to.at.clone().sub(st.flight.to.target)];
+      const off = THREE.MathUtils.lerp(a.length(), b.length(), k);
+      cam.position.copy(controls.target).addScaledVector(a.normalize().lerp(b.normalize(), k).normalize(), off);
+      if (st.ortho && st.flight.whole) {
+        orthoCamera.zoom = st.flight.whole / cam.position.distanceTo(controls.target);
+        orthoCamera.updateProjectionMatrix();
+      }
       if (t >= 1) st.flight = null;
       else redraw();
     }
@@ -176,23 +190,37 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
       ring.scale.setScalar(px * worldPerPixel(st, ring.position, el.clientHeight));
       if (ring.userData.facing) ring.quaternion.copy(cam.quaternion);
     }
-    if (st.physics?.active) syncPhysicsOverlayScale(st, el.clientHeight);
+    if (tickPhysics(st, el.clientHeight, now)) redraw();
+    if (st.onStage?.tick?.(now)) redraw();
+    if (tickInside(st, now)) redraw();
     renderer.render(drawn(st), cam);
     projectOverlays(st, el, dom);
-    st.onFrame?.(placeIn(st, el));
+    if (st.onFrame.size) {
+      const place = placeIn(st, el);
+      for (const cb of st.onFrame) cb(place);
+    }
   };
   redraw();
 
   controls.addEventListener("change", redraw);
+  controls.addEventListener("start", () => {
+    st.flight = null;
+    st.onStage?.turned?.();
+  });
   renderer.domElement.addEventListener("webglcontextrestored", redraw);
   const onVisible = () => {
     if (!document.hidden) redraw();
   };
   document.addEventListener("visibilitychange", onVisible);
 
-  const ro = new ResizeObserver(() => {
+  /** The stage has another size than what is drawn in it. */
+  let unsized = false;
+  const fit = () => {
     const { clientWidth: w, clientHeight: h } = el;
     if (!w || !h) return;
+    // A new size empties the canvas, and nothing can be drawn in it till the scene that is coming is ready.
+    unsized = !!st.physics?.coming;
+    if (unsized) return;
     const aspect = w / h;
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
@@ -203,8 +231,11 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     renderer.setSize(w, h);
     layer.resize(w, h);
     refit(st);
-    redraw();
-  });
+    // Setting the size empties the canvas, after this frame's drawing is done: left to the next one it would blink.
+    cancelAnimationFrame(raf);
+    renderFrame();
+  };
+  const ro = new ResizeObserver(fit);
   ro.observe(el);
 
   const dispose = () => {
@@ -350,26 +381,35 @@ export function syncDrawings(
   s.redraw();
 }
 
-export function applyFinishes(s: State, finishes: boolean) {
-  if (s.finishes === finishes) return;
-  s.finishes = finishes;
-  if (finishes && !s.room) {
+/** The room the view's shiny materials reflect, made the first time one asks. */
+function roomOf(s: State): THREE.Texture {
+  if (!s.room) {
     const pmrem = new THREE.PMREMGenerator(s.renderer);
     const env = new RoomEnvironment();
     s.room = pmrem.fromScene(env, 0.04).texture;
     env.dispose();
     pmrem.dispose();
   }
-  s.scene.environment = finishes ? s.room : null;
-  for (const { light, intensity } of s.lamps) light.intensity = finishes ? intensity * LAMPS_UNDER_FINISHES : intensity;
+  return s.room;
+}
+
+export function applyFinishes(s: State, finishes: boolean) {
+  if (s.finishes === finishes) return;
+  s.finishes = finishes;
+  const around = finishes ? roomOf(s) : null;
+  // A place has its own light round it; this one waits for the way out of it.
+  if (s.physics) s.physics.was.environment = around;
+  if (!s.physics?.setting) s.scene.environment = around;
+  s.lamps.forEach(({ light, intensity }, i) => ((s.physics?.was.lamps[i] ?? light).intensity = finishes ? intensity * LAMPS_UNDER_FINISHES : intensity));
   for (const v of s.views) dress(s, v);
-  if (s.shown) s.shown.edges.visible = !finishes;
   s.redraw();
 }
 
 /** Update per-part visibility, highlight, readiness color tint, ghosting, and X-ray across every loaded view. */
 export function applyDisplay(s: State, display: PartDisplay | null) {
   s.display = display;
+  s.inside.to = display?.xray ? 1 : 0;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) s.inside.uniform.value = s.inside.to;
   for (const v of s.views) dress(s, v);
   s.redraw();
 }
@@ -404,16 +444,37 @@ export function focusPartInView(s: State, ref: PartRef) {
 }
 
 export function attachOnStage(s: State, onStage: StageScene): () => void {
-  const was = { at: activeCamera(s).position.clone(), target: s.controls.target.clone(), near: s.camera.near, far: s.camera.far, fitted: s.fitted };
+  const was = { at: activeCamera(s).position.clone(), target: s.controls.target.clone(), near: s.camera.near, far: s.camera.far, fitted: s.fitted, ortho: s.ortho };
   land(s.controls);
+  if (onStage.flat) applyOrtho(s, true);
   onStage.scene.background = s.scene.background;
   s.onStage = onStage;
   dropHover(s);
-  onStage.attach({ redraw: s.redraw, frame: (box) => frameBox(s, box, lookedFrom(s)) });
   frameBox(s, onStage.box, onStage.from ? [...onStage.from] : STANDARD.iso);
+  onStage.attach({
+    redraw: s.redraw,
+    frame: (box, from) => frameBox(s, box, from ?? lookedFrom(s)),
+    fly: (to, ms, start) => flyToEye(s, { ...to, up: [0, 0, 1] }, ms, start),
+    look: (to, fov) => lookAtOnce(s, to, fov),
+    eye: () => {
+      const { from, to } = eyeOf(s);
+      return { from, to };
+    },
+    before: () => ({ from: was.at.toArray(), to: was.target.toArray() }),
+    project: (at) => {
+      const v = new THREE.Vector3(...at).project(activeCamera(s));
+      const el = s.renderer.domElement;
+      return v.z > 1 ? null : { x: ((v.x + 1) / 2) * el.clientWidth, y: ((1 - v.y) / 2) * el.clientHeight };
+    },
+    size: () => ({ width: s.renderer.domElement.clientWidth, height: s.renderer.domElement.clientHeight }),
+    warm: (object, signal) => warm(s.renderer, object, activeCamera(s), onStage.scene, signal),
+    room: () => roomOf(s),
+  });
   return () => {
     onStage.attach(null);
     s.onStage = null;
+    if (!!s.ortho !== !!was.ortho) applyOrtho(s, !!was.ortho);
+    s.camera.fov = CAMERA_FOV;
     s.camera.position.copy(was.at);
     s.controls.target.copy(was.target);
     s.camera.near = was.near;
@@ -438,7 +499,7 @@ export function applyOrtho(s: State, ortho: boolean) {
     s.controls.update();
   } else {
     const halfH = s.orthoCamera.top / Math.max(0.01, s.orthoCamera.zoom);
-    const dist = halfH / Math.tan((CAMERA_FOV * Math.PI) / 360);
+    const dist = halfH / Math.tan((s.camera.fov * Math.PI) / 360);
     const dir = s.orthoCamera.position.clone().sub(s.controls.target);
     if (dir.lengthSq() < 1e-6) dir.set(...STANDARD.iso);
     dir.normalize();
@@ -459,11 +520,28 @@ export function eyeOf(s: State | null): Eye {
   return s && cam ? { from: v3(cam.position), to: v3(s.controls.target), up: v3(cam.up) } : { from: [0, 0, 1], to: [0, 0, 0], up: [0, 0, 1] };
 }
 
-export function flyToEye(s: State, to: Eye) {
+/** The camera at `from`, looking at `to`, with no glide: a scene's own, moved frame by frame. */
+function lookAtOnce(s: State, { from, to }: Pick<Eye, "from" | "to">, fov: number) {
+  s.flight = null;
+  if (s.ortho) applyOrtho(s, false);
+  const cam = activeCamera(s);
+  cam.position.set(...from);
+  s.controls.target.set(...to);
+  const distance = cam.position.distanceTo(s.controls.target);
+  s.camera.fov = fov;
+  s.camera.near = Math.max(0.01, distance / 200);
+  s.camera.far = distance * 100;
+  s.camera.updateProjectionMatrix();
+  land(s.controls);
+  cam.updateMatrixWorld();
+}
+
+export function flyToEye(s: State, to: Eye, ms: number = FLIGHT_MS, start?: { from: V3; to: V3 }) {
   land(s.controls);
   const cam = activeCamera(s);
-  s.flight = { from: { at: cam.position.clone(), target: s.controls.target.clone() }, to: { at: new THREE.Vector3(...to.from), target: new THREE.Vector3(...to.to) }, start: performance.now() };
+  s.flight = { from: start ? { at: new THREE.Vector3(...start.from), target: new THREE.Vector3(...start.to) } : { at: cam.position.clone(), target: s.controls.target.clone() }, to: { at: new THREE.Vector3(...to.from), target: new THREE.Vector3(...to.to) }, start: performance.now(), ms };
   const distance = s.flight.to.at.distanceTo(s.flight.to.target);
+  if (start) s.flight.whole = distance;
   if (!s.ortho) {
     s.camera.near = Math.max(0.01, Math.min(s.camera.near, distance / 1000));
     s.camera.far = Math.max(s.camera.far, distance * 100);

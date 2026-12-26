@@ -205,7 +205,7 @@ function copyRuntimePackages(serverDir: string) {
 }
 
 /**
- * Bundles `src/server.ts` into `<app>/.output/server/index.mjs` via Rolldown,
+ * Bundles `src/server.ts` into `<app>/.output/server/index.mjs` via Rolldown, with its solver's threads beside it,
  * records inlined server packages in `<app>/.output/packages/server.json`, and
  * stages runtime-spawned ACP adapter packages in `<app>/.output/server/node_modules`.
  */
@@ -242,9 +242,9 @@ function serverBundle(app: string): Plugin {
       rmSync(serverDir, { recursive: true, force: true });
       mkdirSync(serverDir, { recursive: true });
       const { __APP_BRAND__: brand, __APP_ENGINE__: engine } = builtConstants(app);
-      const result = await rolldownBuild({
+      const bundled = (entry: string, file: string) => rolldownBuild({
         cwd: ROOT,
-        input: join(ROOT, "src", "server.ts"),
+        input: join(ROOT, "src", entry),
         platform: "node",
         // Prefer ESM entrypoints (e.g. jsonc-parser's lib/esm over UMD's dynamic require).
         resolve: { mainFields: ["module", "main"] },
@@ -258,7 +258,7 @@ function serverBundle(app: string): Plugin {
         },
         plugins: [rawAndPage],
         output: {
-          file: join(serverDir, "index.mjs"),
+          file: join(serverDir, file),
           format: "esm",
           codeSplitting: false,
           minify: true,
@@ -266,8 +266,12 @@ function serverBundle(app: string): Plugin {
         },
       });
 
+      // The physics solver's threads are started from a file of their own, and MuJoCo looks for its program beside it.
+      const results = [await bundled("server.ts", "index.mjs"), await bundled("cad/physics/headless.ts", "headless.mjs")];
+      cpSync(fileURLToPath(import.meta.resolve("@mujoco/mujoco/mujoco.wasm")), join(serverDir, "mujoco.wasm"));
+
       const serverPackages = new Set<string>();
-      for (const chunk of result.output) {
+      for (const chunk of results.flatMap((r) => r.output)) {
         if (chunk.type !== "chunk") continue;
         for (const id of chunk.moduleIds) {
           const folder = packageFolder(id.replaceAll("\\", "/"));

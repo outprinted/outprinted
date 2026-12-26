@@ -1,12 +1,19 @@
 import type { Session } from "../../document/session";
 import { getBlob } from "../../store/blobs";
-import { madeOf } from "../build123d/poses";
+import { type Made, madeOf } from "../build123d/poses";
+import { solidsOf } from "../making/shape";
 import { readMesh } from "../mesh/meshbin";
 import { buildAllMesh, buildMesh } from "../read";
 import { onScreen } from "../state";
-import { decomposeMeshes, type DecomposeInput } from "./decompose";
+import { workedOutTrials } from "./actions";
+import { convexPieces, FINE, type Solid } from "./decompose";
+import { handleOf } from "./handle";
 import { aggregateSolidInertia, eulerDegToQuat } from "./inertia";
+import { placeOf } from "./layout";
 import { applyMassOverrides, compileMjcf } from "./mjcf";
+import { goesWith } from "./mounted";
+import { overlapsAtStart } from "./nodeRunner";
+import { settingFor, wallBehind } from "./place";
 import type {
   CollisionHull,
   CollisionPrimitive,
@@ -23,13 +30,19 @@ import type {
 
 /**
  * Compiles the active CAD build's exact OCCT mass/inertia metadata, explicit
- * physics declarations (or zero-config single/printed solids), and lazy cached
- * CoACD convex hulls into a complete `CompiledPhysicsScene` + MJCF XML.
+ * physics declarations (or, where the program makes none, a body for each piece
+ * with what is bought for it, mounted.ts), and lazy cached CoACD convex hulls
+ * into a complete `CompiledPhysicsScene` + MJCF XML.
  */
 
 const DEFAULT_FRICTION: [number, number, number] = [0.5, 0.001, 0.0001];
 const DEFAULT_GRAVITY: Vec3 = [0, 0, -9.81];
 const TIMESTEP = 0.001;
+/** How far under what hangs on a wall the console below it stands, mm: what drops from a hook lands on it, in sight. */
+const UNDER_A_WALL = 240;
+
+/** How far into each other the convex pieces of two bodies may be before they push apart hard, mm: a lid laid on its box is at 0.2 to 0.4. */
+const SQUEEZED = 0.5;
 
 function extractSolidMesh(
   positions: Float32Array,
@@ -58,13 +71,14 @@ function extractSolidMesh(
   return { verts: new Float32Array(vList), faces: new Uint32Array(fList) };
 }
 
-function buildZeroConfigBodies(meta: DeclaredPhysics, pieces: readonly number[]): DeclaredRigidBody[] {
-  const printed = meta.solids.filter((s) => !s.bought);
-  const chosen = printed.length > 0 ? printed : meta.solids;
-  // Group solids by piece index (so `one_piece` compounds move together).
-  const byPiece = new Map<number, typeof chosen>();
-  for (const s of chosen) {
-    const p = pieces[s.solid] ?? s.solid;
+/** A body for all that move `together`, a number for each solid: a piece of the build with what is mounted on it, or some that are tried as one. */
+function buildZeroConfigBodies(meta: DeclaredPhysics, { pieces, givesWay }: Made, together: readonly number[], mounted: boolean): DeclaredRigidBody[] {
+  const printed = meta.solids.some((s) => !s.bought);
+  const byPiece = new Map<number, typeof meta.solids>();
+  for (const s of meta.solids) {
+    // What stays put by design, beside what is made: the wall it hangs on, the rail it runs along.
+    if (printed && s.bought && s.fixedHint) continue;
+    const p = together[s.solid] ?? s.solid;
     const list = byPiece.get(p) ?? [];
     list.push(s);
     byPiece.set(p, list);
@@ -76,25 +90,40 @@ function buildZeroConfigBodies(meta: DeclaredPhysics, pieces: readonly number[])
     const first = group[0]!;
     const agg = aggregateSolidInertia(group);
     const single = group.length === 1;
+    const own = group.filter((s) => !s.bought);
+    const names = [...new Map((own.length ? own : group.slice(0, 1)).map((s) => [pieces[s.solid] ?? s.solid, s.name || `Part ${idx}`])).values()];
+    const bends = group.filter((s) => givesWay?.includes(s.solid));
     bodies.push({
       id: `body_${idx}`,
-      label: first.name || `Part ${idx}`,
+      label: names.length > 2 ? `${names[0]} and ${names.length - 1} more` : names.join(" and "),
       solids: group.map((s) => s.solid),
       massG: agg.massG,
       massMeasured: false,
       com: agg.com,
       diagInertiaGmm2: agg.diagInertiaGmm2,
       inertiaQuat: agg.inertiaQuat,
-      fixed: group.every((s) => s.fixedHint),
+      fixed: mounted || group.every((s) => s.fixedHint),
       friction: null,
       collision:
         single && first.primitive
           ? { mode: "primitives", primitives: [first.primitive] }
           : { mode: "auto" },
+      ...(bends.length && !single ? { collisionExcludedSolids: bends.map((s) => s.solid), collisionExcludedLabels: bends.map((s) => s.name) } : {}),
     });
   }
   return bodies;
 }
+
+/** The box round all of `solids`, as they are built. */
+function boxRound(meta: DeclaredPhysics, solids: readonly number[]): CompiledBody["boxMm"] {
+  const boxes = solids.flatMap((s) => meta.solids[s]?.box ?? []);
+  if (!boxes.length) return null;
+  const side = (k: number) => boxes.filter((_, i) => i % 6 === k);
+  return [Math.min(...side(0)), Math.min(...side(1)), Math.min(...side(2)), Math.max(...side(3)), Math.max(...side(4)), Math.max(...side(5))];
+}
+
+/** What is fixed on the floor its program gives is no less there than what is loose on it. */
+const standsOn = (box: CompiledBody["boxMm"], floorZ: number | undefined) => !!box && floorZ !== undefined && Math.abs(box[2] - floorZ) < 1;
 
 /** Exact vertical half-extent (mm) of a prop primitive given its XYZ Euler orientation. */
 function propHalfExtentZMm(p: DeclaredProp): number {
@@ -115,6 +144,18 @@ function propHalfExtentZMm(p: DeclaredProp): number {
   }
   // Cylinder: |u_z| * halfHeight + sqrt(1 - u_z^2) * radius.
   return r22 * hh + Math.sqrt(Math.max(0, 1 - r22 * r22)) * rad;
+}
+
+/** `props` with those marked that stand on the floor, or on others that do: they are beside the part, and not what it is given to hold. */
+function beside(props: DeclaredProp[], floorZ: number): DeclaredProp[] {
+  const half = (p: DeclaredProp) => (p.kind === "box" ? Math.min(p.size[0]!, p.size[1]!) : p.size[0]!);
+  const stand = new Set<DeclaredProp>();
+  for (const p of [...props].sort((a, b) => a.pos[2] - b.pos[2])) {
+    const foot = p.pos[2] - propHalfExtentZMm(p);
+    const under = (q: DeclaredProp) => Math.abs(q.pos[2] + propHalfExtentZMm(q) - foot) < 1 && Math.hypot(p.pos[0] - q.pos[0], p.pos[1] - q.pos[1]) < half(p) + half(q);
+    if (foot < floorZ + 0.4 || [...stand].some(under)) stand.add(p);
+  }
+  return props.map((p) => (stand.has(p) ? { ...p, standing: true } : p));
 }
 
 /** Minimum feature thickness (mm) across active collision shapes to calibrate contact compliance without thin-wall tunneling. */
@@ -171,7 +212,7 @@ function adaptiveContactSolrefTime(minThickMm: number): number {
 
 export async function compilePhysicsScene(
   s: Session,
-  opts?: { massOverrides?: Readonly<Record<string, number>> },
+  opts?: { massOverrides?: Readonly<Record<string, number>>; together?: readonly number[] },
 ): Promise<CompiledPhysicsScene> {
   const shown = onScreen(s);
   if (!shown.shown) throw new Error("Nothing is built yet — build the model first.");
@@ -187,12 +228,14 @@ export async function compilePhysicsScene(
   if (!meshBytes) throw new Error("Built mesh is missing — rebuild the part and try again.");
   const { mesh } = readMesh(meshBytes);
 
-  const declaredBodies = meta.declared && meta.bodies?.length ? meta.bodies : buildZeroConfigBodies(meta, made.pieces);
+  const setting = settingFor({ asked: meta.scene?.setting, title: s.title, called: meta.called, names: [...meta.solids.map((x) => x.name), ...(meta.bodies ?? []).map((b) => b.label)], props: (meta.props ?? []).map((p) => p.look ?? p.label), fixed: meta.bodies?.length ? meta.bodies.filter((b) => b.fixed && !standsOn(boxRound(meta, b.solids), meta.scene?.floorZ)).map((b) => b.label) : null });
+  const said = meta.declared && meta.bodies?.length ? meta.bodies : null;
+  const together = opts?.together ?? (said ? made.pieces : goesWith(made, solidsOf(meshBytes)));
+  const declaredBodies = said ?? buildZeroConfigBodies(meta, made, together, setting === "wall");
   const rawJoints: DeclaredJoint[] = meta.joints ?? [];
   const rawCouplings: DeclaredCoupling[] = meta.couplings ?? [];
   const pairs = meta.pairs ?? [];
-  const props = meta.props ?? [];
-  const trials = meta.trials ?? [];
+  const declaredProps = meta.props ?? [];
   const spawnPoses: DeclaredSpawnPose[] = meta.spawnPoses ?? [];
   const warnings: string[] = [...(meta.warnings ?? [])];
   const validationErrors: string[] = [...(meta.validationErrors ?? [])];
@@ -274,9 +317,12 @@ export async function compilePhysicsScene(
   });
 
   // Collect CoACD decomposition jobs across all bodies that need non-primitive collision hulls.
-  const jobs: Array<{ bodyIdx: number; solidIdx: number; inp: DecomposeInput }> = [];
+  const jobs: Array<{ bodyIdx: number; solidIdx: number; solid: Solid }> = [];
   const primitivesByBody = new Map<number, CollisionPrimitive[]>();
   const kindByBody = new Map<number, "primitives" | "coacd" | "convex">();
+
+  /** What is bought is met by its one hull where the program says nothing of it: a scene may have hundreds. */
+  const isClosed = (solid: number) => !said && !!meta.solids[solid]?.bought && meta.solids.some((x) => !x.bought);
 
   declaredBodies.forEach((b, bIdx) => {
     if (b.collision.mode === "primitives" && b.collision.primitives?.length) {
@@ -315,37 +361,23 @@ export async function compilePhysicsScene(
         warnings.push(`Body "${b.label}" solid #${sIdx} has no triangles for collision.`);
         continue;
       }
-      jobs.push({
-        bodyIdx: bIdx,
-        solidIdx: sIdx,
-        inp: {
-          verts: tri.verts,
-          faces: tri.faces,
-          threshold: b.collision.threshold ?? 0.02,
-          maxConvexHull: maxHulls,
-          seed: 42,
-          namePrefix: `${b.id}_s${sIdx}`,
-        },
-      });
+      jobs.push({ bodyIdx: bIdx, solidIdx: sIdx, solid: { ...tri, name: `${b.id}_s${sIdx}`, threshold: b.collision.threshold ?? FINE, most: isClosed(sIdx) ? 1 : maxHulls } });
     }
   });
 
-  const jobResults = await decomposeMeshes(jobs.map((j) => j.inp));
+  const jobResults = await convexPieces(jobs.map((j) => j.solid));
 
   const hullsByBody = new Map<number, CollisionHull[]>();
   const volRatiosByBody = new Map<number, number[]>();
-  const msByBody = new Map<number, number>();
   const cachedByBody = new Map<number, boolean>();
 
   jobs.forEach((job, i) => {
     const res = jobResults[i]!;
+    if (res.closed) warnings.push(`"${meta.solids[job.solidIdx]?.name ?? declaredBodies[job.bodyIdx]!.label}" is met as one closed shape: its own takes too long to work out, so nothing goes into it. Give its body \`collision=\` shapes of its own.`);
     const list = hullsByBody.get(job.bodyIdx) ?? [];
     list.push(...res.hulls);
     hullsByBody.set(job.bodyIdx, list);
-    const ratios = volRatiosByBody.get(job.bodyIdx) ?? [];
-    ratios.push(res.volumeRatio);
-    volRatiosByBody.set(job.bodyIdx, ratios);
-    msByBody.set(job.bodyIdx, (msByBody.get(job.bodyIdx) ?? 0) + res.ms);
+    if (!isClosed(job.solidIdx)) volRatiosByBody.set(job.bodyIdx, [...(volRatiosByBody.get(job.bodyIdx) ?? []), res.volumeRatio]);
     cachedByBody.set(job.bodyIdx, (cachedByBody.get(job.bodyIdx) ?? true) && res.cached);
   });
 
@@ -360,7 +392,8 @@ export async function compilePhysicsScene(
     if (hulls.length === 0 && primitives.length === 0) {
       warnings.push(`Body "${b.label}" has no collision shapes.`);
     }
-    if (avgRatio !== undefined && avgRatio > 1.25) {
+    // One hull is larger by what it closes over, and the program asked for one.
+    if (avgRatio !== undefined && avgRatio > 1.25 && kindByBody.get(bIdx) !== "convex") {
       warnings.push(`CoACD hulls for "${b.label}" are ${Math.round((avgRatio - 1) * 100)}% larger in volume than the CAD mesh — toggle Collision shapes to inspect.`);
     }
     return {
@@ -384,15 +417,15 @@ export async function compilePhysicsScene(
       primitives,
       hulls,
       ...(avgRatio !== undefined ? { hullVolumeRatio: avgRatio } : {}),
-      ...(msByBody.has(bIdx) ? { decomposeMs: Math.round(msByBody.get(bIdx)! * 10) / 10 } : {}),
       ...(cachedByBody.has(bIdx) ? { decomposeCached: cachedByBody.get(bIdx)! } : {}),
+      boxMm: boxRound(meta, b.solids),
       restPos,
       parentId: j?.parent ?? null,
     };
   });
 
   const bodyById = new Map(compiledBodies.map((b) => [b.id, b]));
-  const propById = new Map(props.map((p) => [p.id, p]));
+  const propById = new Map(declaredProps.map((p) => [p.id, p]));
   const validatedSpawns: DeclaredSpawnPose[] = spawnPoses.map((sp) => {
     const invalidTargets = [...(sp.invalidTargets ?? [])];
     for (const bid of Object.keys(sp.poses)) {
@@ -412,25 +445,37 @@ export async function compilePhysicsScene(
     return invalidTargets.length > 0 ? { ...sp, invalidTargets } : sp;
   });
 
+  for (const j of joints) {
+    const [turns, holds] = [j.child, j.parent].map((id) => compiledBodies.find((b) => b.id === id));
+    if (j.kind !== "hinge" || !turns) continue;
+    // Out from what holds it; a lid or a door may be level with that, and is as well taken from either side.
+    const from = holds?.com ?? j.anchor;
+    const out = (turns.com[0] - from[0]) * j.axis[0] + (turns.com[1] - from[1]) * j.axis[1] + (turns.com[2] - from[2]) * j.axis[2];
+    turns.handle = handleOf(mesh, turns.solids, j.anchor, j.axis.map((v) => v * (out < 0 ? -1 : 1)) as Vec3);
+  }
+
   // World-fixed floor placement: explicit floor_z if given; otherwise minZ of dynamic CAD parts & oriented props,
   // or dropped 120 mm below the lowest geometry when parts hang from a fixed mount (like an under-desk hook).
   let floorZ = meta.scene?.floorZ;
   if (floorZ === undefined) {
     let minAll = Infinity;
     for (const b of compiledBodies) {
-      for (const sIdx of b.solids) {
-        const box = meta.solids[sIdx]?.box;
-        if (box && box[2] < minAll) minAll = box[2];
-      }
+      if (b.boxMm && b.boxMm[2] < minAll) minAll = b.boxMm[2];
     }
-    for (const p of props) {
+    for (const p of declaredProps) {
+      if (p.standing) continue;
       const hz = propHalfExtentZMm(p);
       if (p.pos[2] - hz < minAll) minAll = p.pos[2] - hz;
     }
     if (!Number.isFinite(minAll)) minAll = 0;
     const hasFixed = compiledBodies.some((b) => b.fixed);
-    floorZ = hasFixed ? minAll - 120 : minAll;
+    floorZ = hasFixed ? minAll - (setting === "wall" ? UNDER_A_WALL : 120) : minAll;
   }
+  const props = beside(declaredProps.map(({ standing, ...p }): DeclaredProp => (standing ? { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + floorZ] } : p)), floorZ);
+  const mountedOn = new Set((compiledBodies.some((b) => b.fixed) ? compiledBodies.filter((b) => b.fixed) : compiledBodies).flatMap((b) => b.solids));
+  const trials = meta.trials?.length ? meta.trials : workedOutTrials({ bodies: compiledBodies, joints, couplings, floorZ });
+  const stands = { bodies: compiledBodies, joints, props, spawnPoses: validatedSpawns, trials, floorZ, setting };
+  const place = placeOf(stands, setting === "wall" ? wallBehind(mesh, mountedOn) : undefined);
 
   // Guard against simultaneously enforcing an ideal kinematic coupling and colliding gear-tooth pairs.
   for (const c of couplings) {
@@ -465,6 +510,8 @@ export async function compilePhysicsScene(
     couplings,
     pairs,
     props,
+    setting,
+    ...place,
   });
 
   let scene: CompiledPhysicsScene = {
@@ -485,11 +532,25 @@ export async function compilePhysicsScene(
     props,
     trials,
     spawnPoses: validatedSpawns,
+    setting,
+    ...place,
+    readouts: meta.readouts ?? [],
     mjcf,
     warnings,
     ...(validationErrors.length > 0 ? { validationErrors } : {}),
     mjBodyIds,
   };
+
+  // A lid on its thread is in the jar closer than convex pieces can follow, and would be forced off it. Where the program says nothing of either, they are tried as one; one that only rests there can still be lifted.
+  if (!said && !opts?.together && compiledBodies.length > 1) {
+    const pieceOf = (id: string) => together[compiledBodies.find((b) => b.id === id)?.solids[0] ?? -1];
+    let joined = [...together];
+    for (const { between } of await overlapsAtStart(scene, SQUEEZED)) {
+      const [a, b] = between.map((id) => joined[made.pieces.indexOf(pieceOf(id) ?? -1)]);
+      if (a !== undefined && b !== undefined) joined = joined.map((p) => (p === b ? a : p));
+    }
+    if (joined.some((p, i) => p !== together[i])) return compilePhysicsScene(s, { ...opts, together: joined });
+  }
 
   if (opts?.massOverrides && Object.keys(opts.massOverrides).length > 0) {
     scene = applyMassOverrides(scene, opts.massOverrides);

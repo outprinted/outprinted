@@ -11,7 +11,7 @@ import { captureScreenshot, captureView, recordOrbitClip } from "./viewportCaptu
 import { createDerivedController, type DerivedController } from "./viewportDerived";
 import { clearMarks, hoverMeasureEdge, pickBody, pickFace, pickMeasure, rayAt, showDepth, startDrawGesture } from "./viewportDraw";
 import { applyDisplay, applyFinishes, applyOrtho, attachOnStage, eyeOf, flyToEye, focusPartInView, mountViewport, showSpotAt, syncDrawings } from "./viewportEngine";
-import { applySection, applySectionPlane, frame, frameBox, frameInk, lookedFrom, readSectionState } from "./viewportScene";
+import { applySection, applySectionPlane, frame, frameBox, frameInk, lookedFrom, readSectionState, refit } from "./viewportScene";
 import {
   activeCamera,
   CLICK_SLOP_PX,
@@ -27,6 +27,7 @@ import {
   type ViewportHandle,
 } from "./viewportState";
 import type { PartRef } from "./partFocus";
+import { showCoin } from "./physics/moving";
 import {
   alignSideViewDragDepth,
   applyPhysicsFrame,
@@ -37,6 +38,7 @@ import {
   framePhysicsScene,
   highlightPhysicsGizmo,
   mountPhysicsScene,
+  outlinePhysicsTarget,
   pickPhysicsGizmo,
   pickPhysicsTarget,
   projectOnDragPlane,
@@ -316,17 +318,18 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
 
   const onFrame: ViewportHandle["onFrame"] = (cb) => {
     const s = state.current;
-    if (!s) return;
-    s.onFrame = cb;
+    if (!s) return () => {};
+    s.onFrame.add(cb);
     s.redraw();
+    return () => void s.onFrame.delete(cb);
   };
 
-  const mountPhysics: ViewportHandle["mountPhysics"] = (sc, pens, showCols, preserveCamera) => {
-    if (state.current) mountPhysicsScene(state.current, sc, pens, showCols, preserveCamera);
+  const mountPhysics: ViewportHandle["mountPhysics"] = async (sc, pens, showCols, weighed, signal) => {
+    if (state.current) await mountPhysicsScene(state.current, sc, pens, showCols, weighed, signal);
   };
 
-  const applyPhysics: ViewportHandle["applyPhysics"] = (snap) => {
-    if (state.current) applyPhysicsFrame(state.current, snap);
+  const applyPhysics: ViewportHandle["applyPhysics"] = (snap, drawn) => {
+    if (state.current) applyPhysicsFrame(state.current, snap, drawn);
   };
 
   const setPhysicsCollisions: ViewportHandle["setPhysicsCollisions"] = (vis) => {
@@ -335,6 +338,17 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
 
   const setPhysicsPenetrations: ViewportHandle["setPhysicsPenetrations"] = (pens) => {
     if (state.current) updatePhysicsPenetrations(state.current, pens);
+  };
+
+  const cover: ViewportHandle["cover"] = (top, foot) => {
+    const s = state.current;
+    if (!s || (s.covered[0] === top && s.covered[1] === foot)) return;
+    s.covered = [top, foot];
+    refit(s);
+  };
+
+  const physicsCoin: ViewportHandle["physicsCoin"] = (on) => {
+    if (state.current) showCoin(state.current, on);
   };
 
   const disposePhysics: ViewportHandle["disposePhysics"] = () => {
@@ -351,7 +365,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
 
   useImperativeHandle(ref, () => {
     const { loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap } = derived;
-    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame, mountPhysics, applyPhysics, setPhysicsCollisions, setPhysicsPenetrations, disposePhysics, setSimRender, pickSurface };
+    return { capture, setSection, setSectionPlane, sectionState, loadExplode, setExplode, loadMotions, showMotions, motionValues, showRest, putBack, setPrintBed, setFitMap, fit, setView, screenshot, recordOrbit, clearMeasure, eye, lookFrom, showSpot, focusPart, setOrtho, onOrientation, onFrame, mountPhysics, applyPhysics, setPhysicsCollisions, setPhysicsPenetrations, physicsCoin, cover, disposePhysics, setSimRender, pickSurface };
   });
 
   useEffect(() => {
@@ -449,6 +463,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
             // Ignore synthetic mouse events without active pointer capture.
           }
           setCanvasCursor("grabbing");
+          outlinePhysicsTarget(state.current, hit.bodyId);
           if (!wasAlreadyHeld) {
             physicsGrabRef.current.onStart(hit.bodyId, hit.label, hit.pointMm);
           }
@@ -574,14 +589,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
           lastHoverCheck = now;
           const gizmoHit = pickPhysicsGizmo(state.current, e.clientX, e.clientY);
           highlightPhysicsGizmo(state.current, gizmoHit, null);
-          if (gizmoHit) {
-            setCanvasCursor("grab");
-          } else {
-            const hit = pickPhysicsTarget(state.current, e.clientX, e.clientY);
-            setCanvasCursor(hit ? "grab" : "");
-          }
+          const hit = gizmoHit ? null : pickPhysicsTarget(state.current, e.clientX, e.clientY);
+          setCanvasCursor(gizmoHit || hit ? "grab" : "");
+          outlinePhysicsTarget(state.current, hit?.bodyId ?? null);
         }
-      }
+      } else if (!drag && state.current) outlinePhysicsTarget(state.current, null);
     };
     const wheelGrab = (e: WheelEvent) => {
       const drag = activeDragRef.current;
@@ -623,6 +635,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       if (drag.pointerId !== e.pointerId) return;
       activeDragRef.current = null;
       setCanvasCursor("");
+      // What was held is not pointed at any more: a finger is off the glass, and a mouse says anew what it is over as it moves.
+      if (state.current) outlinePhysicsTarget(state.current, null);
       if (drag.kind === "gizmo") {
         if (state.current) highlightPhysicsGizmo(state.current, null, null);
         physicsGrabRef.current?.onSyncTarget();

@@ -8,19 +8,19 @@ import {
   InfoIcon,
   Loader2Icon,
   MousePointer2Icon,
-  PanelRightCloseIcon,
-  PanelRightOpenIcon,
   PlusIcon,
   RotateCcwIcon,
   SparklesIcon,
+  SplitSquareHorizontalIcon,
   TerminalIcon,
   WeightIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@platform/ui/utils.ts";
 import type { PartEntry } from "../../../cad/shared";
 import { SIM_MATERIALS, type SimResult, type SimScenario } from "../../../cad/sim/types";
+import { TabPanel } from "../tabs/TabPanel";
 import { describeForceFootprint, type LiveMetrics } from "./simMath";
 
 /**
@@ -54,10 +54,11 @@ interface OverlayProps {
   onUpdateScenario: (patch: Partial<SimScenario>) => void;
   onResetScenario: () => void;
   hasResult: boolean;
-  resultsOpen: boolean;
-  onToggleResults: () => void;
+  /** The part is cut open, and what moves the cut. */
+  cut: boolean;
+  onCut: (on: boolean) => void;
+  cutControls: ReactNode;
   onStrengthen: () => void;
-  onClose: () => void;
 }
 
 export function SimStageOverlays({
@@ -74,18 +75,17 @@ export function SimStageOverlays({
   onUpdateScenario,
   onResetScenario,
   hasResult,
-  resultsOpen,
-  onToggleResults,
+  cut,
+  onCut,
+  cutControls,
   onStrengthen,
-  onClose,
 }: OverlayProps) {
   return (
     <>
-      {/* Scenario tab strip + Results toggle positioned cleanly below the viewport lens bar */}
-      <div className="pointer-events-none absolute top-[92px] right-3 left-3 z-20 flex items-start justify-between gap-2">
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col items-start gap-2">
         <div
           data-testid="sim-scenario-bar"
-          className="pointer-events-auto inline-flex max-w-[calc(100%-108px)] flex-wrap items-center gap-1 rounded-lg border border-border-strong bg-surface/95 p-1 text-meta shadow-lg shadow-black/40 backdrop-blur"
+          className="pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border-strong bg-surface/95 p-1 text-meta shadow-lg shadow-black/40 backdrop-blur"
         >
           {scenarios.map((sc) => {
             const active = sc.id === activeId;
@@ -151,26 +151,16 @@ export function SimStageOverlays({
           <span className="h-4 w-px bg-border" aria-hidden />
           <button
             type="button"
-            onClick={onClose}
-            title="Exit Stress test mode"
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5 text-dim hover:bg-surface-2 hover:text-foreground"
+            aria-pressed={cut}
+            onClick={() => onCut(!cut)}
+            title="Cut the part open on a plane to see the stress inside"
+            className={cn("inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-surface-2 hover:text-foreground", cut ? "bg-primary/15 text-primary" : "text-dim")}
           >
-            <XIcon className="size-3.5" />
-            <span>Exit</span>
+            <SplitSquareHorizontalIcon className="size-3.5" />
+            <span>Section</span>
           </button>
         </div>
-
-        {!resultsOpen && (
-          <button
-            type="button"
-            onClick={onToggleResults}
-            data-testid="sim-results-toggle"
-            className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 text-meta font-medium text-foreground shadow-lg shadow-black/40 backdrop-blur hover:bg-surface-2"
-          >
-            <PanelRightOpenIcon className="size-3.5 text-primary" />
-            Results
-          </button>
-        )}
+        {cutControls && <div className="pointer-events-auto max-w-full">{cutControls}</div>}
       </div>
 
       {/* Bottom floating interactive tool bar (keeps clear of bottom-right ViewCube) */}
@@ -281,7 +271,7 @@ interface PanelProps {
   onExaggerateFactor: (k: number) => void;
   onFindWeakPoint: () => void;
   onExplain: () => void;
-  onCollapse: () => void;
+  phone: boolean;
 }
 
 export function SimResultsPanel({
@@ -303,7 +293,7 @@ export function SimResultsPanel({
   onExaggerateFactor,
   onFindWeakPoint,
   onExplain,
-  onCollapse,
+  phone,
 }: PanelProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -322,26 +312,7 @@ export function SimResultsPanel({
   const eqBalanced = !!rb && rb.balanced && rb.forceErrorPct < 0.1 && rb.momentErrorPct < 0.1;
 
   return (
-    <aside
-      data-testid="sim-results-panel"
-      className="flex h-full w-[268px] shrink-0 flex-col overflow-y-auto border-l border-border bg-surface text-meta text-foreground"
-    >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
-        <div className="flex items-center gap-1.5">
-          <span className="font-semibold text-meta text-foreground">Stress test</span>
-          <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-dim">P2 FEA</span>
-        </div>
-        <button
-          type="button"
-          onClick={onCollapse}
-          data-testid="sim-results-toggle"
-          title="Hide results panel"
-          aria-label="Hide results panel"
-          className="inline-flex size-6 cursor-pointer items-center justify-center rounded text-dim hover:bg-surface-3 hover:text-foreground"
-        >
-          <PanelRightCloseIcon className="size-3.5" />
-        </button>
-      </div>
+    <TabPanel label="Stress test" phone={phone} className="text-meta">
 
       {/* Missing optional FEA runtime setup state */}
       {!feaAvailable ? (
@@ -761,6 +732,6 @@ export function SimResultsPanel({
           </div>
         </>
       )}
-    </aside>
+    </TabPanel>
   );
 }

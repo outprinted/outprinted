@@ -7,16 +7,31 @@ import type {
   DeclaredProp,
   Vec3,
 } from "./types";
+import { furnish, type Slab, type Thing } from "./furniture";
+import { axisAngleToQuat, quatMul, rotateVecByQuat } from "./inertia";
 
 /**
  * Pure TypeScript compiler from the CAD-unit physics scene (mm, g,
  * deg) into MuJoCo MJCF XML (m, kg, rad) with inline CoACD convex-hull assets,
  * principal-axis inertia tensors, kinematic joint nesting, world-fixed floor,
- * and explicit parent-child contact pairs.
+ * the room round it, and explicit parent-child contact pairs.
  */
 
 const MM = 1e-3;
 const DEG = Math.PI / 180;
+
+/** The board a surface leans or shakes on, where something has gone past its edge, and the lip at its foot, which stops what slides down: bodies of the solver's, larger than any and parked under the floor until a surface does. */
+export const SURFACE_BOARD = "surface_board";
+export const SURFACE_RIM = "surface_rim";
+/** Half the lip's height, m: it is sunk in the floor until as much shows as the board's lip has. */
+export const RIM_HALF = 0.02;
+export const WORLD_FLOOR = "world_floor";
+/** All of the room but what the part stands on: the wall behind it or that it hangs on, the things of the place, what is below. A body of the solver's as well, as it stays where it is while the surface leans. */
+export const WORLD_ROOM = "world_room";
+/** The table itself, seen from a surface that leans on it: what goes over the foot of the surface lands there. */
+export const ROOM_TABLE = "room/table";
+/** What the shapes of the room are met as (contype), which each shape of a part minds or not (conaffinity): a plane has no end, so what has gone past the edge of what it stands for minds the slab of that size instead. */
+export const MEETS = { things: 1, floor: 2, board: 4, table: 8, slab: 16 } as const;
 
 function fmt(n: number): string {
   const v = Math.abs(n) < 1e-12 ? 0 : n;
@@ -115,7 +130,8 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolea
     const refScale = j.kind === "hinge" ? DEG : j.kind === "slide" ? MM : 1;
     attrs.push(`stiffness="${fmt(j.stiffness)}"`, `springref="${fmt(j.springref * refScale)}"`);
   }
-  if (j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`);
+  // As stiff as the solver can hold it: at its own softness a wheel that its axle holds on a slope creeps down that.
+  if (j.pin || j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`, `solreffriction="${fmt(2 * timestep)} 1"`, `solimpfriction="0.99 0.99 0.001"`);
   // On coupled 1-DOF joints ONLY, MuJoCo computes constraint pre-accelerations with bare `M` while implicitfast
   // integrates with `M + dt*D + dt^2*K`. Stabilizing armature on coupled joints keeps both undamped and damped
   // couplings tight and unconditionally stable without altering uncoupled button/spring dynamics.
@@ -151,8 +167,52 @@ function serializePropBody(p: DeclaredProp, geomMap: Map<string, string[]>): str
     `    <body name="${escapeAttr(p.id)}" pos="${fmtVec(p.pos, MM)}"${eulerAttr}>`,
     ...(p.fixed ? [] : ["      <freejoint/>"]),
     `      ${geom}`,
+    ...(p.more ?? []).map((shape, i) => {
+      const name = `${p.id}_g${i + 1}`;
+      geomMap.get(p.id)!.push(name);
+      // Weighed with the shape itself: `massG` is the whole of it.
+      return `      ${serializePrimitiveGeom(name, shape, [0, 0, 0], p.friction).replace("/>", ' mass="0"/>')}`;
+    }),
     "    </body>",
   ].join("\n");
+}
+
+/** A slab as boxes, and its corners as posts where they are rounded by more than a finger's breadth. */
+function slabShapes({ x0, x1, y0, y1, z, thick, r }: Slab): CollisionPrimitive[] {
+  const [x, y, w, d] = [(x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2];
+  const flat = (hx: number, hy: number): CollisionPrimitive => ({ kind: "box", pos: [x, y, z - thick / 2], size: [hx, hy, thick / 2] });
+  if (r < 20) return [flat(w, d)];
+  return [flat(w, d - r), flat(w - r, d), ...[-1, 1].flatMap((i) => [-1, 1].map((j): CollisionPrimitive => ({ kind: "cylinder", pos: [x + i * (w - r), y + j * (d - r), z - thick / 2], radius: r, halfHeight: thick / 2 })))];
+}
+
+/** The body `WORLD_ROOM`: at rest its frame is the scene's own. */
+function serializeRoom({ setting, laid, wall, floorZ }: Pick<CompiledPhysicsScene, "setting" | "laid" | "wall" | "floorZ">): string {
+  const lines: string[] = [];
+  const add = (name: string, geom: string, meets: number) => lines.push(`      ${geom.replace("/>", ` contype="${meets}" conaffinity="0" group="1"/>`).replace("<geom", `<geom name="room/${name}"`)}`);
+  const plane = (pos: Vec3, toward: Vec3) => `<geom type="plane" pos="${fmtVec(pos, MM)}" zaxis="${fmtVec(toward)}" size="2 2 0.01"/>`;
+  const has = furnish(setting, laid.room);
+  if (wall) add("wall", plane(wall.at, wall.toward), MEETS.things);
+  add("table", plane([0, 0, floorZ], [0, 0, 1]), MEETS.table);
+  if (has) {
+    const turned = axisAngleToQuat([0, 0, 1], laid.turn * DEG);
+    const { half, y } = has.walls;
+    for (const [side, at, toward] of [["left", [-half, 0, 0], [1, 0, 0]], ["right", [half, 0, 0], [-1, 0, 0]], ...(wall ? [] : [["far", [0, y, 0], [0, -1, 0]] as const])] as const) add(`${side} wall`, plane(rotateVecByQuat(turned, [...at]).map((v, k) => v + laid.at[k]!) as Vec3, rotateVecByQuat(turned, [...toward])), MEETS.things);
+    /** A shape of what stands `at` in the place, in the scene. */
+    const put = (name: string, shape: CollisionPrimitive, meets: number, { x, y, z = 0, turn = 0, tip = 0 }: Thing["at"] = { x: 0, y: 0 }) => {
+      const stands = quatMul(quatMul(turned, axisAngleToQuat([0, 0, 1], turn * DEG)), axisAngleToQuat([1, 0, 0], tip * DEG));
+      const [from, own] = [rotateVecByQuat(turned, [x, y, z]), rotateVecByQuat(stands, shape.pos)];
+      const pos = [0, 1, 2].map((k) => laid.at[k]! + from[k]! + own[k]!) as Vec3;
+      const as: CollisionPrimitive = shape.kind === "sphere" ? { ...shape, pos } : { ...shape, pos, quat: quatMul(stands, shape.quat ?? [1, 0, 0, 0]) };
+      add(name, serializePrimitiveGeom("", as, [0, 0, 0], null).replace(' name=""', ""), meets);
+    };
+    if (has.top) {
+      add("below", plane([0, 0, laid.at[2] + has.floor], [0, 0, 1]), MEETS.things);
+      slabShapes(has.top).forEach((shape, i) => put(`${has.called}/${i}`, shape, MEETS.slab));
+    }
+    has.boards.forEach((board, k) => slabShapes(board).forEach((shape, i) => put(`${has.called} ${k + 2}/${i}`, shape, MEETS.things)));
+    for (const [name, { at, meets }] of Object.entries(has.things)) meets.forEach((shape, i) => put(`${name}/${i}`, shape, MEETS.things, at));
+  }
+  return [`    <body name="${WORLD_ROOM}" mocap="true">`, ...lines, "    </body>"].join("\n");
 }
 
 export interface MjcfCompiled {
@@ -167,7 +227,7 @@ export interface MjcfCompiled {
 export function compileMjcf(
   scene: Pick<
     CompiledPhysicsScene,
-    "floorZ" | "gravity" | "defaultFriction" | "timestep" | "contactSolrefTime" | "bodies" | "joints" | "couplings" | "pairs" | "props"
+    "floorZ" | "gravity" | "defaultFriction" | "timestep" | "contactSolrefTime" | "bodies" | "joints" | "couplings" | "pairs" | "props" | "setting" | "laid" | "wall"
   >,
 ): MjcfCompiled {
   const bodyMap = new Map<string, CompiledBody>();
@@ -253,7 +313,7 @@ export function compileMjcf(
   }
 
   const worldLines: string[] = [
-    `    <geom name="world_floor" type="plane" pos="0 0 ${fmt(scene.floorZ * MM)}" size="2 2 0.01" friction="${fmtVec(scene.defaultFriction)}"/>`,
+    `    <geom name="${WORLD_FLOOR}" type="plane" pos="0 0 ${fmt(scene.floorZ * MM)}" size="2 2 0.01" contype="${MEETS.floor}" conaffinity="0" group="1"/>`,
   ];
 
   const roots = scene.bodies.filter((b) => !b.parentId || !bodyMap.has(b.parentId));
@@ -345,14 +405,16 @@ export function compileMjcf(
     '  <compiler angle="radian" autolimits="true"/>',
     `  <option timestep="${fmt(scene.timestep)}" gravity="${fmtVec(scene.gravity)}" integrator="implicitfast" cone="elliptic" impratio="5" iterations="80" noslip_iterations="3"/>`,
     "  <default>",
-    `    <geom condim="4" friction="${fmtVec(scene.defaultFriction)}" solref="${fmt(solrefT)} 1" solimp="0.96 0.999 0.00008 0.5 2"/>`,
+    `    <geom condim="4" conaffinity="${Object.values(MEETS).reduce<number>((all, bit) => all | bit, 0)}" friction="${fmtVec(scene.defaultFriction)}" solref="${fmt(solrefT)} 1" solimp="0.96 0.999 0.00008 0.5 2"/>`,
     `    <pair condim="4" solref="${fmt(solrefT)} 1" solimp="0.96 0.999 0.00008 0.5 2"/>`,
     "  </default>",
   ];
   if (assets.length > 0) {
     parts.push("  <asset>", ...assets, "  </asset>");
   }
-  parts.push("  <worldbody>", ...worldLines, "  </worldbody>");
+  const parked = `mocap="true" pos="0 0 ${fmt(scene.floorZ * MM - 1)}"`;
+  const boxed = (name: string, size: string, meets: number) => `    <body name="${name}" ${parked}><geom type="box" size="${size}" contype="${meets}" conaffinity="0" group="1"/></body>`;
+  parts.push("  <worldbody>", ...worldLines, boxed(SURFACE_RIM, `0.005 2 ${RIM_HALF}`, MEETS.things), boxed(SURFACE_BOARD, "2 2 0.05", MEETS.board), serializeRoom(scene), "  </worldbody>");
   if (tendonLines.length > 0) {
     parts.push("  <tendon>", ...tendonLines, "  </tendon>");
   }

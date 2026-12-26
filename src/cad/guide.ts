@@ -101,6 +101,10 @@ export const PAGE_PER_SIZE =
 
 const MAT_OPTIONS = MATERIALS.join(", ");
 
+/** What fills Try it: said only where it is, with Labs on (commands/table.ts). */
+const TRYING = `- **Try it**: the two to four things a person would do to the part, each a \`trial\` named as its button says it ("Push it along"), with \`at=\` the piece or point the action is applied to. \`lift\` for what is picked up, \`tilt\`, \`bump\` or \`shake\` for what must stay standing, \`push\` for what rolls, \`slide\` for what is pushed across a table, \`drive\` for a lever, a crank or a lid, \`spin\` for a wheel, \`drop\` for what gets dropped. Add \`expect\` where there is a right outcome, \`slider\` where the amount is worth playing with, and one or two \`readout\`s that show what the part is for. Weights and forces are the real ones, and check_physics runs them all. What moves on its own, or is not one plain solid, is declared first (read_guide \`physics\`).
+- **Where it is tried**: \`physics_scene(setting="kitchen")\` draws the place the part is used in round it, or \`"desk"\`, \`"table"\`, \`"workbench"\`, \`"garden"\`, \`"playroom"\`, \`"shelf"\`, \`"wall"\`, \`"studio"\`; left out, one is chosen by what the part is called. The place lies under the part, so what clamps to an edge or hangs from something main.py draws itself takes \`"studio"\`: a desk drawn below a desk edge is a second desk. Add what the part is for with \`prop("phone")\`, \`"mug"\`, \`"book"\` and so on, each of its real size and weight: \`pos=(x, y)\` stands it on the floor beside the part, \`(x, y, z)\` puts its middle there, where the part holds it. None may overlap the part at the start.`;
+
 /** CAD's sections of the modeling guide, by id: the guide places each (commands/guide.ts `buildGuide`). */
 export const CAD_GUIDE: readonly PlacedSection[] = [
   { id: "work", text: ({ commands }) => `## How you work
@@ -108,7 +112,7 @@ main.py starts empty. Write the part with named dimensions at the top, ${parts.l
 
 A part that fits a product with published sizes (a phone, a board with a datasheet) has them looked up before main.py is written, even where the person gives sizes of their own. Where two sources are more than about 1 mm apart on a size the part must fit — the person's measurement and the maker's size, a photo and a drawing — build nothing yet, and do not pick one yourself, theirs included: say both, ask which holds and, of a measurement, where and how it was taken, and end your turn there.
 
-Design for 3D printing by default unless the person says otherwise (e.g. "not for printing"): closed solids, printable walls (at least 0.8 mm), stable bed orientation via \`def printed():\` (read_guide \`defaults\`) when pieces print better turned rather than distorting the assembled shape or collapsing separate components into one piece, and \`# [Print]\` settings when overhangs still need supports.` },
+${commands.has("check_physics") ? "Beside the model the person has a tab to try the part, which main.py fills. Once the shape is right, declare trials for a part that moves, stands, carries or holds something, without being asked (read_guide `tabs`).\n\n" : ""}Design for 3D printing by default unless the person says otherwise (e.g. "not for printing"): closed solids, printable walls (at least 0.8 mm), stable bed orientation via \`def printed():\` (read_guide \`defaults\`) when pieces print better turned rather than distorting the assembled shape or collapsing separate components into one piece, and \`# [Print]\` settings when overhangs still need supports.` },
   { id: "units", text: () => `## Units and conventions
 Millimeters. Z is up. Put the part roughly on z = 0 with its main axis near the origin, so the numbers are easy to check. A few millimeters off is fine and never worth another render.` },
   { id: "parameters", text: ({ said }) => `## Parameters: the part is a family, not one part
@@ -132,19 +136,26 @@ ${parts.assembly()}
 Do not fake a split by cutting one piece into two, and do not weld an assembly into one body to satisfy a body count.` },
   { id: "motion", text: (inputs) => `## A mechanism that moves\n${parts.motion(inputs)}` },
   {
+    id: "tabs",
+    text: ({ commands }) =>
+      commands.has("check_physics")
+        ? `## The tab beside the model: Try it
+main.py fills it with helpers that need no import${commands.has("library_docs") ? "; library_docs has each one's arguments" : ""}. Declare them last, once the pieces are right, with every size by the part's own variables, so they follow the sliders.
+${TRYING}`
+        : undefined,
+  },
+  {
     id: "physics",
     text: ({ commands }) =>
       commands.has("check_physics")
         ? `## Physics simulation (Try it & check_physics)
-Single-solid parts work zero-config in the viewport's Try it mode and \`check_physics\` using exact OCCT mass, center of mass, and inertia. Add physics declarations in \`main.py\` (already built-in — no import needed) for multi-piece assemblies, articulated mechanisms, mounts holding real-world objects, tipping/stability checks, and gear trains.
-- \`rigid_body(part, *, mass_g=None, material=None, fixed=False, friction=None, collision="auto", exclude_collision=None, label=None)\` — register a solid, \`Compound\`, or list of parts as one rigid body (returns its body id). Use \`fixed=True\` for world-welded desks, walls, or baseplates. \`collision\` is \`"auto"\` (exact box/cylinder/sphere or cached CoACD), \`"convex"\`, \`"coacd"\`, or a list of authored primitives (\`col_box\`, \`col_cylinder\`, \`col_capsule\`, \`col_sphere\`). Pass \`exclude_collision=strap\` for soft fabric straps, elastic hammocks, or flexible cables: the sub-part stays visually attached and keeps its real mass and inertia, while its geometry is honestly excluded from rigid collision.
-- \`joint(child, *, kind="hinge"|"slide"|"ball", axis=(0,0,1), anchor=(0,0,0), parent=None, range=None, damping=0.02, stiffness=0.0, springref=0.0, frictionloss=0.0, collide_parent=False, label=None)\` — declare explicit physical joints (never guessed). \`range\` is \`(min, max)\` in degrees for \`"hinge"\` or mm for \`"slide"\`. Set \`collide_parent=True\` when parent-child contact matters (e.g. physical stops).
-- \`couple(driver, follower, *, ratio, offset=0.0, label=None)\` — kinematically couple two 1-DOF joints via a MuJoCo fixed tendon equality (\`<tendon><fixed>\` + \`<equality><tendon>\`): \`q_follower = offset + ratio * q_driver\`. For external spur gears, \`ratio = -z_driver / z_follower\` (e.g. \`-12 / 36\`); for rack and pinion (hinge to slide), \`ratio\` is mm per degree. **Never** combine kinematic coupling with colliding gear teeth — give coupled gears smooth hub/pitch collision primitives (\`col_cylinder\`/\`col_box\`) and run \`check_motion\` for exact CAD tooth clearance.
-- \`contact_pair(a, b, *, friction=None, margin=0.0)\` enables an explicit MuJoCo contact pair between two rigid bodies or props (including parent-child).
-- \`prop(kind, *, pos=..., rot=..., size=..., mass_g=10.0, color=..., fixed=False, friction=None, label=None)\` adds a simulation-only test object (\`"box"\` half-extents, \`"cylinder"\`/\`"capsule"\` \`(r, half_len)\`, or \`"sphere"\` \`r\`, in mm; never printed or exported).
-- \`spawn_pose(name, poses, *, default=False)\` defines alternate starting poses for free root bodies (\`{body: ((dx, dy, dz), (rx, ry, rz))}\`), audited independently for initial overlaps.
-- \`physics_scene(*, floor_z=None, gravity=(0, 0, -9.81), friction=None)\` sets the world-fixed floor height (mm), gravity (m/s²), and default friction.
-- \`trial(name, *, action="drop"|"push"|"pull"|"press"|"turn"|"drive", target=None, observe=None, target_deg=None, target_mm=None, max_torque_nm=None, max_force_n=None, speed=None, force_n=None, dir=None, point=None, torque_nm=None, duration_ms=70, settle_ms=1100, run_ms=2000, spawn_pose=None, expect=None)\` — declare repeatable tests runnable in Try it and headlessly via \`check_physics\`. \`action="drive"\` drives a 1-DOF joint with a torque/force-bounded servo to \`target_deg\` or \`target_mm\`; pass \`observe=follower_joint\` to measure a coupled follower. \`expect\` checks thresholds (\`max_tilt_deg\`, \`min_tilt_deg\`, \`max_drop_mm\`, \`min_displacement_mm\`, \`min_travel\`, \`returns_within\`, \`retained_count\`, \`joint_final_min\`/\`max\`, \`observed_final_min\`/\`max\`, \`max_contact_force_n\`, \`stalled\`). Validation is honest: initial overlaps, unregistered targets, invalid couplings, or breached joint stops fail checks (and results remain a rigid-body estimate, not a part-strength or layer-adhesion test).`
+A part that declares nothing is tried as one rigid body, by its exact mass, center of mass and inertia, with actions worked out for it. Declare the rest in main.py, for pieces that move apart, mechanisms, mounts, and what the part holds or stands beside${commands.has("library_docs") ? "; library_docs has each helper's arguments" : ""}.
+- \`rigid_body(part)\` is one for each piece that moves on its own, or a list of what moves as one: the pieces, their screws, a bought part. Give \`mass_g\` where the solids do not say it (a print with infill, water in it), and \`fixed=True\` to a wall or a desk edge.
+- What it collides by is worked out: a hollow or curved solid in convex pieces, so a cup holds a ball and a hook a handle, to within about a hundredth of its size. \`collision="convex"\` is one hull round each solid, enough for what nothing goes inside of. Wheels, gears and pins are authored (\`col_cylinder\`, \`col_box\`, \`col_capsule\`, \`col_sphere\`), so they roll and turn true. A soft strap or a cable keeps its mass and hits nothing with \`exclude_collision=strap\`.
+- \`joint(child, parent=, kind="hinge" | "slide" | "ball", axis=, anchor=, range=)\` is declared, never guessed. A child passes through its parent unless \`collide_parent=True\`, for a stop, or a \`contact_pair\`.
+- \`couple(driver, follower, ratio=)\` ties two joints: \`-z_driver / z_follower\` for external spur gears, mm per degree for a rack. Never with teeth that collide: give coupled gears smooth pitch cylinders and leave the teeth to check_motion.
+- \`spawn_pose\` is another place for a loose body to start. What hangs on a wall is a \`rigid_body(..., fixed=True)\` with its flat back to +Y.
+- A \`trial\` runs in Try it and the same way in \`check_physics\`; \`observe=\` reports a second joint, such as the last gear of a train. Overlaps at the start, a target that is no body and a joint past its stop fail it. All of it is rigid: it says nothing of whether the part or its layers hold.`
         : undefined,
   },
   {

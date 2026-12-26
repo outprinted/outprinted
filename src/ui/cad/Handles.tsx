@@ -62,7 +62,7 @@ export function Handles({ sessionId, viewport }: { sessionId: string; viewport: 
   useEffect(() => {
     const view = viewport.current;
     if (!view || !grips.length) return;
-    view.onFrame((place) => {
+    return view.onFrame((place) => {
       const { clientWidth: w = 0, clientHeight: h = 0 } = stage.current ?? {};
       for (const g of grips) {
         const { line, grip, label } = nodes.current.get(g.key) ?? {};
@@ -80,7 +80,6 @@ export function Handles({ sessionId, viewport }: { sessionId: string; viewport: 
         label.style.transform = `translate(${beside.x}px, ${beside.y}px) translate(-50%, -50%)`;
       }
     });
-    return () => view.onFrame(null);
   }, [viewport, grips]);
 
   const letGo = (g: Grip, keep: boolean) => {

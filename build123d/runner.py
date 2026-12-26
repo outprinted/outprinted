@@ -351,7 +351,7 @@ def failed(e):
 
 
 import build123d as bd  # noqa: E402
-from _cad_runner import assembly, errors, kept, letters, links, loads, making, mesh, opcache, patches, physics, poses, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, errors, kept, letters, links, loads, making, mesh, opcache, patches, physics, poses, queries, sizes, studies, supports  # noqa: E402
 
 patches.register_shipped_fonts(fonts_dir)
 patches.install_build123d_fixes()
@@ -360,6 +360,7 @@ letters.begin(_in_project, rel, main)
 loads.begin()
 physics.begin()
 making.begin()
+studies.begin()
 opcache.configure(cache_dir, uses_select, lambda: _warn_count[0], project_key)
 opcache.install_patches()
 patches.install_warehouse_patches(opcache)
@@ -474,6 +475,7 @@ builtins.col_capsule = physics.col_capsule
 builtins.col_sphere = physics.col_sphere
 builtins.build_step = making.build_step
 builtins.before_start = making.before_start
+builtins.study = studies.study
 builtins._cad_keeping = kept.keeping
 builtins._cad_sub = opcache.cad_sub
 builtins._cad_add = opcache.cad_add
@@ -1008,6 +1010,9 @@ if physics_meta:
     said_made["physics"] = physics_meta
 
 
+shapes = [solid.moved(above(leaf)) for _, leaf in piece_list for solid in solids_at[id(leaf)]]
+
+
 def solids_in(node):
     """The solids of a part the program names, by their places in the build."""
     inside = physics.leaf_ids_of(node)
@@ -1031,10 +1036,13 @@ if made_of:
     said_made["madeOf"] = made_of
 try:
     steps_said = making.collect(solids_in)
+    studies_said = studies.collect(solids_in, solid_names, lambda h: shapes[held[h]], kept)
 except BaseException as e:
     failed(e)
 if steps_said:
     said_made["making"] = steps_said
+if studies_said:
+    said_made["studies"] = studies_said
 load_cases = loads.collect(solid_names, solid_boxes, bought_count)
 if load_cases:
     said_made["loadCases"] = load_cases

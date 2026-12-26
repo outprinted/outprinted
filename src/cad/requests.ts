@@ -3,8 +3,8 @@ import type { Session } from "../document/session";
 
 /**
  * What the tabs over the stage ask for when they have nothing yet: the part
- * set up to be tried, its steps told; and the look over what could hurt
- * someone. Asked from the bar's + (src/ui/cad/tabs/StageTabs.tsx)
+ * set up to be tried, its steps told, a study of it; and the look over what
+ * could hurt someone. Asked from the bar's + (src/ui/cad/tabs/StageTabs.tsx)
  * and the message box, in the same words over MCP (src/commands/requests.ts).
  * Each names the helpers that fill the tab, for the agent to look up.
  */
@@ -37,6 +37,17 @@ export const STEPS: Worded = {
     "Look up build_step and before_start with library_docs first. Say with before_start what a person has to know or have at hand before they begin, and with a build_step each thing they do, in the order they do it: the pieces that go in, the tool where one is used, and a note where it goes wrong if nobody says so. Turn the view (look, up) where the piece goes in out of sight.",
     `${SAME_PART} Check the order works: nothing goes in where an earlier piece is in its way.`,
     "Build it, then reply with the steps in a line each.",
+  ]),
+};
+
+export const STUDY: Worded = {
+  name: "study",
+  prompt: { description: "Add a study to a document's part: a tab that shows what it does as one thing about it changes.", text: { name: "of", describe: "what to study; what matters most to the part when left out" } },
+  words: onBuilt((of) => [
+    `Add a study of this part, a tab over the stage that shows what it does as one thing about it changes${of ? `: ${of}` : ". Choose what matters most to whether it does its job"}.`,
+    "Look up study with library_docs first. Write it with @study: one input the person can picture turning, over the range the part would meet; the value they care about first; a limit on each value that has one; the section plane through where it happens; and fill or push where the input fills a piece or presses on one, so the picture moves with the slider.",
+    `${SAME_PART} Take each formula from a source you can name in sources, say in assumes what it leaves out, and work one point by hand to check the function gives it.`,
+    "Build it, then reply with what the study shows at the part's own size, and where it passes its limit, if it does.",
   ]),
 };
 

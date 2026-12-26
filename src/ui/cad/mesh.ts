@@ -100,9 +100,9 @@ async function fetchMakingMesh(sessionId: string, build: string): Promise<BuildM
 }
 
 /**
- * The build's mesh with its bought parts drawn (`GET …/making/mesh/<build>`), each solid a body by its place in the build,
- * as the steps name them: the query Build it reads it by. A build's never changes, so the tab is gone back to on one download, and large, so
- * it is not kept long after that.
+ * The build's mesh with its bought parts drawn (`GET …/making/mesh/<build>`), each solid a body by its place in the build, as a study and
+ * the steps name them: the query Build it and every study read it by. A build's never changes, so the tabs are gone between on one
+ * download, and large, so it is not kept long after the last of them.
  */
 export const makingMesh = (sessionId: string, build: string) => ({ queryKey: ["making-mesh", sessionId, build], queryFn: () => fetchMakingMesh(sessionId, build), staleTime: Infinity, gcTime: 60_000, structuralSharing: false });
 

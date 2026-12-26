@@ -18,6 +18,9 @@ const examples: Array<{ id: string }> = JSON.parse(readFileSync(join(DIR, "examp
 /** Each example's pieces, by their labels, largest first. */
 const PIECES: Record<string, string[]> = {
   "wall-bracket": [],
+  "toy-car": ["body", "driver", "wheel 1", "wheel 2", "wheel 3", "wheel 4"],
+  "desk-speaker": ["cabinet", "back", "grille"],
+  "self-watering-planter": ["tank", "pot"],
   "threaded-jar": ["jar", "lid"],
   // One piece, its inlays set in it.
   "two-color-coaster": [],

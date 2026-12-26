@@ -381,12 +381,12 @@ entries.extend(
     ]
 )
 
-# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, making.py, assembly.py).
+# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, making.py, studies.py, assembly.py).
 # They find each other as the runner has them, in a package of its own (runner.py).
 package = types.ModuleType("_cad_runner")
 package.__path__ = [os.path.dirname(os.path.abspath(__file__))]
 sys.modules["_cad_runner"] = package
-from _cad_runner import assembly, links, loads, making, physics, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, links, loads, making, physics, queries, sizes, studies, supports  # noqa: E402
 
 for helper in (
     queries.clearance,
@@ -428,6 +428,7 @@ for helper in (
     physics.col_sphere,
     making.build_step,
     making.before_start,
+    studies.study,
 ):
     entries.append(
         {

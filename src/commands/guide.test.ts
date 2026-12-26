@@ -146,7 +146,7 @@ describe("the guide for clients outside the app", () => {
     for (const sections of [guide(), externalSections()]) {
       expect(guideTopic(sections, "core")).toMatchObject({ text: expect.stringMatching(/declare what fits the part without being asked: .*read_guide `tabs`/) });
       const tabs = guideTopic(sections, "tabs");
-      for (const helper of ["`trial`", "`readout`", "`before_start(", "`build_step(", "made_by"]) expect(tabs).toMatchObject({ text: expect.stringContaining(helper) });
+      for (const helper of ["`trial`", "`readout`", "`before_start(", "`build_step(", "made_by", "`@study`"]) expect(tabs).toMatchObject({ text: expect.stringContaining(helper) });
     }
   });
 });

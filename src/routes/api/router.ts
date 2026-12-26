@@ -11,6 +11,7 @@ import { ASSEMBLY_GUIDE, BOM as PRINT_BOM, CHOICES, GCODE, LAYERS, PICTURE as PR
 import { BUILD_MESH, DRAWINGS, HANDLES, MESH, PICTURE, POINTING, SOURCE } from "../../cad/routes";
 import { MAKING_MESH_ROUTE, MAKING_ROUTE } from "../../cad/making/routes";
 import { PHYSICS_ROUTE } from "../../cad/physics/routes";
+import { STUDIES_ROUTE } from "../../cad/study/routes";
 import { SIM_ROUTE } from "../../cad/sim/routes";
 import { PARTS_ROUTE } from "../../commands/project";
 import { json } from "@platform/shared/response.ts";
@@ -117,6 +118,7 @@ const DOC_ROUTES: ReadonlyArray<{ words: readonly string[]; handlers: ReadyHandl
   { words: ["physics"], handlers: doc(PHYSICS_ROUTE) },
   { words: ["making"], handlers: doc(MAKING_ROUTE) },
   { words: ["making", "mesh", "$build"], handlers: doc(MAKING_MESH_ROUTE) },
+  { words: ["studies"], handlers: doc(STUDIES_ROUTE) },
   { words: ["sim"], handlers: doc(SIM_ROUTE) },
   { words: ["files", "import"], handlers: doc({ POST: useInPart }) },
   { words: ["sheet"], handlers: doc(SHEET) },

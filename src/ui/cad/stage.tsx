@@ -46,6 +46,7 @@ import { addsWith, drawTab, type StageTab, stageTabsOf, tabsChanged, tabsWritten
 import { useStageTab } from "./tabs/useStageTab";
 import { STAGE_PANEL, stageTabId, StageTabs } from "./tabs/StageTabs";
 import { TabFrame } from "./tabs/TabPanel";
+import { studyIdeas } from "./tabs/suggest";
 import { playOffered, SpinControl } from "./Spin";
 import { ViewCube } from "./ViewCube";
 import { type HardwareState, type LeftPose, Viewport, type ViewMode, type ViewportHandle } from "./Viewport";
@@ -105,7 +106,7 @@ export interface Stage {
   savedDrawings: boolean;
   /** True while a tab other than the editor owns the stage, whose own panel takes the inspector's place. */
   fullStage: boolean;
-  /** Open a tab over the stage: "editor", "try", "build". */
+  /** Open a tab over the stage: "editor", "try", "build", a study's. */
   open: (tab: StageTab) => void;
   commands: Pick<Commands, "picture" | "clip" | "draw">;
 }
@@ -554,6 +555,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
 
   const unseen = useUnseen(sessionId, tabs, tab);
   const writing = useMemo(() => tabsWritten(doing?.writing ?? "", tabs, view?.code ?? ""), [doing?.writing, tabs, view?.code]);
+  const ideas = useMemo(() => (view && built ? studyIdeas(view) : []), [view, built]);
   /** Follow: as a build of the agent's lands, the tab it changed opens; the editor where it changed the part alone. */
   const [follow, setFollow] = useKeptSwitch(`${brand().id}.follow`, false);
   const workedAt = useRef(0);
@@ -615,6 +617,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           onTab={pick}
           unseen={unseen}
           writing={writing}
+          ideas={ideas}
           adds={addsWith(!!labs)}
           ask={built ? ask : undefined}
           refusal={refusal}

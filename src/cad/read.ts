@@ -133,6 +133,7 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
     ...(assembly ? { pieces: pieces!.names } : {}),
     ...(parts.length ? { parts } : {}),
     ...(made?.physics?.trials?.length ? { physicsTrials: made.physics.trials.length } : {}),
+    ...(made?.studies?.length ? { studies: made.studies.map(({ id, name }) => ({ id, name })) } : {}),
     ...(made?.loadCases?.length ? { loadCases: made.loadCases.length } : {}),
     ...treeViewFields(doc, report),
   };

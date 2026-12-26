@@ -14,7 +14,7 @@ const MOST: Record<string, number> = {
   "AGENTS.md": 1_800,
   "CLAUDE.md": 100,
   "CONTRIBUTING.md": 4_000,
-  "README.md": 8_000,
+  "README.md": 5_000,
   "SECURITY.md": 1_500,
   "agpl/README.md": 4_500,
   "apps/product/runtime/README.md": 3_000,
@@ -39,6 +39,16 @@ const anchor = (heading: string) =>
     .replace(/ /g, "-");
 const anchors = (f: string) => new Set([...read(f).matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map((m) => anchor(m[1]!)));
 
+/** Local targets from Markdown links and HTML href, src and srcset attributes. */
+const targets = (text: string) => {
+  const local = /^(?!https?:|mailto:|data:)/i;
+  return [
+    ...[...text.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]!),
+    ...[...text.matchAll(/\b(?:href|src)=(["'])([^"']+)\1/gi)].map((m) => m[2]!),
+    ...[...text.matchAll(/\bsrcset=(["'])([^"']+)\1/gi)].flatMap((m) => m[2]!.split(",").map((part) => part.trim().split(/\s+/)[0]!)),
+  ].filter((t) => t && local.test(t));
+};
+
 describe("the documents", () => {
   it("are those listed, each within its size", () => {
     expect(docs.sort()).toEqual(Object.keys(MOST).sort());
@@ -48,8 +58,8 @@ describe("the documents", () => {
   it("link to files and headings that are there", () => {
     const wrong: string[] = [];
     for (const f of docs) {
-      for (const [, target] of read(f).matchAll(/\]\((?!https?:|mailto:)([^)\s]+)\)/g)) {
-        const [path, hash] = target!.split("#") as [string, string?];
+      for (const target of targets(read(f))) {
+        const [path, hash] = target.split("#") as [string, string?];
         const at = path ? normalize(join(dirname(f), path)) : f;
         if (!existsSync(join(ROOT, at))) wrong.push(`${f} → ${target}`);
         else if (hash && extname(at) === ".md" && !anchors(at).has(hash)) wrong.push(`${f} → ${target}`);

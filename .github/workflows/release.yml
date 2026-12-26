@@ -170,14 +170,16 @@ jobs:
           path: |
             .cache/engine/toolchain
             .cache/engine/.toolchain
+            .cache/engine/.mamba/pkgs
+            .cache/engine/.downloads
             .cache/engine/libraries
             .cache/engine/prefix
             .cache/engine/.libraries
             .cache/engine/.engine
             .cache/build123d
             .cache/orcaslicer
-          key: try-${{ matrix.os }}-${{ steps.sdk.outputs.path || 'linux' }}-${{ hashFiles('engine/**', 'agpl/**', 'build123d/python.pin', 'build123d/requirements.lock', 'build123d/fonts.pin', 'scripts/orcaslicer/**') }}
-          restore-keys: try-${{ matrix.os }}-${{ steps.sdk.outputs.path || 'linux' }}-
+          key: try-v2-${{ matrix.os }}-${{ steps.sdk.outputs.path || 'linux' }}-${{ hashFiles('engine/**', 'agpl/**', 'build123d/python.pin', 'build123d/requirements.lock', 'build123d/fonts.pin', 'scripts/orcaslicer/**') }}
+          restore-keys: try-v2-${{ matrix.os }}-${{ steps.sdk.outputs.path || 'linux' }}-
 
       - name: Install Linux EGL runtime library for OrcaSlicer
         if: ${{ runner.os == 'Linux' }}

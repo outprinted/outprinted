@@ -31,6 +31,8 @@ export interface GuideStep {
   title: string;
   note: string;
   items: GuideStepItem[];
+  /** What it is ticked off by, shared with the Build it tab (making/plan.ts ticksOf). */
+  tick: string;
   /** Progressive HLR SVG: prior parts in grey, new parts in black, dashed trails, lettered balloons. */
   svg: string;
 }
@@ -50,7 +52,10 @@ export interface AssemblyGuide {
  */
 export const assembleTickKey = {
   item: (item: Pick<GuideKitItem, "kind" | "name">) => `assemble-kit:${item.kind}:${item.name}`,
+  /** What to know before starting, read. */
+  before: "assemble-before",
   tool: (id: string) => `assemble-tool:${id}`,
-  step: (step: Pick<GuideStep, "items">) =>
-    `assemble-step:${step.items.map((it) => `${it.kind}:${it.name}`).sort().join("|")}`,
+  /** A step by what it puts in, or by its words where it puts nothing in. Two of a guide may come to the same: ask `ticksOf` (making/plan.ts) for all of them. */
+  step: (step: { title: string; items: ReadonlyArray<Pick<GuideStepItem, "kind" | "name">> }) =>
+    `assemble-step:${step.items.map((it) => `${it.kind}:${it.name}`).sort().join("|") || step.title}`,
 };

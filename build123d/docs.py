@@ -350,6 +350,20 @@ entries.extend(
         {
             "library": "build123d",
             "module": "build123d",
+            "name": "made_by",
+            "kind": "attribute",
+            "builtin": True,
+            "signature": "",
+            "doc": (
+                "Set `panel.made_by = 'laser' | 'mill' | 'mold' | 'hand'` on a piece that is not printed: laser cut from a sheet, milled (CNC), "
+                "cast in a mold, or cut and shaped by hand. The Build it tab shows it made that way, and no file made to print holds it. "
+                "Say what it is made of with `panel.material = 'birch'` (`bd_materials.material_names()` lists them), before `panel.color`: "
+                "a material brings a color of its own."
+            ),
+        },
+        {
+            "library": "build123d",
+            "module": "build123d",
             "name": "echo",
             "kind": "function",
             "builtin": True,
@@ -367,12 +381,12 @@ entries.extend(
     ]
 )
 
-# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, assembly.py).
+# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, making.py, assembly.py).
 # They find each other as the runner has them, in a package of its own (runner.py).
 package = types.ModuleType("_cad_runner")
 package.__path__ = [os.path.dirname(os.path.abspath(__file__))]
 sys.modules["_cad_runner"] = package
-from _cad_runner import assembly, links, loads, physics, queries, sizes, supports  # noqa: E402
+from _cad_runner import assembly, links, loads, making, physics, queries, sizes, supports  # noqa: E402
 
 for helper in (
     queries.clearance,
@@ -412,6 +426,8 @@ for helper in (
     physics.col_cylinder,
     physics.col_capsule,
     physics.col_sphere,
+    making.build_step,
+    making.before_start,
 ):
     entries.append(
         {

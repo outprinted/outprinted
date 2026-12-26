@@ -4,13 +4,12 @@ import { Button } from "@platform/ui/button.tsx";
 import { Popover } from "@platform/ui/popover.tsx";
 import { Response } from "@platform/ui/Response.tsx";
 import { cn } from "@platform/ui/utils.ts";
-import type { Card } from "../../../cad/print/steps";
+import { type Card, plateTick } from "../../../cad/print/steps";
 import { fmt } from "@platform/shared/fmt.ts";
 import type { PanelParam } from "../../../shared/types";
-import { useHeldWrites } from "@platform/ui/held.ts";
 import type { PanelEdits } from "../../state/panel";
 import { ParamRow } from "../../workbench/ParamRow";
-import { sendJson } from "@platform/ui/fetch.ts";
+import type { Ticks } from "./ticks";
 
 /**
  * The Print tab's steps as cards, in working order (StepsView.tsx lays
@@ -37,41 +36,10 @@ export function LiveSettings({ edits, busy, children }: { edits: PanelEdits; bus
 
 /** The name a card's tick is kept by: a plate by its number, a pause by its plate's and its own, a step by its heading. */
 export const stepKey = {
-  plate: (plate: number) => `plate ${plate}`,
-  pause: (plate: number, pause: number) => `plate ${plate} pause ${pause}`,
+  plate: plateTick,
+  pause: (plate: number, pause: number) => `${plateTick(plate)} pause ${pause}`,
   step: (title: string) => `step ${title}`,
 };
-
-/**
- * The ticks as the document keeps them (print's key, cad/print/routes.ts), with the ones
- * made here shown at once until the view has them in (useHeldWrites): a view
- * written before a tick landed does not take it back, and one written after,
- * from here or another device, shows what it says. Starting over unticks
- * every step and says which were ticked, which `restore` ticks again in one
- * request (the tab's Undo), so a reload straight after keeps them all.
- */
-export function useTicks(sessionId: string, ticked: string[] | undefined, rev: number | undefined) {
-  const here = useHeldWrites<boolean>(rev);
-  // Kept alive, so a tick sent as the page is left or reloaded still lands.
-  const send = (step: string | string[] | null, done: boolean) => () =>
-    sendJson(`/api/session/${encodeURIComponent(sessionId)}/print`, { step, done }, { keepalive: true });
-  const done = (key: string) => here.held(key) ?? (ticked ?? []).includes(key);
-  return {
-    done,
-    tick: (key: string, on: boolean) => here.write({ [key]: on }, send(key, on)),
-    clear: (): string[] => {
-      const all = [...new Set([...(ticked ?? []), ...here.keys])];
-      here.write(Object.fromEntries(all.map((k) => [k, false])), send(null, false));
-      return all.filter(done);
-    },
-    restore: (keys: string[]) => {
-      if (!keys.length) return;
-      here.write(Object.fromEntries(keys.map((k) => [k, true])), send(keys, true));
-    },
-  };
-}
-
-type Ticks = ReturnType<typeof useTicks>;
 
 interface CardProps {
   /** Its place in the working order, from 1. */

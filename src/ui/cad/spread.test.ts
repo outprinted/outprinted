@@ -43,4 +43,29 @@ describe("work spread between frames", () => {
     };
     await expect(spread(broken(), () => false, new AbortController().signal)).rejects.toThrow("no such piece");
   });
+
+  it("runs a generator's finally cleanup when aborted mid-yield", async () => {
+    let cleaned = false;
+    let started = false;
+    let settled = false;
+    const stop = new AbortController();
+    const work = function* (): Work<void> {
+      try {
+        started = true;
+        for (const until = performance.now() + 10; performance.now() < until; );
+        yield;
+        for (const until = performance.now() + 10; performance.now() < until; );
+        yield;
+      } finally {
+        cleaned = true;
+      }
+    };
+    void spread(work(), () => false, stop.signal).then(() => (settled = true));
+    while (!started) await later(5);
+    expect(cleaned).toBe(false);
+    stop.abort();
+    expect(cleaned).toBe(true);
+    await later(30);
+    expect(settled).toBe(false);
+  });
 });

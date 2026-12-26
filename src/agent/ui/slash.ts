@@ -17,8 +17,8 @@ import { CAD_EXPORTS, CAD_OPENERS } from "../../ui/workbench/exports";
  * as built, the words after it saying where to look first; /shop, a
  * shop's page for each part to buy that has none, the words after it naming
  * the shop, which the BOM offers too (Bom.tsx); /ams, the Print
- * tab's "Optimize for AMS", for a part that prints in more than one filament; /try
- * and /safety, what the bar over the stage adds
+ * tab's "Optimize for AMS", for a part that prints in more than one filament; /try,
+ * /steps and /safety, what the bar over the stage adds
  * (src/ui/cad/tabs/StageTabs.tsx), the words after each saying what of it; and
  * /bug, a report to the people who build the app, written up from the
  * words after it and the conversation, which the agent also sends unasked

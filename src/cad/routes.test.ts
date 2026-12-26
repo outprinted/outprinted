@@ -164,6 +164,19 @@ describe.skipIf(!!cannotRender())("a build's mesh by its kept name", () => {
     await mutateCode(s, () => py(`show(${block(6)})`), "bigger");
     expect((await named(id, name)).status).toBe(404);
   }, 30_000);
+
+  it("is sent with its bought parts for Build it by the build it is of, and not where another has landed meanwhile", async () => {
+    const s = await getSession(`mesh-making-${Date.now()}`);
+    const built = async (size: number) => {
+      await mutateCode(s, () => box(size), "box");
+      return ((await viewOf(s)) as CadView).build;
+    };
+    const small = await built(10);
+    expect((await read(await asked(s.id, `making/mesh/${small}`))).top).toBe(10);
+    const large = await built(20);
+    expect((await asked(s.id, `making/mesh/${small}`)).status).toBe(404);
+    expect((await read(await asked(s.id, `making/mesh/${large}`))).top).toBe(20);
+  }, 30_000);
 });
 
 describe.skipIf(!!cannotRender())("the picture a list shows a part by", () => {

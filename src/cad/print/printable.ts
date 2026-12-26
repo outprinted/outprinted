@@ -5,6 +5,7 @@ import { fail } from "../../engine/checks/verify";
 import type { CheckItem, CheckResult, Diagnostic } from "../../shared/types";
 import { unconfirmedOn } from "../measure/measurements";
 import { fitNotTested, type Size } from "../measure/sizes";
+import { madeOf, printedSolids } from "../build123d/poses";
 import { foundIn } from "../shapes";
 import { hurriedOf, type PlateSaid, shortHere } from "./bill";
 import { planHere, printPlan, type Tip, tipsOf } from "./file";
@@ -52,6 +53,8 @@ async function quickChecks(s: PrintDoc, strict: boolean, plate?: number): Promis
   // A build with nothing to print, all of it subtracted away or marked bought, has no walls to measure: it fails, in its report's words.
   const empty = report?.ok ? report.diagnostics.filter((d) => d.code === "empty-geometry") : [];
   if (empty.length) return { early: { check: "printable", state: "failed", diagnostics: empty.map((d) => ({ ...d, severity: "error" })) } };
+  const made = s.shown && madeOf(s.shown);
+  if (made?.madeBy && !printedSolids(made).length) return { early: { check: "printable", state: "unavailable", diagnostics: [], detail: "no pieces of this part are printed" } };
   if (!report?.ok || !report.printability) return { early: { check: "printable", state: "unavailable", diagnostics: [], detail: "the part has no measured build" } };
   const plan = await printPlan(s);
   const planned = plan && "plates" in plan ? plan : undefined;
@@ -111,7 +114,8 @@ async function quickPrintable(s: PrintDoc): Promise<CheckResult> {
  */
 export async function printable(s: PrintDoc, plate?: number): Promise<CheckResult> {
   const report = s.report as Measured | null;
-  if (!report?.ok || !report.printability || report.diagnostics.some((d) => d.code === "empty-geometry")) {
+  const made = s.shown && madeOf(s.shown);
+  if (!report?.ok || !report.printability || report.diagnostics.some((d) => d.code === "empty-geometry") || (made?.madeBy && !printedSolids(made).length)) {
     const early = await quickChecks(s, true, plate);
     if ("early" in early) return early.early;
   }

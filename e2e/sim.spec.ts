@@ -52,7 +52,7 @@ test("the Stress test tab solves declared scenarios, drags loads live via Gauss-
 
   await page.goto(`/?session=${encodeURIComponent(id)}`);
   const tabs = page.getByTestId("stage-tabs").getByRole("tab");
-  await expect(tabs).toHaveText(["Editor"], { timeout: 25_000 });
+  await expect(tabs).toHaveText(["Editor", "Build it"], { timeout: 25_000 });
 
   // Enable Labs with one click in Settings -> Labs so Try it and Stress test appear.
   await page.getByRole("button", { name: /^Settings/ }).click();
@@ -61,7 +61,7 @@ test("the Stress test tab solves declared scenarios, drags loads live via Gauss-
   await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
   await page.keyboard.press("Escape");
 
-  await expect(tabs).toHaveText(["Editor", "Try it", /^Stress test/]);
+  await expect(tabs).toHaveText(["Editor", "Try it", /^Stress test/, "Build it"]);
   await tabs.filter({ hasText: "Stress test" }).click();
 
   const panel = page.getByRole("complementary", { name: "Stress test" });
@@ -133,6 +133,6 @@ test("the Stress test tab solves declared scenarios, drags loads live via Gauss-
   await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
-  await expect(tabs).toHaveText(["Editor"]);
+  await expect(tabs).toHaveText(["Editor", "Build it"]);
   await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
 });

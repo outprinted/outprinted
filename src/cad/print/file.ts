@@ -14,7 +14,7 @@ import type { Sent } from "../../engine/build/held";
 import { madeOf } from "../build123d/poses";
 import { readPython } from "../build123d/program";
 import { isAssembly, treeHardware } from "../build123d/tree";
-import { explodeView, partOf, printLayout, printedTogether, printMeshes } from "../explode";
+import { explodeView, partOf, printLayout, printedTogether, printMeshes, toPrint } from "../explode";
 import { pieceFaults } from "../ops";
 import { cadExported } from "../read";
 import type { CadReport } from "../shared";
@@ -384,13 +384,13 @@ async function faultsOf(s: PrintDoc, meshes: Array<{ plates: number[]; layer: nu
   const whole = partOf(s);
   // Solid by solid, as a one_piece part's color seams would read as holes in one mesh of them all.
   const pieces = view
-    ? printedTogether(s, view.pieces).flatMap((of, i) => of.pieces.map((p) => ({ name: p.name, solids: p.statements.map((k) => view.solids[k]!), in: meshes[i]! })))
+    ? printedTogether(s, toPrint(s, view.pieces)).flatMap((of, i) => of.pieces.map((p) => ({ name: p.name, solids: p.statements.map((k) => view.solids[k]!), in: meshes[i]! })))
     : whole ? [{ name: "", solids: [whole], in: meshes[0]! }] : [];
   const sent = pieces.map(({ name, solids, in: { layer } }) => ({ name, solids, as: printedAs(read, { height: layer, thickest }) }));
   const { layer } = printedAs(read);
   const asBuilt = sent.every(({ as }) => as.layer === layer);
-  if (asBuilt && pieces.length < 2) return undefined;
-  const faults = asBuilt ? view!.faults : await pieceFaults(sent);
+  if (asBuilt && (view ? view.pieces.length : pieces.length) < 2) return undefined;
+  const faults = asBuilt ? view!.faults.filter((f) => pieces.some((p) => p.name === f.name)) : await pieceFaults(sent);
   // One left off the print stands on no plate.
   return faults.map((f) => ({ ...f, plates: pieces.find((p) => p.name === f.name)!.in.plates })).filter((f) => f.plates.length);
 }

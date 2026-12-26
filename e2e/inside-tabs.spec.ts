@@ -3,7 +3,8 @@ import { block, py } from "../src/cad/build123d/programs.testing";
 import { labsOn, seed, test, write } from "./page";
 
 /**
- * What Try it is for: it does an action and reads it.
+ * What the tabs over the stage are for: Build it plays and keeps what is
+ * ticked off, Try it does an action and reads it.
  */
 
 const PART = py(`box = ${block(40, 30, 20)}
@@ -14,6 +15,8 @@ whole = rigid_body([box, lid], collision="convex", mass_g=40)
 physics_scene(setting="studio")
 trial("Slide it", action="slide", target=whole, target_mm=60, dir=(1, 0, 0), run_ms=1500)
 readout("Moved", of=whole, measure="distance")
+build_step("Put the lid on", lid, note="Its corners over the box's.")
+
 show(box, lid)`);
 
 test.beforeEach(({ page }) => labsOn(page));
@@ -25,6 +28,25 @@ async function on(page: Page, tab: string, part = PART) {
 
 /** The number a text starts with. */
 const number = (text: string | null) => Number.parseFloat(text ?? "");
+
+test("Build it plays on by itself, goes to the step pressed, and keeps the tick on it over a reload", async ({ page }) => {
+  test.slow();
+  await on(page, "build");
+  const now = page.getByTestId("making-now");
+  // Its plan is worked out with the slicer's time and filament, and software WebGL warms the workshop shaders slowly on CI.
+  await expect(now).toContainText("Step 2 of", { timeout: 90_000 });
+  await page.getByRole("button", { name: "Pause" }).click();
+
+  const step = page.getByTestId("making-step").filter({ hasText: "Put the lid on" });
+  await step.getByRole("button", { name: "Put the lid on" }).click();
+  await expect(now).toContainText("Put the lid on");
+  await expect(step).toContainText("Its corners over the box's.");
+  const tick = step.getByRole("checkbox");
+  await tick.click();
+  await expect(tick).toBeChecked();
+  await page.reload();
+  await expect(tick).toBeChecked();
+});
 
 test("Try it does the action pressed, reads it live, and says how it came out", async ({ page }) => {
   // Software WebGL leaves little CPU for stepping physics alongside rendering.

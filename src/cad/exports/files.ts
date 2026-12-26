@@ -7,6 +7,7 @@ import { type Exporter, exporterOf, exporters } from "../../engine/output/export
 import { brand } from "../../shared/built";
 import { exportPath, GLB, PRINT_SHEET, STL, THREEMF } from "../../shared/exports";
 import { BUILD123D } from "../build123d/names";
+import { madeOf } from "../build123d/poses";
 import { laidPieces } from "../build123d/tree";
 import { assembled, explodeView, printMeshes, standing } from "../explode";
 import { inBox } from "../jobs";
@@ -50,7 +51,7 @@ type ExportsJobs = {
 };
 const box = boxJobs<ExportsJobs, MeshNames>("exports");
 
-/** The 3MF with colors: an assembly's pieces, and any pause blank, as objects of their own; one piece, written of the objects the box holds of its build, as they lie to print, one object of them; the last good build of a program that no longer builds, whose pieces are not known, its objects each as placed. */
+/** The 3MF with colors: an assembly's pieces, and any pause blank, as objects of their own; one piece, written of the objects the box holds of its build, as they lie to print, one object of them; the last good build of a program that no longer builds, whose pieces are not known, its objects each as placed (or only its printed solids when `made_by` excludes others). */
 export const THREEMF_EXPORTER: Exporter = {
   id: THREEMF.id,
   ofBuild: THREEMF.ofBuild,
@@ -59,9 +60,10 @@ export const THREEMF_EXPORTER: Exporter = {
     const stale = isStale(s);
     const view = stale ? null : await explodeView(s);
     const each = (await printMeshes(s)).flatMap(standing);
+    if (!each.length) return null;
     // `exports/` stays decoupled from `cad/` in the native engine, so render cover thumbnails via `cad.thumbnails` first.
-    const thumbs = each.length ? await inBox("thumbnails", joined(each.map((m) => m.mesh))) : [];
-    if ((view?.pieces.length ?? 0) > 1 || each.length > 1) return { body: await box.inBox("threemf", each, brand().name, ...thumbs), contentType: "model/3mf" };
+    const thumbs = await inBox("thumbnails", joined(each.map((m) => m.mesh)));
+    if ((view?.pieces.length ?? 0) > 1 || each.length > 1 || (stale && !!madeOf(s.shown)?.madeBy)) return { body: await box.inBox("threemf", each, brand().name, ...thumbs), contentType: "model/3mf" };
     try {
       return { body: await box.inBox("file", objects(s.shown.output), brand().name, !stale, stale ? undefined : laidPieces(s.shown.output, s.shown.read), ...thumbs), contentType: "model/3mf" };
     } catch {
@@ -92,6 +94,7 @@ export const STL_EXPORTER: Exporter = {
   async make(s) {
     if (!s.shown) return null;
     const each = (await printMeshes(s)).flatMap(standing);
+    if (!each.length) return null;
     return { body: await box.inBox("stl", joined(each.map((p) => p.mesh)), stlHeader(brand().name, BUILD123D.name)), contentType: "model/stl" };
   },
 };

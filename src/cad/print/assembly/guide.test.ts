@@ -93,9 +93,9 @@ show(Compound(children=[body, lid, inserts, magnet, screws]))`),
       expect(guide.items.map((i) => i.name)).not.toContain("Embedded magnet");
       // Step 1 presses heat-set inserts into Body BEFORE Step 2 mates Lid onto Body.
       expect(guide.steps.map((st) => st.title)).toEqual([
-        "Press in M3 Heat-Set Insert into Body",
+        "Press in 2 × M3 Heat-Set Insert into Body",
         "Fit Lid onto Body",
-        "Fasten with M3x8 SHCS",
+        "Fasten with 2 × M3x8 SHCS",
       ]);
       expect(guide.tools.map((t) => t.name)).toContain("Soldering iron & insert tip");
       expect(guide.tools.map((t) => t.name)).toContain("2.5 mm hex key");

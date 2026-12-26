@@ -69,7 +69,7 @@ export function Bom({ job, ...tab }: TabProps & { job: PrintJob }) {
               </span>
             )}
           </Heading>
-          {bill.printed.length === 0 && <Note>Nothing to print: the part has no geometry.</Note>}
+          {bill.printed.length === 0 && <Note>Nothing to print: no pieces of this part are printed.</Note>}
           {bill.printed.map((row, i) => (
             <PrintedPart key={row.setting ?? i} row={row} done={isPrinted(row.name)} hovered={samePart(hovered, { kind: "printed", name: row.name })} onHover={(on) => setHoveredPart(sessionId, on ? { kind: "printed", name: row.name } : null)} onToggle={() => toggle(row.name)} onFocus={() => focusPart(sessionId, { kind: "printed", name: row.name })} />
           ))}

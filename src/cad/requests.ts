@@ -29,6 +29,17 @@ export const TRY: Worded = {
   ]),
 };
 
+export const STEPS: Worded = {
+  name: "steps",
+  prompt: { description: "Write how a document's part is made and put together, as the steps its Build it tab plays.", text: { name: "about", describe: "what to go into; the whole of it when left out" } },
+  words: onBuilt((about) => [
+    `Write how this part is made and put together, for the Build it tab over the stage${about ? `: ${about}` : ""}.`,
+    "Look up build_step and before_start with library_docs first. Say with before_start what a person has to know or have at hand before they begin, and with a build_step each thing they do, in the order they do it: the pieces that go in, the tool where one is used, and a note where it goes wrong if nobody says so. Turn the view (look, up) where the piece goes in out of sight.",
+    `${SAME_PART} Check the order works: nothing goes in where an earlier piece is in its way.`,
+    "Build it, then reply with the steps in a line each.",
+  ]),
+};
+
 export const SAFETY: Worded = {
   name: "safety",
   prompt: { description: "Look a document's part over for what could hurt someone who makes or uses it, reported worst first with nothing changed. Advice, not a certification.", text: { name: "focus", describe: "what to look at first; all of it when left out" } },

@@ -66,11 +66,11 @@ export default function AssemblePage({ id, initialStep }: { id: string; initialS
     () => [...(guide?.items ?? []).map((i) => assembleTickKey.item(i)), ...tools.map((t) => assembleTickKey.tool(t.id))],
     [guide?.items, tools],
   );
-  const allStepKeys = useMemo(() => steps.map((s) => assembleTickKey.step(s)), [steps]);
+  const allStepKeys = useMemo(() => steps.map((s) => s.tick), [steps]);
 
   const collectedCount = allKitKeys.filter(isTicked).length;
   const stepsDoneCount = allStepKeys.filter(isTicked).length;
-  const nextUndoneStep = useMemo(() => steps.find((s) => !isTicked(assembleTickKey.step(s)))?.number ?? 1, [steps, isTicked]);
+  const nextUndoneStep = useMemo(() => steps.find((s) => !isTicked(s.tick))?.number ?? 1, [steps, isTicked]);
 
   const resetProgress = useCallback(() => {
     const keys = [...allKitKeys, ...allStepKeys];
@@ -280,7 +280,7 @@ export default function AssemblePage({ id, initialStep }: { id: string; initialS
                 <h3 className="font-semibold text-base">Steps</h3>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {steps.map((step) => {
-                    const done = isTicked(assembleTickKey.step(step));
+                    const done = isTicked(step.tick);
                     return (
                       <button
                         key={step.number}
@@ -322,8 +322,8 @@ export default function AssemblePage({ id, initialStep }: { id: string; initialS
               totalSteps={steps.length}
               steps={steps}
               itemsByLetter={itemsByLetter}
-              isStepDone={(s) => isTicked(assembleTickKey.step(s))}
-              onToggleDone={() => toggle(assembleTickKey.step(currentStep))}
+              isStepDone={(s) => isTicked(s.tick)}
+              onToggleDone={() => toggle(currentStep.tick)}
               onSelectStep={(n) => setActiveStep(n)}
               onExit={() => setActiveStep(null)}
             />

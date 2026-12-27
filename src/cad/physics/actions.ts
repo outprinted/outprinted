@@ -16,8 +16,8 @@ export type Unit = "deg" | "mm" | "N" | "Nm" | "mps" | "degps" | "turns";
 export interface Reading {
   id: string;
   label: string;
-  measure: Measure;
-  unit: Unit;
+  measure: Measure | "custom";
+  unit: Unit | (string & {});
   value: number | null;
   /** What the thing it is read of has fallen off, where it has: how far it goes from there is no news of the part. */
   off?: string;
@@ -90,7 +90,7 @@ export function sayNumber(value: number, unit: Unit): string {
 }
 
 /** The same read live, where it changes: always in the one unit and to as many decimals, so that only its digits move. */
-function readNumber(value: number, unit: Unit): string {
+function readNumber(value: number, unit: Unit | (string & {})): string {
   switch (unit) {
     case "mm":
       return `${digits(value, 1)} mm`;
@@ -103,7 +103,11 @@ function readNumber(value: number, unit: Unit): string {
     case "deg":
     case "degps":
     case "turns":
-      return sayNumber(value, unit);
+      return sayNumber(value, unit as Unit);
+    default: {
+      const n = Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2;
+      return unit ? `${digits(value, n)}${unit === "°" || unit === "%" ? "" : " "}${unit}` : digits(value, n);
+    }
   }
 }
 

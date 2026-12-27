@@ -2,7 +2,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState, useS
 import { sliderOf, withAmount } from "../../../cad/physics/actions";
 import { applyMassOverrides } from "../../../cad/physics/mjcf";
 import type { GrabMode, PhysicsSnapshot } from "../../../cad/physics/sim";
-import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, Vec3 } from "../../../cad/physics/types";
+import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, SimControl, Vec3 } from "../../../cad/physics/types";
 import type { Ask } from "../../workbench/rail";
 import { sound } from "../tabs/sound";
 import type { ViewportHandle } from "../Viewport";
@@ -41,6 +41,29 @@ export function useLive<T extends string | number | boolean | null | undefined>(
   return useSyncExternalStore(live.subscribe, () => read(live.get()), () => read(null));
 }
 
+const EMPTY_CONTROLS: SimControl[] = [];
+
+/** Live `sim.js` controls (`w.control`), re-rendered only when their definition or state changes. */
+export function useScriptControls(live: Live): SimControl[] {
+  const raw = useLive(live, (now) => (now?.scriptControls?.length ? JSON.stringify(now.scriptControls) : ""));
+  return useMemo(() => (raw ? (JSON.parse(raw) as SimControl[]) : EMPTY_CONTROLS), [raw]);
+}
+
+/** Range step for a `sim.js` slider: declared step, or ~40 increments across its span. */
+export function scriptControlStep(min: number, max: number, step?: number): number {
+  if (step && step > 0) return step;
+  const span = Math.abs(max - min);
+  return span > 0 ? 10 ** Math.floor(Math.log10(span / 40)) : 1;
+}
+
+/** Formatted slider value + optional unit with fixed precision for its step so digits do not jump width. */
+export function formatScriptControlValue(value: number, step: number, unit?: string): string {
+  const decimals = step >= 1 ? 0 : Math.min(3, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
+  const num = value.toFixed(decimals).replace(/^-(0(\.0+)?)$/, "$1");
+  if (!unit) return num;
+  return `${num}${unit === "°" || unit === "%" ? "" : " "}${unit}`;
+}
+
 function makeLive(): Live & { set: (to: PhysicsSnapshot | null) => void } {
   let now: PhysicsSnapshot | null = null;
   const told = new Set<() => void>();
@@ -69,7 +92,10 @@ export type Physics = ReturnType<typeof usePhysics>;
 export type Outcome = Pick<PhysicsTrialReport, "name" | "said" | "passed" | "notes">;
 
 /** Worker messages that reply with a `frame` (or `refused`) message, tracked so at most one `step` is ever in flight. */
-const REPLIES = new Set<PhysicsWorkerIn["type"]>(["step", "reset", "act", "grab", "hold", "syncGrabTarget", "releaseGrab"]);
+const REPLIES = new Set<PhysicsWorkerIn["type"]>(["step", "reset", "act", "grab", "hold", "syncGrabTarget", "releaseGrab", "scriptInput"]);
+/** Worker requests guarded by the live-worker script timeout watchdog so Try it cannot hang silently on a stalled script. */
+const SCRIPT_WATCHED = new Set<PhysicsWorkerIn["type"]>(["init", "step", "act", "reset", "scriptInput"]);
+const SCRIPT_WATCHDOG_MS = 8000;
 
 export function usePhysics({ active, sessionId, build, viewport, ask }: Options) {
   const [loading, setLoading] = useState(false);
@@ -106,25 +132,19 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
   const leansRef = useRef(false);
   const buildIdRef = useRef("");
   const lastHit = useRef(0);
+  const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const now = useRef({ playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open });
   now.current = { playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open };
 
-  const post = useCallback((msg: DistributiveOmit<PhysicsWorkerIn, "buildId">) => {
-    doneRef.current = msg.type !== "step";
-    if (doneRef.current) stillRef.current = false;
-    if (readyRef.current && workers.current) {
-      if (REPLIES.has(msg.type)) inFlightRef.current++;
-      workers.current.play.postMessage({ ...msg, buildId: buildIdRef.current });
+  const clearWatchdog = useCallback(() => {
+    if (watchdogRef.current !== null) {
+      clearTimeout(watchdogRef.current);
+      watchdogRef.current = null;
     }
   }, []);
 
-  const letGo = useCallback(() => {
-    setHeld(null);
-    setGrabbing(null);
-    setGrabMode(null);
-  }, []);
-
   const stop = useCallback(() => {
+    clearWatchdog();
     readyRef.current = false;
     inFlightRef.current = 0;
     stillRef.current = false;
@@ -132,6 +152,41 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     workers.current?.play.terminate();
     workers.current?.checks?.terminate();
     workers.current = null;
+  }, [clearWatchdog]);
+
+  const armWatchdog = useCallback(
+    (buildId: string) => {
+      // Keep an existing deadline instead of extending it while a stalled worker still has not answered.
+      if (watchdogRef.current !== null) return;
+      watchdogRef.current = setTimeout(() => {
+        watchdogRef.current = null;
+        if (buildIdRef.current !== buildId) return;
+        stop();
+        setPlaying(false);
+        setLoading(false);
+        setError("The simulation script timed out and was stopped.");
+      }, SCRIPT_WATCHDOG_MS);
+    },
+    [stop],
+  );
+
+  const post = useCallback(
+    (msg: DistributiveOmit<PhysicsWorkerIn, "buildId">) => {
+      doneRef.current = msg.type !== "step";
+      if (doneRef.current) stillRef.current = false;
+      if (readyRef.current && workers.current) {
+        if (REPLIES.has(msg.type)) inFlightRef.current++;
+        if (now.current.scene?.script && SCRIPT_WATCHED.has(msg.type)) armWatchdog(buildIdRef.current);
+        workers.current.play.postMessage({ ...msg, buildId: buildIdRef.current });
+      }
+    },
+    [armWatchdog],
+  );
+
+  const letGo = useCallback(() => {
+    setHeld(null);
+    setGrabbing(null);
+    setGrabMode(null);
   }, []);
 
   /** The tab closed: nothing of the scene is kept for the next time it opens. */
@@ -194,6 +249,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       const mounted = Promise.resolve(viewport.current?.mountPhysics(sc, pens, now.current.showCollisions || pens.length > 0, !!keep, mounting.signal)).then(
         () => true,
         (e) => {
+          if (mounting.signal.aborted) return false;
           setError(e instanceof Error ? e.message : String(e));
           setLoading(false);
           return false;
@@ -203,6 +259,8 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
         const w = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
         w.onmessage = (ev: MessageEvent<PhysicsWorkerOut>) => ev.data.buildId === buildIdRef.current && hear(ev.data);
         w.onerror = (ev) => {
+          if (buildIdRef.current !== buildId) return;
+          clearWatchdog();
           setError(ev.message || "The physics stopped working. Open the tab again.");
           setLoading(false);
         };
@@ -228,16 +286,24 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       };
 
       const play = make((msg) => {
+        clearWatchdog();
+        if (msg.type === "loaded") {
+          // Arm the init watchdog only after WASM binaries finish downloading, so slow connections never time out.
+          if (sc.script) armWatchdog(buildId);
+          return;
+        }
         if (msg.type === "error") {
           inFlightRef.current = 0;
           setError(msg.message);
           setLoading(false);
         } else if (msg.type === "refused") {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (sc.script && inFlightRef.current > 0) armWatchdog(buildId);
           setError(msg.message);
           setOpen(null);
         } else if (msg.type === "frame") {
           inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (sc.script && inFlightRef.current > 0) armWatchdog(buildId);
           stillRef.current = msg.snapshot.still && !doneRef.current && inFlightRef.current === 0;
           show(msg.snapshot);
         } else if (msg.type === "ready") {
@@ -257,7 +323,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       }, keep?.poseId);
       workers.current = { play, mounting };
     },
-    [stop, viewport, show, showOverlap],
+    [stop, clearWatchdog, armWatchdog, viewport, show, showOverlap],
   );
 
   // The scene of the build on screen, whenever that is another.
@@ -365,6 +431,15 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     [post, letGo, showOverlap],
   );
 
+  const setScriptInput = useCallback(
+    (id: string, value: number | boolean) => {
+      if (!readyRef.current) return;
+      setPlaying(true);
+      post({ type: "scriptInput", id, value });
+    },
+    [post],
+  );
+
   const toggleCollisions = useCallback(() => {
     setShowCollisions(!now.current.showCollisions);
     viewport.current?.setPhysicsCollisions(!now.current.showCollisions);
@@ -437,7 +512,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
 
   const amount = (trial: DeclaredTrial) => amounts[trial.id] ?? sliderOf(trial)?.value ?? 0;
 
-  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, fixOverlap, about };
+  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, setScriptInput, fixOverlap, about };
 }
 
 /** `Omit` that keeps a union apart, so each message is held to its own fields. */

@@ -33,6 +33,7 @@
   "dependencies": {
     "@agentclientprotocol/codex-acp": "catalog:",
     "@agentclientprotocol/sdk": "catalog:",
+    "@jitl/quickjs-ng-wasmfile-release-sync": "^0.32.0",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/server": "2.5.0",
     "@mujoco/mujoco": "4.2.0",
@@ -45,6 +46,7 @@
     "diff": "catalog:",
     "lucide-react": "catalog:",
     "mediabunny": "^1.61.3",
+    "quickjs-emscripten-core": "^0.32.0",
     "react": "catalog:",
     "react-dom": "^19.3.0",
     "three": "^0.187.0",

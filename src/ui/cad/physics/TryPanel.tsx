@@ -5,17 +5,31 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@platform/u
 import { SwitchRow } from "@platform/ui/switch.tsx";
 import { cn } from "@platform/ui/utils.ts";
 import { jointSaid, sayNumber, sliderOf, whatItShows } from "../../../cad/physics/actions";
-import type { CompiledPhysicsScene, DeclaredJoint, DeclaredTrial } from "../../../cad/physics/types";
+import type { CompiledPhysicsScene, DeclaredJoint, DeclaredTrial, SimControl } from "../../../cad/physics/types";
 import { TabPanel } from "../tabs/TabPanel";
-import { type Outcome, type Physics, useLive } from "./usePhysics";
+import { formatScriptControlValue, type Outcome, type Physics, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
 
 /** Beside the stage of Try it: what can be done to the part and how it comes out, and the numbers it stands on in a fold. */
 export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean }) {
   const { scene, error, penetrations } = physics;
+  const scriptControls = useScriptControls(physics.live);
+  const scriptError = useLive(physics.live, (now) => now?.scriptError ?? null);
+  const teleported = useLive(physics.live, (now) => !!now?.teleported);
   return (
     <TabPanel label="Try it" phone={phone} className={cn("gap-4 p-4", phone && "max-h-[36%]")}>
       <p className="text-muted-foreground">{scene ? whatItShows(scene) : "How the part moves, falls and holds in use."}</p>
       {error && <p className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">{error}</p>}
+      {scriptError && (
+        <p data-testid="physics-script-error" className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">
+          {scriptError}
+        </p>
+      )}
+      {teleported && (
+        <div data-testid="physics-teleported-badge" className="flex items-center gap-2 rounded-lg bg-warning/10 px-3 py-2 text-meta text-warning">
+          <AlertTriangleIcon className="size-3.5 shrink-0" />
+          Moved directly by script, not pure physics
+        </div>
+      )}
       {penetrations.length > 0 && (
         <div data-testid="physics-overlap-warning" className="flex flex-col gap-2 rounded-lg bg-destructive/12 p-3">
           <div className="flex items-center gap-2 font-medium text-destructive">
@@ -35,6 +49,7 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
           </Button>
         </div>
       )}
+      {scriptControls.length > 0 && <ScriptControls controls={scriptControls} disabled={physics.loading} onInput={physics.setScriptInput} />}
       {!!scene?.trials.length && (
         <ul className="-mx-2 flex flex-col" aria-label="Actions">
           {scene.trials.map((t) => (
@@ -44,6 +59,60 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
       )}
       {scene && <Details physics={physics} scene={scene} />}
     </TabPanel>
+  );
+}
+
+/** Interactive buttons and sliders registered by a project's `sim.js` (`w.control`). */
+function ScriptControls({ controls, disabled, onInput }: { controls: readonly SimControl[]; disabled: boolean; onInput: (id: string, value: number | boolean) => void }) {
+  const buttons = controls.filter((c): c is Extract<SimControl, { kind: "button" }> => c.kind === "button");
+  const sliders = controls.filter((c): c is Extract<SimControl, { kind: "slider" }> => c.kind === "slider");
+  return (
+    <section data-testid="physics-script-controls" aria-label="Simulation controls" className="flex flex-col gap-2.5">
+      {buttons.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {buttons.map((c) => (
+            <Button
+              key={c.id}
+              size="sm"
+              variant={c.active ? "active" : "outline"}
+              aria-pressed={c.toggle ? c.active : undefined}
+              disabled={disabled}
+              onClick={() => onInput(c.id, c.toggle ? !c.active : true)}
+            >
+              {c.label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {sliders.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {sliders.map((c) => {
+            const step = scriptControlStep(c.min, c.max, c.step);
+            const shown = formatScriptControlValue(c.value, step, c.unit);
+            return (
+              <label key={c.id} className="flex flex-col gap-1">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">{c.label}</span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">{shown}</span>
+                </span>
+                <input
+                  type="range"
+                  aria-label={c.label}
+                  aria-valuetext={shown}
+                  min={c.min}
+                  max={c.max}
+                  step={step}
+                  value={c.value}
+                  disabled={disabled}
+                  onChange={(e) => onInput(c.id, Number(e.currentTarget.value))}
+                  className="w-full cursor-pointer pointer-coarse:h-control"
+                />
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 

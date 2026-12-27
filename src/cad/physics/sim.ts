@@ -1,10 +1,22 @@
 import type { MainModule, MjData, MjModel } from "@mujoco/mujoco";
+import type { QuickJSWASMModule } from "quickjs-emscripten-core";
 import { compose, IDENTITY, inverse } from "../moves";
 import { amountOf, givenToHold, jointNamed, jointSaid, type Reading, readoutsFor, sayResult, targetOf, type Unit } from "./actions";
 import { furnish } from "./furniture";
 import { axisAngleToQuat, eulerDegToQuat, quatErrorVec, quatMul, quatNormalize, rotateVecByQuat } from "./inertia";
 import { carrySpeed, onItsWay, softly, softlyTakes, type Way, wayMs } from "./pace";
 import { MEETS, RIM_HALF, ROOM_TABLE, SURFACE_BOARD, SURFACE_RIM, WORLD_FLOOR, WORLD_ROOM } from "./mjcf";
+import {
+  type BufferedBodyWrench,
+  type BufferedJointTorque,
+  createScriptRuntime,
+  type ScriptRuntime,
+  type ScriptRuntimeOptions,
+  type SimBodyData,
+  type SimJointView,
+  type SimSiteView,
+  type SimTendonView,
+} from "./script";
 import { baseOf, type Board, boardUnder, pullOn, roomFrom, shakeAt, shakePull } from "./surface";
 import type {
   BodyTelemetry,
@@ -19,6 +31,9 @@ import type {
   JointTelemetry,
   PhysicsTrialReport,
   Quat4,
+  ScriptCheckReport,
+  SimControl,
+  SimDrawCmd,
   Vec3,
 } from "./types";
 import { SURFACE } from "./types";
@@ -98,6 +113,14 @@ export interface PhysicsSnapshot {
   grabLine: GrabLine | null;
   /** Nothing is done to it and nothing has moved for a while: a step more would show the same. */
   still: boolean;
+  /** Interactive controls registered by `sim.js`, when the scene has a script. */
+  scriptControls?: SimControl[];
+  /** Pure-data 3D debug/telemetry overlays emitted by `sim.js` (`w.draw.*`). */
+  overlay?: SimDrawCmd[];
+  /** Compile or runtime error from `sim.js`, or null when healthy. */
+  scriptError?: string | null;
+  /** True if `qpos` or `qvel` was mutated directly outside MuJoCo physics. */
+  teleported?: boolean;
 }
 
 /** Half the breadth of a flat push contact, m: how far beside its push it still keeps a thing from turning. */
@@ -744,10 +767,24 @@ export interface PhysicsSim {
   leanTo(deg: number): void;
   /** Plays `trial` to its end by the same steps, and measures it. */
   runTrial(trial: DeclaredTrial): PhysicsTrialReport;
+  /** Updates a `sim.js` slider or button control input and wakes the live simulation. */
+  setScriptInput(id: string, value: number | boolean): void;
+  /** Lists declared check names exported by `sim.js` (empty when absent or failing to compile). */
+  scriptCheckNames(): string[];
+  /** Runs exported scripted checks in `sim.js` (or one matching `name`) from fresh pure-physics resets. */
+  runScriptChecks(name?: string, onProgress?: (report: ScriptCheckReport) => void): ScriptCheckReport[];
   close(): void;
 }
 
-export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): PhysicsSim {
+export function createPhysicsSim(
+  mj: MainModule,
+  scene: CompiledPhysicsScene,
+  qjs?: QuickJSWASMModule,
+  scriptOpts?: ScriptRuntimeOptions,
+): PhysicsSim {
+  if (scene.script && !qjs) {
+    throw new Error("QuickJS WASM module is required for scripted scenes (pass loadQuickJs() to createPhysicsSim)");
+  }
   const model = mj.MjModel.from_xml_string(scene.mjcf);
   const d = new mj.MjData(model);
   const baseDt = scene.timestep;
@@ -893,7 +930,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
    * `d.contact` AND every `contacts.get(i)` call, which V8 GC never frees unless `.delete()` is invoked.
    */
   function forEachContact(
-    fn: (c: { geom1: number; geom2: number; dist: number; frame: Float64Array | number[]; efc_address: number }, index: number) => void,
+    fn: (c: { geom1: number; geom2: number; dist: number; pos: Float64Array | number[]; frame: Float64Array | number[]; efc_address: number }, index: number) => void,
   ): void {
     const n = d.ncon;
     if (n <= 0) return;
@@ -902,6 +939,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
         geom1: number;
         geom2: number;
         dist: number;
+        pos: Float64Array | number[];
         frame: Float64Array | number[];
         efc_address: number;
         delete?: () => void;
@@ -1420,12 +1458,48 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       };
     }
 
+    const readings: Reading[] = watches.map((w) => ({
+      id: w.decl.id,
+      label: w.decl.label,
+      measure: w.decl.measure,
+      unit: w.unit,
+      value: readWatch(w),
+      ...((w.decl.measure === "distance" || w.decl.measure === "height") && overEdge(w.mjBody)?.fallen ? { off: place!.called } : {}),
+    }));
+    if (scriptRuntime) {
+      for (const sr of scriptRuntime.getReadouts()) {
+        readings.push({ id: sr.id, label: sr.label, measure: "custom", unit: sr.unit, value: sr.value });
+      }
+    }
+
+    const transformOverlay = (cmds: SimDrawCmd[]): SimDrawCmd[] => {
+      if (!room || cmds.length === 0) return cmds;
+      const moveM = (p: Vec3): Vec3 => {
+        const mm = movedPoint(room, [p[0] * 1000, p[1] * 1000, p[2] * 1000]);
+        return [mm[0] * MM, mm[1] * MM, mm[2] * MM];
+      };
+      return cmds.map((cmd) => {
+        switch (cmd.kind) {
+          case "arrow":
+            return { ...cmd, fromM: moveM(cmd.fromM), toM: moveM(cmd.toM) };
+          case "line":
+            return { ...cmd, pointsM: cmd.pointsM.map(moveM) };
+          case "ring":
+            return { ...cmd, centerM: moveM(cmd.centerM), normal: turned(room, cmd.normal) };
+          case "sphere":
+            return { ...cmd, centerM: moveM(cmd.centerM) };
+          case "label":
+            return { ...cmd, posM: moveM(cmd.posM) };
+        }
+      });
+    };
+
     return {
       simTimeS: Math.round(d.time * 1000) / 1000,
       activePoseId,
       doing: acting && { trial: acting.trial.id },
       surface: surface && { board: surface.board, move: room!, leanDeg: surface.leanDeg },
-      readings: watches.map((w) => ({ id: w.decl.id, label: w.decl.label, measure: w.decl.measure, unit: w.unit, value: readWatch(w), ...((w.decl.measure === "distance" || w.decl.measure === "height") && overEdge(w.mjBody)?.fallen ? { off: place!.called } : {}) })),
+      readings,
       marks: Object.fromEntries(marks.map((m) => [m.trial, movedPoint(room, m.mjBody ? worldMm(m.mjBody, m.localMm) : m.localMm)])),
       follow: followed ? wentFrom(followed, onTop(movedPoint(room, comMm(followed.root)))) : null,
       placed,
@@ -1437,8 +1511,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       contactCount: d.ncon,
       peakContactForceN: Math.round(peakContactForceN * 100) / 100,
       grabLine,
-      // All that came to rest before an action began is long at rest as it does.
-      still: !underway() && restTicks * baseDt * 1000 > REST.ms,
+      // Never auto-sleep live playback while a healthy `step(w)` hook may trigger future time-based events.
+      still: !(scriptRuntime && scriptRuntime.hasStep && !scriptRuntime.error) && !underway() && restTicks * baseDt * 1000 > REST.ms,
+      ...(scriptRuntime
+        ? {
+            scriptControls: scriptRuntime.getControls(),
+            overlay: transformOverlay(scriptRuntime.getOverlay()),
+            scriptError: scriptRuntime.error,
+            teleported: scriptRuntime.teleported,
+          }
+        : {}),
     };
   }
 
@@ -1790,137 +1872,147 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     for (let i = 0; i < ticks; i++) {
       tickCount++;
       if (acting && goOn(acting)) acting = steadied = null;
+      if (scriptRuntime && !suppressScriptStep) {
+        scriptRuntime.runStep();
+        if (scriptRuntime.consumeEqDirty()) mj.mj_step1(model, d);
+      }
       mindEdges();
       const sub = neededSubsteps();
       const subDt = baseDt / sub;
       if (sub > 1) model.opt.timestep = subDt;
 
-      for (let s = 0; s < sub; s++) {
-        d.xfrc_applied.fill(0);
-        d.qfrc_applied.fill(0);
-        effort = 0;
-        moveSurface(subDt);
-        if (servoState) driveServo(servoState, subDt);
+      try {
+        for (let s = 0; s < sub; s++) {
+          d.xfrc_applied.fill(0);
+          d.qfrc_applied.fill(0);
+          effort = 0;
+          if (scriptRuntime && !suppressScriptStep) scriptRuntime.applySubstepActuation();
+          moveSurface(subDt);
+          if (servoState) driveServo(servoState, subDt);
 
-        if (pulseState && pulseState.ticksLeft > 0) {
-          const b = pulseState.mjBody;
-          const ptM: Vec3 = pulseState.localPointMm
-            ? toWorldM(d, b, pulseState.localPointMm)
-            : [d.xipos[b * 3]!, d.xipos[b * 3 + 1]!, d.xipos[b * 3 + 2]!];
-          const { ticks, ticksLeft, easeTicks } = pulseState;
-          const share = easeTicks ? Math.min(1, (ticks - ticksLeft + 1) / easeTicks, ticksLeft / easeTicks) : 1;
-          const f = pulseState.forceN.map((v) => v * share) as Vec3;
-          applyWrench(b, f, ptM);
-          effort = Math.hypot(...f);
-        }
-
-        if (jointDriveState && jointDriveState.ticksLeft > 0) {
-          urge(jointDriveState.jb, jointDriveState.force);
-          effort = Math.abs(jointDriveState.force);
-        }
-
-        if (motorDriveState && motorDriveState.ticksLeft > 0) {
-          const md = motorDriveState;
-          const jb = md.jb;
-          const q = d.qpos[jb.qposAdr] ?? 0;
-          const qd = d.qvel[jb.dofAdr] ?? 0;
-          const isHinge = jb.decl.kind === "hinge";
-          md.t += subDt;
-          const rem = md.targetQ - md.cmdQ;
-          const maxStep = softly(md.speedSi, md.t, Math.abs(rem)) * subDt;
-          if (Math.abs(rem) > maxStep) md.cmdQ += Math.sign(rem) * maxStep;
-          else md.cmdQ = md.targetQ;
-          // Anti-windup lead cap keeps obstructed motors at steady bounded stall torque without constraint runaway.
-          const maxLead = isHinge ? 12 * DEG_TO_RAD : 4 * MM;
-          if (md.cmdQ - q > maxLead) md.cmdQ = q + maxLead;
-          else if (md.cmdQ - q < -maxLead) md.cmdQ = q - maxLead;
-
-          const err = md.cmdQ - q;
-          const { inertia: effI, damping: effDamp } = effectiveJointInertia(jb);
-          const jStiff = Math.max(0, jb.decl.stiffness);
-          const springRefSi = jb.decl.springref * (isHinge ? DEG_TO_RAD : MM);
-          const kpStable = (0.08 * (effI + effDamp * subDt)) / (subDt * subDt);
-          const kpWant = Math.max(effI * 1200, jStiff * 4, effDamp * 30, (2.5 * md.maxEffort) / maxLead);
-          const kp = Math.min(kpStable, kpWant);
-          const kdNeed = Math.max(0, 1.9 * Math.sqrt((kp + jStiff) * effI) - effDamp);
-          const kd = Math.min((0.4 * effI) / subDt, kdNeed);
-
-          // Conditional-integration anti-windup PI-D servo overcomes static gravity/friction up to full declared `maxEffort`.
-          const wn = Math.sqrt((kp + jStiff) / Math.max(1e-10, effI));
-          const ki = Math.min(0.18 * kp * wn, Math.max(kp * 4, (md.maxEffort * 10) / maxLead));
-          const pAndD = kp * err - kd * qd + jStiff * (md.cmdQ - springRefSi);
-          const rawBeforeI = pAndD + md.intEffort;
-          const saturatedSameDir =
-            (rawBeforeI >= md.maxEffort && err > 0) || (rawBeforeI <= -md.maxEffort && err < 0);
-          if (!saturatedSameDir) {
-            md.intEffort = Math.max(-md.maxEffort, Math.min(md.maxEffort, md.intEffort + ki * err * subDt));
+          if (pulseState && pulseState.ticksLeft > 0) {
+            const b = pulseState.mjBody;
+            const ptM: Vec3 = pulseState.localPointMm
+              ? toWorldM(d, b, pulseState.localPointMm)
+              : [d.xipos[b * 3]!, d.xipos[b * 3 + 1]!, d.xipos[b * 3 + 2]!];
+            const { ticks, ticksLeft, easeTicks } = pulseState;
+            const share = easeTicks ? Math.min(1, (ticks - ticksLeft + 1) / easeTicks, ticksLeft / easeTicks) : 1;
+            const f = pulseState.forceN.map((v) => v * share) as Vec3;
+            applyWrench(b, f, ptM);
+            effort = Math.hypot(...f);
           }
-          const rawEffort = pAndD + md.intEffort;
-          const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
-          urge(jb, applied);
-          effort = Math.abs(applied);
 
-          // Chatter-tolerant windowed stall detector: a joint is stalled iff it remains under >= 90% effort saturation
-          // for `stallWindowMs` without making `stallMoveTol` progress TOWARD `targetQ`. Counting only toward-target
-          // progress ensures weak motors sagging backward under gravity stall honestly, while resetting during
-          // post-crossing inertial braking avoids false stalls as heavy turntables reverse after an overshoot.
-          const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
-          const stallMoveTol = isHinge ? 1.5 * DEG_TO_RAD : 0.4 * MM;
-          const stallWindowMs = Math.max(300, Math.min(1000, (stallMoveTol / Math.max(1e-4, 0.25 * md.speedSi)) * 1000));
-          const toTarget = md.targetQ - q;
-          if (Math.abs(toTarget) <= stallErrTol) {
-            if (md.startedOutsideTol) md.reachedTargetOnce = true;
-            md.saturatedTicks = 0;
-            md.stallAnchorQ = q;
-            md.stalled = false;
-          } else {
-            const dirToTarget = Math.sign(toTarget);
-            const brakingOvershoot = md.reachedTargetOnce && qd * dirToTarget < -(isHinge ? 0.05 : 0.002);
-            if (brakingOvershoot) {
-              md.stallAnchorQ = q;
+          if (jointDriveState && jointDriveState.ticksLeft > 0) {
+            urge(jointDriveState.jb, jointDriveState.force);
+            effort = Math.abs(jointDriveState.force);
+          }
+
+          if (motorDriveState && motorDriveState.ticksLeft > 0) {
+            const md = motorDriveState;
+            const jb = md.jb;
+            const q = d.qpos[jb.qposAdr] ?? 0;
+            const qd = d.qvel[jb.dofAdr] ?? 0;
+            const isHinge = jb.decl.kind === "hinge";
+            md.t += subDt;
+            const rem = md.targetQ - md.cmdQ;
+            const maxStep = softly(md.speedSi, md.t, Math.abs(rem)) * subDt;
+            if (Math.abs(rem) > maxStep) md.cmdQ += Math.sign(rem) * maxStep;
+            else md.cmdQ = md.targetQ;
+            // Anti-windup lead cap keeps obstructed motors at steady bounded stall torque without constraint runaway.
+            const maxLead = isHinge ? 12 * DEG_TO_RAD : 4 * MM;
+            if (md.cmdQ - q > maxLead) md.cmdQ = q + maxLead;
+            else if (md.cmdQ - q < -maxLead) md.cmdQ = q - maxLead;
+
+            const err = md.cmdQ - q;
+            const { inertia: effI, damping: effDamp } = effectiveJointInertia(jb);
+            const jStiff = Math.max(0, jb.decl.stiffness);
+            const springRefSi = jb.decl.springref * (isHinge ? DEG_TO_RAD : MM);
+            const kpStable = (0.08 * (effI + effDamp * subDt)) / (subDt * subDt);
+            const kpWant = Math.max(effI * 1200, jStiff * 4, effDamp * 30, (2.5 * md.maxEffort) / maxLead);
+            const kp = Math.min(kpStable, kpWant);
+            const kdNeed = Math.max(0, 1.9 * Math.sqrt((kp + jStiff) * effI) - effDamp);
+            const kd = Math.min((0.4 * effI) / subDt, kdNeed);
+
+            // Conditional-integration anti-windup PI-D servo overcomes static gravity/friction up to full declared `maxEffort`.
+            const wn = Math.sqrt((kp + jStiff) / Math.max(1e-10, effI));
+            const ki = Math.min(0.18 * kp * wn, Math.max(kp * 4, (md.maxEffort * 10) / maxLead));
+            const pAndD = kp * err - kd * qd + jStiff * (md.cmdQ - springRefSi);
+            const rawBeforeI = pAndD + md.intEffort;
+            const saturatedSameDir =
+              (rawBeforeI >= md.maxEffort && err > 0) || (rawBeforeI <= -md.maxEffort && err < 0);
+            if (!saturatedSameDir) {
+              md.intEffort = Math.max(-md.maxEffort, Math.min(md.maxEffort, md.intEffort + ki * err * subDt));
+            }
+            const rawEffort = pAndD + md.intEffort;
+            const applied = Math.max(-md.maxEffort, Math.min(md.maxEffort, rawEffort));
+            urge(jb, applied);
+            effort = Math.abs(applied);
+
+            // Chatter-tolerant windowed stall detector: a joint is stalled iff it remains under >= 90% effort saturation
+            // for `stallWindowMs` without making `stallMoveTol` progress TOWARD `targetQ`. Counting only toward-target
+            // progress ensures weak motors sagging backward under gravity stall honestly, while resetting during
+            // post-crossing inertial braking avoids false stalls as heavy turntables reverse after an overshoot.
+            const stallErrTol = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
+            const stallMoveTol = isHinge ? 1.5 * DEG_TO_RAD : 0.4 * MM;
+            const stallWindowMs = Math.max(300, Math.min(1000, (stallMoveTol / Math.max(1e-4, 0.25 * md.speedSi)) * 1000));
+            const toTarget = md.targetQ - q;
+            if (Math.abs(toTarget) <= stallErrTol) {
+              if (md.startedOutsideTol) md.reachedTargetOnce = true;
               md.saturatedTicks = 0;
+              md.stallAnchorQ = q;
               md.stalled = false;
-            } else if (Math.abs(applied) >= 0.9 * md.maxEffort) {
-              const progressToward = (q - md.stallAnchorQ) * dirToTarget;
-              if (md.saturatedTicks <= 0 || progressToward > stallMoveTol) {
-                md.stallAnchorQ = q;
-                md.saturatedTicks = 1 / sub;
-                md.stalled = false;
-              } else {
-                md.saturatedTicks += 1 / sub;
-                if (md.saturatedTicks >= stallWindowMs) md.stalled = true;
-              }
             } else {
-              md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
-              if ((q - md.stallAnchorQ) * dirToTarget > stallMoveTol) md.stalled = false;
+              const dirToTarget = Math.sign(toTarget);
+              const brakingOvershoot = md.reachedTargetOnce && qd * dirToTarget < -(isHinge ? 0.05 : 0.002);
+              if (brakingOvershoot) {
+                md.stallAnchorQ = q;
+                md.saturatedTicks = 0;
+                md.stalled = false;
+              } else if (Math.abs(applied) >= 0.9 * md.maxEffort) {
+                const progressToward = (q - md.stallAnchorQ) * dirToTarget;
+                if (md.saturatedTicks <= 0 || progressToward > stallMoveTol) {
+                  md.stallAnchorQ = q;
+                  md.saturatedTicks = 1 / sub;
+                  md.stalled = false;
+                } else {
+                  md.saturatedTicks += 1 / sub;
+                  if (md.saturatedTicks >= stallWindowMs) md.stalled = true;
+                }
+              } else {
+                md.saturatedTicks = Math.max(0, md.saturatedTicks - 2 / sub);
+                if ((q - md.stallAnchorQ) * dirToTarget > stallMoveTol) md.stalled = false;
+              }
             }
           }
-        }
 
-        if (carry) bringAlong(carry, subDt);
-        if (steadied) steady(steadied);
-        if (grabState) applyGrab(grabState, subDt);
+          if (carry) bringAlong(carry, subDt);
+          if (steadied) steady(steadied);
+          if (grabState) applyGrab(grabState, subDt);
 
-        const prevTime = d.time;
-        mj.mj_step2(model, d);
-        rubPins(subDt);
-        const { most, hit } = pressedNow();
-        if (most > peakContactForceN) peakContactForceN = most;
-        if (hit > hitN) hitN = hit;
-        if (effort > peakEffort) peakEffort = effort;
-        for (const w of watches) countForce(w);
-        mj.mj_step1(model, d);
-        if (d.time < prevTime + subDt * 0.25) {
-          resetCount++;
+          const prevTime = d.time;
+          mj.mj_step2(model, d);
+          if (scriptRuntime && !suppressScriptStep) captureActuatorEfforts();
+          rubPins(subDt);
+          const { most, hit } = pressedNow();
+          if (scriptRuntime && !suppressScriptStep && s === sub - 1) scriptRuntime.captureSolvedContacts();
+          if (most > peakContactForceN) peakContactForceN = most;
+          if (hit > hitN) hitN = hit;
+          if (effort > peakEffort) peakEffort = effort;
+          for (const w of watches) countForce(w);
+          mj.mj_step1(model, d);
+          if (d.time < prevTime + subDt * 0.25) {
+            resetCount++;
+          }
+          if (substepJointTrack) {
+            const jv = readJointValue(substepJointTrack.jb);
+            if (jv < substepJointTrack.min) substepJointTrack.min = jv;
+            if (jv > substepJointTrack.max) substepJointTrack.max = jv;
+          }
         }
-        if (substepJointTrack) {
-          const jv = readJointValue(substepJointTrack.jb);
-          if (jv < substepJointTrack.min) substepJointTrack.min = jv;
-          if (jv > substepJointTrack.max) substepJointTrack.max = jv;
-        }
+      } finally {
+        if (sub > 1) model.opt.timestep = baseDt;
+        if (scriptRuntime && !suppressScriptStep) scriptRuntime.endTick();
       }
-
-      if (sub > 1) model.opt.timestep = baseDt;
 
       if (pulseState && pulseState.ticksLeft > 0) {
         pulseState.ticksLeft--;
@@ -1972,12 +2064,321 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     }
   }
 
-  function reset(settleMs = 0, poseId?: string | null): PhysicsSnapshot {
+  const initialWind: Vec3 = [model.opt.wind[0] ?? 0, model.opt.wind[1] ?? 0, model.opt.wind[2] ?? 0];
+  let suppressScriptStep = false;
+  const mjTrnJoint = mj.mjtTrn.mjTRN_JOINT.value;
+  const mjTrnJointInParent = mj.mjtTrn.mjTRN_JOINTINPARENT.value;
+  const mjTrnSite = mj.mjtTrn.mjTRN_SITE.value;
+  const mjTrnBody = mj.mjtTrn.mjTRN_BODY.value;
+  const mjJntBall = mj.mjtJoint.mjJNT_BALL.value;
+  const mjJntHinge = mj.mjtJoint.mjJNT_HINGE.value;
+
+  function captureActuatorEfforts() {
+    if (!scriptRuntime || model.nu <= 0) return;
+    const forces = d.actuator_force;
+    const ctrls = d.ctrl;
+    const trnTypes = model.actuator_trntype;
+    const trnIds = model.actuator_trnid;
+    const gears = model.actuator_gear;
+    for (let i = 0; i < model.nu; i++) {
+      const fRaw = forces[i] ?? 0;
+      const cRaw = ctrls[i] ?? 0;
+      if (Math.abs(cRaw) <= 1e-12 && Math.abs(fRaw) <= 1e-9) continue;
+      const fAbs = Math.abs(fRaw);
+      if (!Number.isFinite(fAbs)) continue;
+      const trn = trnTypes[i];
+      const go = i * 6;
+      if (trn === mjTrnSite || trn === mjTrnBody) {
+        const gLin = Math.hypot(gears[go] ?? 0, gears[go + 1] ?? 0, gears[go + 2] ?? 0);
+        const gRot = Math.hypot(gears[go + 3] ?? 0, gears[go + 4] ?? 0, gears[go + 5] ?? 0);
+        const fN = fAbs * (gLin > 0 ? gLin : gRot > 0 ? 0 : 1);
+        const tNm = fAbs * gRot;
+        scriptRuntime.recordActuatorEffort(fN, tNm);
+      } else {
+        const g = Math.abs(gears[go] ?? 1);
+        const eff = fAbs * (g > 0 ? g : 1);
+        let isRot = false;
+        if (trn === mjTrnJoint || trn === mjTrnJointInParent) {
+          const jIdx = trnIds[i * 2] ?? -1;
+          const jt = jIdx >= 0 ? model.jnt_type[jIdx] : -1;
+          isRot = jt === mjJntHinge || jt === mjJntBall;
+        }
+        if (isRot) scriptRuntime.recordActuatorEffort(0, eff);
+        else scriptRuntime.recordActuatorEffort(eff, 0);
+      }
+    }
+  }
+
+  function setWind(to: Vec3) {
+    const w = model.opt.wind;
+    for (let k = 0; k < 3; k++) w[k] = to[k]!;
+  }
+
+  function hasNonZeroCtrl(): boolean {
+    for (let k = 0; k < model.nu; k++) {
+      if (Math.abs(d.ctrl[k] ?? 0) > 1e-12) return true;
+    }
+    return false;
+  }
+
+  const hiddenSolverBodies = new Set<string>([SURFACE_BOARD, SURFACE_RIM, WORLD_ROOM]);
+  const bodyLabelToId = new Map<string, string>();
+  for (const b of scene.bodies) bodyLabelToId.set(b.label.toLowerCase(), b.id);
+  for (const p of scene.props) if (!bodyLabelToId.has(p.label.toLowerCase())) bodyLabelToId.set(p.label.toLowerCase(), p.id);
+
+  const jointLabelToId = new Map<string, string>();
+  for (const j of scene.joints) jointLabelToId.set(j.label.toLowerCase(), j.id);
+
+  const siteByName = new Map<string, number>();
+  for (let si = 0; si < model.nsite; si++) {
+    const name = readMjName(model, model.name_siteadr[si] ?? -1);
+    if (name) siteByName.set(name, si);
+  }
+  const sensorByName = new Map<string, { adr: number; dim: number }>();
+  for (let si = 0; si < model.nsensor; si++) {
+    const name = readMjName(model, model.name_sensoradr[si] ?? -1);
+    if (name) sensorByName.set(name, { adr: model.sensor_adr[si]!, dim: model.sensor_dim[si]! });
+  }
+  const tendonByName = new Map<string, number>();
+  for (let ti = 0; ti < model.ntendon; ti++) {
+    const name = readMjName(model, model.name_tendonadr[ti] ?? -1);
+    if (name) tendonByName.set(name, ti);
+  }
+  const actuatorByName = new Map<string, number>();
+  for (let ai = 0; ai < model.nu; ai++) {
+    const name = readMjName(model, model.name_actuatoradr[ai] ?? -1);
+    if (name) actuatorByName.set(name, ai);
+  }
+  const eqByName = new Map<string, number>();
+  for (let ei = 0; ei < model.neq; ei++) {
+    const name = readMjName(model, model.name_eqadr[ei] ?? -1);
+    if (name) eqByName.set(name, ei);
+  }
+
+  const qposSnap = scene.script ? new Float64Array(model.nq) : null;
+  const qvelSnap = scene.script ? new Float64Array(model.nv) : null;
+
+  function resolveScriptBody(name: string): { mjBody: number; id: string; label: string; fixed: boolean } | null {
+    let id = name;
+    let mjBody = idToMj.get(id);
+    if (mjBody === undefined) {
+      const byLabel = bodyLabelToId.get(name.toLowerCase());
+      if (byLabel !== undefined) {
+        id = byLabel;
+        mjBody = idToMj.get(id);
+      }
+    }
+    if (mjBody === undefined || hiddenSolverBodies.has(id)) return null;
+    const bMeta = bodyMeta.get(id);
+    const pMeta = propMeta.get(id);
+    const label = bMeta?.label ?? pMeta?.label ?? id;
+    const fixed = bMeta?.fixed ?? pMeta?.fixed ?? model.body_weldid[mjBody] === 0;
+    return { mjBody, id, label, fixed };
+  }
+
+  function readScriptBody(mjBody: number, id: string, label: string): SimBodyData {
+    const px = d.xipos[mjBody * 3]!;
+    const py = d.xipos[mjBody * 3 + 1]!;
+    const pz = d.xipos[mjBody * 3 + 2]!;
+    const pos: Vec3 = [px, py, pz];
+    const quat = bodyQuat(d, mjBody);
+    const { v: vel, omega: angvel } = pointAndAngularVelocity(mjBody, pos);
+    const ri = mjBody * 9;
+    const r00 = d.xmat[ri]!;
+    const r01 = d.xmat[ri + 1]!;
+    const r02 = d.xmat[ri + 2]!;
+    const r10 = d.xmat[ri + 3]!;
+    const r11 = d.xmat[ri + 4]!;
+    const r12 = d.xmat[ri + 5]!;
+    const r20 = d.xmat[ri + 6]!;
+    const r21 = d.xmat[ri + 7]!;
+    const r22 = d.xmat[ri + 8]!;
+    return {
+      id,
+      label,
+      pos,
+      quat,
+      vel,
+      angvel,
+      forward: [r00, r10, r20],
+      right: [r01, r11, r21],
+      up: [r02, r12, r22],
+      mass: model.body_mass[mjBody] ?? 0,
+    };
+  }
+
+  function resolveScriptJoint(name: string): { id: string; kind: "hinge" | "slide" | "ball"; dofAdr: number; qposAdr: number } | null {
+    const jb = jointById.get(name) ?? jointById.get(jointLabelToId.get(name.toLowerCase()) ?? "");
+    if (jb) {
+      return { id: jb.decl.id, kind: jb.decl.kind, dofAdr: jb.dofAdr, qposAdr: jb.qposAdr };
+    }
+    const ji = mjJointByName.get(name);
+    if (ji === undefined) return null;
+    const jt = model.jnt_type[ji];
+    if (jt === mjFreeType) return null;
+    const kind: "hinge" | "slide" | "ball" = jt === 2 ? "slide" : jt === 1 ? "ball" : "hinge";
+    return { id: name, kind, dofAdr: model.jnt_dofadr[ji]!, qposAdr: model.jnt_qposadr[ji]! };
+  }
+
+  const scriptRuntime: ScriptRuntime | null = scene.script
+    ? createScriptRuntime(
+        scene.script.source,
+        qjs!,
+        {
+          dt: baseDt,
+          defaultGravity: [...scene.gravity],
+          defaultWind: [...initialWind],
+          time: () => d.time,
+          resolveBody: resolveScriptBody,
+          readBody: readScriptBody,
+          bodyComM: (mjBody) => [d.xipos[mjBody * 3]!, d.xipos[mjBody * 3 + 1]!, d.xipos[mjBody * 3 + 2]!],
+          rotateByBody: (mjBody, v) => rotateByBody(d, mjBody, v),
+          readSite(name: string): SimSiteView | null {
+            let idx = siteByName.get(name);
+            if (idx === undefined) {
+              const looked = mj.mj_name2id(model, mj.mjtObj.mjOBJ_SITE.value, name);
+              if (looked >= 0) {
+                idx = looked;
+                siteByName.set(name, looked);
+              }
+            }
+            if (idx === undefined) return null;
+            const po = idx * 3;
+            const mo = idx * 9;
+            return {
+              name,
+              pos: [d.site_xpos[po]!, d.site_xpos[po + 1]!, d.site_xpos[po + 2]!],
+              mat: [
+                d.site_xmat[mo]!,
+                d.site_xmat[mo + 1]!,
+                d.site_xmat[mo + 2]!,
+                d.site_xmat[mo + 3]!,
+                d.site_xmat[mo + 4]!,
+                d.site_xmat[mo + 5]!,
+                d.site_xmat[mo + 6]!,
+                d.site_xmat[mo + 7]!,
+                d.site_xmat[mo + 8]!,
+              ],
+            };
+          },
+          resolveJoint: resolveScriptJoint,
+          readJoint(name: string): SimJointView | null {
+            const j = resolveScriptJoint(name);
+            if (!j) return null;
+            const q = d.qpos[j.qposAdr] ?? 0;
+            const qd = d.qvel[j.dofAdr] ?? 0;
+            return { id: j.id, kind: j.kind, q, qd, qDeg: j.kind === "hinge" ? q * RAD_TO_DEG : 0 };
+          },
+          readSensor(name: string): number | number[] | null {
+            const s = sensorByName.get(name);
+            if (!s) return null;
+            if (s.dim === 1) return d.sensordata[s.adr] ?? 0;
+            const out = new Array<number>(s.dim);
+            for (let k = 0; k < s.dim; k++) out[k] = d.sensordata[s.adr + k] ?? 0;
+            return out;
+          },
+          readTendon(name: string): SimTendonView | null {
+            let idx = tendonByName.get(name);
+            if (idx === undefined) {
+              const looked = mj.mj_name2id(model, mj.mjtObj.mjOBJ_TENDON.value, name);
+              if (looked >= 0) {
+                idx = looked;
+                tendonByName.set(name, looked);
+              }
+            }
+            if (idx === undefined) return null;
+            return { name, length: d.ten_length[idx] ?? 0, vel: d.ten_velocity[idx] ?? 0 };
+          },
+          setCtrl(actuatorName: string, value: number): boolean {
+            let idx = actuatorByName.get(actuatorName);
+            if (idx === undefined) {
+              const looked = mj.mj_name2id(model, mj.mjtObj.mjOBJ_ACTUATOR.value, actuatorName);
+              if (looked >= 0) {
+                idx = looked;
+                actuatorByName.set(actuatorName, looked);
+              }
+            }
+            if (idx === undefined) return false;
+            d.ctrl[idx] = value;
+            return true;
+          },
+          setEqActive(eqName: string, active: boolean): boolean {
+            let idx = eqByName.get(eqName);
+            if (idx === undefined) {
+              const looked = mj.mj_name2id(model, mj.mjtObj.mjOBJ_EQUALITY.value, eqName);
+              if (looked >= 0) {
+                idx = looked;
+                eqByName.set(eqName, looked);
+              }
+            }
+            if (idx === undefined) return false;
+            d.eq_active[idx] = active ? 1 : 0;
+            return true;
+          },
+          setGravity,
+          setWind,
+          restoreEnvironment() {
+            setGravity([...scene.gravity]);
+            setWind([...initialWind]);
+          },
+          applyBufferedWrenches(wrenches: readonly BufferedBodyWrench[], jointTorques: readonly BufferedJointTorque[]) {
+            const xfrc = d.xfrc_applied;
+            for (const w of wrenches) {
+              const o = w.mjBody * 6;
+              xfrc[o] = (xfrc[o] ?? 0) + w.forceN[0];
+              xfrc[o + 1] = (xfrc[o + 1] ?? 0) + w.forceN[1];
+              xfrc[o + 2] = (xfrc[o + 2] ?? 0) + w.forceN[2];
+              xfrc[o + 3] = (xfrc[o + 3] ?? 0) + w.torqueNm[0];
+              xfrc[o + 4] = (xfrc[o + 4] ?? 0) + w.torqueNm[1];
+              xfrc[o + 5] = (xfrc[o + 5] ?? 0) + w.torqueNm[2];
+            }
+            const qfrc = d.qfrc_applied;
+            for (const jt of jointTorques) {
+              qfrc[jt.dofAdr] = (qfrc[jt.dofAdr] ?? 0) + jt.effort;
+            }
+          },
+          snapshotSolvedContacts() {
+            const list: Array<{ bodyA: string; bodyB: string; forceN: number; pos: Vec3; normal: Vec3 }> = [];
+            forEachContact((c, idx) => {
+              const b1 = model.geom_bodyid[c.geom1]!;
+              const b2 = model.geom_bodyid[c.geom2]!;
+              mj.mj_contactForce(model, d, idx, force6Buf);
+              const forceN = Math.abs(force6Buf.GetView()[0]!);
+              const bodyA = b1 === 0 ? WORLD_FLOOR : (mjToId.get(b1) ?? `body_${b1}`);
+              const bodyB = b2 === 0 ? WORLD_FLOOR : (mjToId.get(b2) ?? `body_${b2}`);
+              list.push({
+                bodyA,
+                bodyB,
+                forceN,
+                pos: [c.pos[0] ?? 0, c.pos[1] ?? 0, c.pos[2] ?? 0],
+                normal: [c.frame[0] ?? 0, c.frame[1] ?? 0, c.frame[2] ?? 0],
+              });
+            });
+            return list;
+          },
+          snapshotQState() {
+            const qp = d.qpos;
+            const qv = d.qvel;
+            for (let i = 0; i < qposSnap!.length; i++) qposSnap![i] = qp[i]!;
+            for (let i = 0; i < qvelSnap!.length; i++) qvelSnap![i] = qv[i]!;
+          },
+          didQStateChange() {
+            for (let i = 0; i < qposSnap!.length; i++) if (d.qpos[i] !== qposSnap![i]) return true;
+            for (let i = 0; i < qvelSnap!.length; i++) if (d.qvel[i] !== qvelSnap![i]) return true;
+            return false;
+          },
+        },
+        scriptOpts,
+      )
+    : null;
+
+  function resetInternal(settleMs: number, poseId: string | null | undefined, skipScriptInit: boolean): PhysicsSnapshot {
     grabState = null;
     letGo();
     acting = steadied = null;
     followed = null;
     settleSurface();
+    setWind([...initialWind]);
     lastMotorStalled = false;
     peakContactForceN = 0;
     peakEffort = 0;
@@ -1994,10 +2395,26 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     mj.mj_step1(model, d);
     if (mindEdges()) mj.mj_step1(model, d);
     squeezed = squeezedNow();
-    if (settleMs > 0) step(Math.round(settleMs / (baseDt * 1000)));
+    if (settleMs > 0) {
+      const prevSuppress = suppressScriptStep;
+      suppressScriptStep = true;
+      try {
+        step(Math.round(settleMs / (baseDt * 1000)));
+      } finally {
+        suppressScriptStep = prevSuppress;
+      }
+    }
     hitN = 0;
     watches = readoutsFor(scene, null).flatMap(watch);
+    if (!skipScriptInit && scriptRuntime) {
+      scriptRuntime.resetAndInit();
+      if (scriptRuntime.consumeEqDirty()) mj.mj_step1(model, d);
+    }
     return snapshot();
+  }
+
+  function reset(settleMs = 0, poseId?: string | null): PhysicsSnapshot {
+    return resetInternal(settleMs, poseId, false);
   }
 
   const rests = new Map<string, Rest | null>();
@@ -2040,13 +2457,20 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     mj.mj_step1(model, d);
   }
 
-  /** Resets to `poseId` and runs exact pure-physics settling for `settleMs`, caching clean snapshots so repeated runs start byte-for-byte identically. */
+  /** Resets to `poseId` and runs exact pure-physics settling for `settleMs`, caching clean snapshots for unscripted scenes so repeated runs start byte-for-byte identically. */
   function settleStart(poseId: string, settleMs: number): { diverged: boolean; initPens: InitialPenetration[] } {
     reset(0, poseId);
     const id = activePoseId;
     const initPens = posePenetrations[id] ?? detectInitialPenetrations();
     const settleTicks = settleMs > 0 ? ticksOf(settleMs) : 0;
     if (settleTicks <= 0) return { diverged: false, initPens };
+    // Bypass cached physics snapshots when a script is active so script state advances identically on every trial.
+    if (scriptRuntime) {
+      step(settleTicks);
+      hitN = 0;
+      const diverged = resetCount > 0 || hasNonFiniteState() || peakContactForceN > 1e6;
+      return { diverged, initPens };
+    }
     const key = `${id}:${settleTicks}`;
     const cached = settledCache.get(key);
     if (cached) {
@@ -2074,6 +2498,7 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
   function restIn(poseId: string): PhysicsSnapshot {
     reset(0, poseId);
+    if (scriptRuntime) return snapshot();
     const id = activePoseId;
     const lies = () => restTicks * baseDt * 1000 > REST.ms;
     if (!rests.has(id)) {
@@ -2098,14 +2523,14 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
   // Independently validate CAD rest pose AND every declared spawn pose for frame-0 overlaps.
   const posePenetrations: Record<string, InitialPenetration[]> = {};
   let marks: Array<{ trial: string; mjBody: number; localMm: Vec3 }> = [];
-  reset(0, "cad");
+  resetInternal(0, "cad", true);
   posePenetrations.cad = detectInitialPenetrations();
   marks = [...scene.trials.flatMap(markOf), ...dragMark()];
   for (const sp of scene.spawnPoses) {
-    reset(0, sp.id);
+    resetInternal(0, sp.id, true);
     posePenetrations[sp.id] = detectInitialPenetrations();
   }
-  reset(0, defaultPoseId);
+  resetInternal(0, defaultPoseId, false);
   const initialPenetrations = posePenetrations[activePoseId] ?? posePenetrations.cad ?? [];
 
   function comMm(mjBody: number): Vec3 {
@@ -3226,7 +3651,16 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
 
   /** Whether anything is being done to the part, or its surface is on its way. */
   function underway(): boolean {
-    return !!(acting || grabState || pulseState || jointDriveState || motorDriveState || servoState || (surface && (surface.shake || surface.leanDeg !== surface.goalDeg)));
+    return !!(
+      acting ||
+      grabState ||
+      pulseState ||
+      jointDriveState ||
+      motorDriveState ||
+      servoState ||
+      (surface && (surface.shake || surface.leanDeg !== surface.goalDeg)) ||
+      (scriptRuntime && !suppressScriptStep && (scriptRuntime.hadActuation() || hasNonZeroCtrl()))
+    );
   }
 
   /** Where the frame of a body as it is built, of a prop, or of the surface is in the room now. */
@@ -3659,6 +4093,24 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
       }
     }
 
+    if (scriptRuntime && (scriptRuntime.hadIntervention() || scriptRuntime.error)) {
+      const parts: string[] = [];
+      if (scriptRuntime.peakScriptForceN > 0) parts.push(`peak force ${scriptRuntime.peakScriptForceN.toFixed(2)} N`);
+      if (scriptRuntime.peakScriptTorqueNm > 0) parts.push(`peak torque ${scriptRuntime.peakScriptTorqueNm.toFixed(3)} N·m`);
+      if (scriptRuntime.peakActuatorForceN > 0) parts.push(`actuator force ${scriptRuntime.peakActuatorForceN.toFixed(2)} N`);
+      if (scriptRuntime.peakActuatorTorqueNm > 0) parts.push(`actuator torque ${scriptRuntime.peakActuatorTorqueNm.toFixed(3)} N·m`);
+      if (scriptRuntime.gravityOverride) {
+        parts.push(`gravity override [${scriptRuntime.gravityOverride.map((v) => v.toFixed(2)).join(", ")}] m/s^2`);
+      }
+      if (scriptRuntime.windOverride) {
+        parts.push(`wind override [${scriptRuntime.windOverride.map((v) => v.toFixed(2)).join(", ")}] m/s`);
+      }
+      if (scriptRuntime.eqToggled.length > 0) parts.push(`equalities toggled: ${scriptRuntime.eqToggled.join(", ")}`);
+      if (scriptRuntime.teleported) parts.push("qpos/qvel mutated directly");
+      if (scriptRuntime.error) parts.push(`script error: ${scriptRuntime.error}`);
+      notes.push(`Active script "${scene.script?.name ?? "sim.js"}" intervened during trial (${parts.join("; ")})`);
+    }
+
     const safeRound = (v: number, scale: number) => (Number.isFinite(v) ? Math.round(v * scale) / scale : 0);
     const report: Omit<PhysicsTrialReport, "said"> = {
       id: tr.id,
@@ -3698,7 +4150,221 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     return { ...report, said };
   }
 
+  function setScriptInput(id: string, value: number | boolean) {
+    if (!scriptRuntime) return;
+    scriptRuntime.setInput(id, value);
+    restTicks = 0;
+  }
+
+  function scriptCheckNames(): string[] {
+    if (!scriptRuntime || scriptRuntime.compileError) return [];
+    return scriptRuntime.getCheckNames();
+  }
+
+  function runScriptChecks(name?: string, onProgress?: (report: ScriptCheckReport) => void): ScriptCheckReport[] {
+    if (!scene.script || !scriptRuntime) return [];
+    if (scriptRuntime.compileError) {
+      const rep: ScriptCheckReport = {
+        name: scene.script.name,
+        passed: false,
+        durationMs: 0,
+        readouts: {},
+        peakScriptForceN: 0,
+        peakScriptTorqueNm: 0,
+        teleported: false,
+        diverged: false,
+        error: scriptRuntime.compileError,
+        notes: [scriptRuntime.compileError],
+      };
+      onProgress?.(rep);
+      return [rep];
+    }
+
+    const declaredChecks = scriptRuntime.getChecks();
+    let indices = declaredChecks.map((_, idx) => idx);
+    if (name !== undefined && name !== "") {
+      const exact = indices.filter((idx) => declaredChecks[idx]?.name === name);
+      indices = exact.length ? exact : indices.filter((idx) => declaredChecks[idx]?.name?.toLowerCase() === name.toLowerCase());
+      if (indices.length === 0) return [];
+    }
+
+    const reports: ScriptCheckReport[] = [];
+    for (const idx of indices) {
+      const specMeta = declaredChecks[idx];
+      const checkName = String(specMeta?.name ?? `check_${idx + 1}`);
+      const durationMs = Math.max(0, Number.isFinite(specMeta?.durationMs) ? Number(specMeta!.durationMs) : 2000);
+      const settleMs = Math.max(0, Number.isFinite(specMeta?.settleMs) ? Number(specMeta!.settleMs) : 0);
+      const poseRef = specMeta?.pose ?? defaultPoseId;
+      const notes: string[] = [];
+
+      const poseResolved = resolvePose(poseRef);
+      if (!poseResolved.found) {
+        const err = `Unknown spawn pose "${poseRef}"`;
+        const rep: ScriptCheckReport = {
+          name: checkName,
+          passed: false,
+          durationMs,
+          readouts: {},
+          peakScriptForceN: 0,
+          peakScriptTorqueNm: 0,
+          teleported: false,
+          diverged: false,
+          error: err,
+          notes: [err],
+        };
+        onProgress?.(rep);
+        reports.push(rep);
+        continue;
+      }
+
+      // Fresh pure-physics settle, followed by clean module re-instantiation + init(w).
+      reset(settleMs, poseResolved.id);
+      const liveSpec = scriptRuntime.getCheckAt(idx) ?? specMeta;
+      let diverged = resetCount > 0 || hasNonFiniteState() || peakContactForceN > 1e6;
+      if (diverged) {
+        notes.push(
+          resetCount > 0
+            ? `Simulation diverged during settle (${resetCount} MuJoCo auto-reset${resetCount === 1 ? "" : "s"})`
+            : "Simulation diverged during settle",
+        );
+      }
+
+      let errMsg: string | undefined = scriptRuntime.error ?? undefined;
+      if (errMsg) notes.push(errMsg);
+
+      if (!diverged && !errMsg && liveSpec?.inputs) {
+        for (const [k, v] of Object.entries(liveSpec.inputs)) {
+          setScriptInput(k, v);
+        }
+      }
+
+      const schedule = (liveSpec?.schedule ?? [])
+        .filter((ev) => ev && Number.isFinite(ev.atMs) && ev.atMs >= 0)
+        .map((ev) => ({ tick: Math.round(ev.atMs / (baseDt * 1000)), ev }))
+        .sort((a, b) => a.tick - b.tick);
+
+      const readoutStats: Record<string, { min: number; max: number; last: number }> = {};
+      const recordStats = () => {
+        for (const r of scriptRuntime.getReadouts()) {
+          const cur = readoutStats[r.id];
+          if (!cur) readoutStats[r.id] = { min: r.value, max: r.value, last: r.value };
+          else {
+            if (r.value < cur.min) cur.min = r.value;
+            if (r.value > cur.max) cur.max = r.value;
+            cur.last = r.value;
+          }
+        }
+      };
+      recordStats();
+
+      const totalTicks = Math.round(durationMs / (baseDt * 1000));
+      let nextEv = 0;
+      for (let t = 0; !diverged && !errMsg && t < totalTicks; t++) {
+        if (nextEv < schedule.length && schedule[nextEv]!.tick <= t) {
+          scriptRuntime.beginTick();
+          while (nextEv < schedule.length && schedule[nextEv]!.tick <= t) {
+            const { ev } = schedule[nextEv++]!;
+            if (ev.inputs) {
+              for (const [k, v] of Object.entries(ev.inputs)) setScriptInput(k, v);
+            }
+            if (ev.hasRun) {
+              try {
+                scriptRuntime.runScheduleEvent(idx, ev.scheduleIndex);
+              } catch (e) {
+                errMsg = e instanceof Error ? e.message : String(e);
+                notes.push(errMsg);
+                break;
+              }
+            }
+          }
+        }
+        if (errMsg) {
+          scriptRuntime.endTick();
+          break;
+        }
+
+        step(1);
+        recordStats();
+
+        if (scriptRuntime.error) {
+          errMsg = scriptRuntime.error;
+          notes.push(errMsg);
+          break;
+        }
+        if (resetCount > 0 || hasNonFiniteState() || peakContactForceN > 1e6) {
+          diverged = true;
+          notes.push(
+            resetCount > 0
+              ? `Simulation diverged (${resetCount} MuJoCo auto-reset${resetCount === 1 ? "" : "s"})`
+              : `Simulation diverged (peak contact force ${Number.isFinite(peakContactForceN) ? `${peakContactForceN.toFixed(1)} N` : "non-finite"})`,
+          );
+          break;
+        }
+      }
+
+      const finalSnap = snapshot();
+      const readoutsObj: Record<string, { label: string; value: number; unit: string }> = {};
+      for (const r of scriptRuntime.getReadouts()) {
+        readoutsObj[r.id] = { label: r.label, value: r.value, unit: r.unit };
+      }
+
+      let teleported = scriptRuntime.teleported;
+      let passed = !diverged && !errMsg && !teleported;
+      if (passed && (liveSpec?.hasCheck || liveSpec?.invalidCheck)) {
+        const outcome = scriptRuntime.evaluateCheck(idx, {
+          t: d.time,
+          durationMs,
+          readouts: readoutsObj,
+          readoutStats,
+          bodies: finalSnap.bodies,
+          joints: finalSnap.joints,
+          peakScriptForceN: scriptRuntime.peakScriptForceN,
+          peakScriptTorqueNm: scriptRuntime.peakScriptTorqueNm,
+          peakActuatorForceN: scriptRuntime.peakActuatorForceN,
+          peakActuatorTorqueNm: scriptRuntime.peakActuatorTorqueNm,
+          peakContactForceN,
+          teleported,
+          diverged,
+        });
+        passed = outcome.passed;
+        if (outcome.error) errMsg = outcome.error;
+        for (const n of outcome.notes) notes.push(n);
+        if (scriptRuntime.teleported) {
+          teleported = true;
+          passed = false;
+        }
+      }
+
+      if (teleported) {
+        notes.push("Simulation state (qpos/qvel) was mutated outside MuJoCo physics");
+      }
+
+      const safeRound = (v: number, scale: number) => (Number.isFinite(v) ? Math.round(v * scale) / scale : 0);
+      const report: ScriptCheckReport = {
+        name: checkName,
+        passed,
+        durationMs,
+        readouts: readoutsObj,
+        peakScriptForceN: safeRound(scriptRuntime.peakScriptForceN, 1000),
+        peakScriptTorqueNm: safeRound(scriptRuntime.peakScriptTorqueNm, 10000),
+        ...(scriptRuntime.peakActuatorForceN > 0 ? { peakActuatorForceN: safeRound(scriptRuntime.peakActuatorForceN, 1000) } : {}),
+        ...(scriptRuntime.peakActuatorTorqueNm > 0 ? { peakActuatorTorqueNm: safeRound(scriptRuntime.peakActuatorTorqueNm, 10000) } : {}),
+        ...(scriptRuntime.gravityOverride ? { gravityOverride: scriptRuntime.gravityOverride } : {}),
+        ...(scriptRuntime.windOverride ? { windOverride: scriptRuntime.windOverride } : {}),
+        ...(scriptRuntime.eqToggled.length > 0 ? { eqToggled: scriptRuntime.eqToggled } : {}),
+        teleported,
+        diverged,
+        ...(errMsg ? { error: errMsg } : {}),
+        notes,
+      };
+      onProgress?.(report);
+      reports.push(report);
+    }
+    return reports;
+  }
+
   function close() {
+    scriptRuntime?.dispose();
     jacpBuf.delete();
     jacrBuf.delete();
     force6Buf.delete();
@@ -3729,6 +4395,9 @@ export function createPhysicsSim(mj: MainModule, scene: CompiledPhysicsScene): P
     act,
     leanTo,
     runTrial,
+    setScriptInput,
+    scriptCheckNames,
+    runScriptChecks,
     close,
   };
 }

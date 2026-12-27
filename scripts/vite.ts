@@ -266,9 +266,13 @@ function serverBundle(app: string): Plugin {
         },
       });
 
-      // The physics solver's threads are started from a file of their own, and MuJoCo looks for its program beside it.
+      // The physics solver's threads are started from a file of their own, and MuJoCo + QuickJS look for their WASM binaries beside it.
       const results = [await bundled("server.ts", "index.mjs"), await bundled("cad/physics/headless.ts", "headless.mjs")];
       cpSync(fileURLToPath(import.meta.resolve("@mujoco/mujoco/mujoco.wasm")), join(serverDir, "mujoco.wasm"));
+      cpSync(
+        fileURLToPath(import.meta.resolve("@jitl/quickjs-ng-wasmfile-release-sync/wasm")),
+        join(serverDir, "emscripten-module.wasm"),
+      );
 
       const serverPackages = new Set<string>();
       for (const chunk of results.flatMap((r) => r.output)) {

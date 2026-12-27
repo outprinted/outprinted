@@ -1,5 +1,6 @@
 import type { Session } from "../../document/session";
 import { getBlob } from "../../store/blobs";
+import { projectFile } from "../../store/project";
 import { type Made, madeOf } from "../build123d/poses";
 import { solidsOf } from "../making/shape";
 import { readMesh } from "../mesh/meshbin";
@@ -10,7 +11,7 @@ import { convexPieces, FINE, type Solid } from "./decompose";
 import { handleOf } from "./handle";
 import { aggregateSolidInertia, eulerDegToQuat } from "./inertia";
 import { placeOf } from "./layout";
-import { applyMassOverrides, compileMjcf } from "./mjcf";
+import { applyMassOverrides, compileMjcf, validateMjcfFragment } from "./mjcf";
 import { goesWith } from "./mounted";
 import { overlapsAtStart } from "./nodeRunner";
 import { settingFor, wallBehind } from "./place";
@@ -19,12 +20,19 @@ import type {
   CollisionPrimitive,
   CompiledBody,
   CompiledPhysicsScene,
+  CompiledScript,
+  DeclaredActuator,
   DeclaredCoupling,
   DeclaredJoint,
+  DeclaredMjcfFragment,
   DeclaredPhysics,
   DeclaredProp,
   DeclaredRigidBody,
+  DeclaredSensor,
+  DeclaredSite,
   DeclaredSpawnPose,
+  DeclaredTendon,
+  PropMesh,
   Vec3,
 } from "./types";
 
@@ -38,6 +46,8 @@ import type {
 const DEFAULT_FRICTION: [number, number, number] = [0.5, 0.001, 0.0001];
 const DEFAULT_GRAVITY: Vec3 = [0, 0, -9.81];
 const TIMESTEP = 0.001;
+/** Matches src/shared/reaches.ts and src/shared/published.ts so only scanned text JS/TS files can be loaded as sim scripts. */
+const SCRIPT_EXT = /\.(?:m?js|cjs|ts)$/i;
 /** How far under what hangs on a wall the console below it stands, mm: what drops from a hook lands on it, in sight. */
 const UNDER_A_WALL = 240;
 
@@ -125,6 +135,54 @@ function boxRound(meta: DeclaredPhysics, solids: readonly number[]): CompiledBod
 /** What is fixed on the floor its program gives is no less there than what is loose on it. */
 const standsOn = (box: CompiledBody["boxMm"], floorZ: number | undefined) => !!box && floorZ !== undefined && Math.abs(box[2] - floorZ) < 1;
 
+function decodePropMesh(mesh: PropMesh): { verts: Float32Array; faces: Uint32Array } {
+  const vb = Buffer.from(mesh.vertsB64, "base64");
+  const fb = Buffer.from(mesh.facesB64, "base64");
+  const vCopy = vb.buffer.slice(vb.byteOffset, vb.byteOffset + vb.byteLength);
+  const fCopy = fb.buffer.slice(fb.byteOffset, fb.byteOffset + fb.byteLength);
+  return {
+    verts: new Float32Array(vCopy, 0, mesh.vertCount * 3),
+    faces: new Uint32Array(fCopy, 0, mesh.triCount * 3),
+  };
+}
+
+/** Exact vertical extents (mm) below and above a prop's origin given its XYZ Euler orientation. */
+function propZExtentsMm(p: DeclaredProp): { below: number; above: number } {
+  if (p.kind === "mesh") {
+    const hasRot = Boolean(p.eulerDeg[0] || p.eulerDeg[1] || p.eulerDeg[2]);
+    if (!hasRot) {
+      if (p.boxMm) return { below: -p.boxMm[2], above: p.boxMm[5] };
+      const hz = p.size[2] ?? 10;
+      return { below: hz, above: hz };
+    }
+    const [w, x, y, z] = eulerDegToQuat(p.eulerDeg);
+    const r20 = 2 * (x * z - w * y);
+    const r21 = 2 * (y * z + w * x);
+    const r22 = 1 - 2 * (x * x + y * y);
+    if (p.mesh) {
+      const { verts } = decodePropMesh(p.mesh);
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < verts.length; i += 3) {
+        const vz = r20 * verts[i]! + r21 * verts[i + 1]! + r22 * verts[i + 2]!;
+        if (vz < minZ) minZ = vz;
+        if (vz > maxZ) maxZ = vz;
+      }
+      if (Number.isFinite(minZ) && Number.isFinite(maxZ)) return { below: -minZ, above: maxZ };
+    }
+    if (p.boxMm) {
+      const [x0, y0, z0, x1, y1, z1] = p.boxMm;
+      const minZ = (r20 >= 0 ? r20 * x0 : r20 * x1) + (r21 >= 0 ? r21 * y0 : r21 * y1) + (r22 >= 0 ? r22 * z0 : r22 * z1);
+      const maxZ = (r20 >= 0 ? r20 * x1 : r20 * x0) + (r21 >= 0 ? r21 * y1 : r21 * y0) + (r22 >= 0 ? r22 * z1 : r22 * z0);
+      return { below: -minZ, above: maxZ };
+    }
+    const hz = Math.abs(r20) * (p.size[0] ?? 10) + Math.abs(r21) * (p.size[1] ?? 10) + Math.abs(r22) * (p.size[2] ?? 10);
+    return { below: hz, above: hz };
+  }
+  const hz = propHalfExtentZMm(p);
+  return { below: hz, above: hz };
+}
+
 /** Exact vertical half-extent (mm) of a prop primitive given its XYZ Euler orientation. */
 function propHalfExtentZMm(p: DeclaredProp): number {
   if (p.kind === "sphere") return p.size[0] ?? 5;
@@ -134,7 +192,7 @@ function propHalfExtentZMm(p: DeclaredProp): number {
   const r20 = Math.abs(2 * (x * z - w * y));
   const r21 = Math.abs(2 * (y * z + w * x));
   const r22 = Math.abs(1 - 2 * (x * x + y * y));
-  if (p.kind === "box") {
+  if (p.kind === "box" || p.kind === "mesh") {
     return r20 * (p.size[0] ?? 10) + r21 * (p.size[1] ?? 10) + r22 * (p.size[2] ?? 10);
   }
   const rad = p.size[0] ?? 5;
@@ -148,11 +206,11 @@ function propHalfExtentZMm(p: DeclaredProp): number {
 
 /** `props` with those marked that stand on the floor, or on others that do: they are beside the part, and not what it is given to hold. */
 function beside(props: DeclaredProp[], floorZ: number): DeclaredProp[] {
-  const half = (p: DeclaredProp) => (p.kind === "box" ? Math.min(p.size[0]!, p.size[1]!) : p.size[0]!);
+  const half = (p: DeclaredProp) => (p.kind === "box" || p.kind === "mesh" ? Math.min(p.size[0] ?? 10, p.size[1] ?? 10) : (p.size[0] ?? 10));
   const stand = new Set<DeclaredProp>();
   for (const p of [...props].sort((a, b) => a.pos[2] - b.pos[2])) {
-    const foot = p.pos[2] - propHalfExtentZMm(p);
-    const under = (q: DeclaredProp) => Math.abs(q.pos[2] + propHalfExtentZMm(q) - foot) < 1 && Math.hypot(p.pos[0] - q.pos[0], p.pos[1] - q.pos[1]) < half(p) + half(q);
+    const foot = p.pos[2] - propZExtentsMm(p).below;
+    const under = (q: DeclaredProp) => Math.abs(q.pos[2] + propZExtentsMm(q).above - foot) < 1 && Math.hypot(p.pos[0] - q.pos[0], p.pos[1] - q.pos[1]) < half(p) + half(q);
     if (foot < floorZ + 0.4 || [...stand].some(under)) stand.add(p);
   }
   return props.map((p) => (stand.has(p) ? { ...p, standing: true } : p));
@@ -191,7 +249,7 @@ function estimateMinFeatureThicknessMm(
     }
   }
   for (const p of props) {
-    if (p.kind === "box") {
+    if (p.kind === "box" || p.kind === "mesh") {
       minT = Math.min(minT, (p.size[0] ?? 10) * 2, (p.size[1] ?? 10) * 2, (p.size[2] ?? 10) * 2);
     } else if (p.kind === "cylinder" || p.kind === "capsule") {
       minT = Math.min(minT, (p.size[0] ?? 5) * 2, (p.size[1] ?? 20) * 2);
@@ -365,7 +423,40 @@ export async function compilePhysicsScene(
     }
   });
 
-  const jobResults = await convexPieces(jobs.map((j) => j.solid));
+  const propJobs: Array<{ propIdx: number; solid: Solid }> = [];
+  declaredProps.forEach((p, pIdx) => {
+    if (p.kind !== "mesh" || !p.mesh) return;
+    const tri = decodePropMesh(p.mesh);
+    if (tri.faces.length < 12 || tri.verts.length < 12) {
+      warnings.push(`Prop "${p.label}" mesh has no triangles for collision.`);
+      return;
+    }
+    propJobs.push({
+      propIdx: pIdx,
+      solid: { ...tri, name: p.id, threshold: FINE, most: p.collision === "coacd" ? 32 : 1 },
+    });
+  });
+
+  const allJobResults = await convexPieces([...jobs.map((j) => j.solid), ...propJobs.map((j) => j.solid)]);
+  const jobResults = allJobResults.slice(0, jobs.length);
+  const propJobResults = allJobResults.slice(jobs.length);
+
+  const hullsByProp = new Map<number, CollisionHull[]>();
+  propJobs.forEach((job, i) => {
+    const res = propJobResults[i]!;
+    const prop = declaredProps[job.propIdx]!;
+    if (res.closed && prop.collision === "coacd") {
+      warnings.push(`Prop "${prop.label}" is met as one closed shape: its CoACD decomposition timed out.`);
+    }
+    hullsByProp.set(
+      job.propIdx,
+      res.hulls.map((h, k) => ({ ...h, name: `${prop.id}_h${k}` })),
+    );
+  });
+  const enrichedProps: DeclaredProp[] = declaredProps.map((p, i) => {
+    const hulls = hullsByProp.get(i);
+    return hulls ? { ...p, hulls } : p;
+  });
 
   const hullsByBody = new Map<number, CollisionHull[]>();
   const volRatiosByBody = new Map<number, number[]>();
@@ -425,7 +516,7 @@ export async function compilePhysicsScene(
   });
 
   const bodyById = new Map(compiledBodies.map((b) => [b.id, b]));
-  const propById = new Map(declaredProps.map((p) => [p.id, p]));
+  const propById = new Map(enrichedProps.map((p) => [p.id, p]));
   const validatedSpawns: DeclaredSpawnPose[] = spawnPoses.map((sp) => {
     const invalidTargets = [...(sp.invalidTargets ?? [])];
     for (const bid of Object.keys(sp.poses)) {
@@ -462,16 +553,172 @@ export async function compilePhysicsScene(
     for (const b of compiledBodies) {
       if (b.boxMm && b.boxMm[2] < minAll) minAll = b.boxMm[2];
     }
-    for (const p of declaredProps) {
+    for (const p of enrichedProps) {
       if (p.standing) continue;
-      const hz = propHalfExtentZMm(p);
-      if (p.pos[2] - hz < minAll) minAll = p.pos[2] - hz;
+      const below = propZExtentsMm(p).below;
+      if (p.pos[2] - below < minAll) minAll = p.pos[2] - below;
     }
     if (!Number.isFinite(minAll)) minAll = 0;
     const hasFixed = compiledBodies.some((b) => b.fixed);
     floorZ = hasFixed ? minAll - (setting === "wall" ? UNDER_A_WALL : 120) : minAll;
   }
-  const props = beside(declaredProps.map(({ standing, ...p }): DeclaredProp => (standing ? { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + floorZ] } : p)), floorZ);
+  const props = beside(enrichedProps.map(({ standing, ...p }): DeclaredProp => (standing ? { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + floorZ] } : p)), floorZ);
+
+  // Validate declared sites, tendons, actuators, sensors, and raw MJCF fragments.
+  const sites: DeclaredSite[] = [];
+  const siteByName = new Map<string, DeclaredSite>();
+  for (const site of meta.sites ?? []) {
+    if (siteByName.has(site.name)) {
+      const msg = `Duplicate site name "${site.name}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    if (site.body !== null && !bodyById.has(site.body) && !propById.has(site.body)) {
+      const msg = `Site "${site.name}" references unknown body "${site.body}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    sites.push(site);
+    siteByName.set(site.name, site);
+  }
+
+  const tendons: DeclaredTendon[] = [];
+  const tendonByName = new Map<string, DeclaredTendon>();
+  for (const t of meta.tendons ?? []) {
+    if (tendonByName.has(t.name)) {
+      const msg = `Duplicate tendon name "${t.name}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    const missing = t.sites.filter((sn) => !siteByName.has(sn));
+    if (t.sites.length < 2 || missing.length > 0) {
+      const msg =
+        t.sites.length < 2
+          ? `Tendon "${t.name}" needs at least 2 sites`
+          : `Tendon "${t.name}" references unknown site(s): ${missing.join(", ")}`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    tendons.push(t);
+    tendonByName.set(t.name, t);
+  }
+
+  const actuators: DeclaredActuator[] = [];
+  const seenActuators = new Set<string>();
+  for (const a of meta.actuators ?? []) {
+    if (seenActuators.has(a.name)) {
+      const msg = `Duplicate actuator name "${a.name}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    const okTarget = a.targetKind === "tendon" ? tendonByName.has(a.target) : jointById.has(a.target);
+    if (!okTarget) {
+      const msg = `Actuator "${a.name}" targets unknown ${a.targetKind} "${a.target}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    seenActuators.add(a.name);
+    actuators.push(a);
+  }
+
+  const sensors: DeclaredSensor[] = [];
+  const seenSensors = new Set<string>();
+  for (const sn of meta.sensors ?? []) {
+    if (seenSensors.has(sn.name)) {
+      const msg = `Duplicate sensor name "${sn.name}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    let okTarget = false;
+    if (
+      sn.kind === "touch" ||
+      sn.kind === "force" ||
+      sn.kind === "torque" ||
+      sn.kind === "velocimeter" ||
+      sn.kind === "gyro" ||
+      sn.kind === "accelerometer"
+    ) {
+      okTarget = siteByName.has(sn.target);
+    } else if (sn.kind === "framepos" || sn.kind === "framequat") {
+      okTarget = siteByName.has(sn.target) || bodyById.has(sn.target) || propById.has(sn.target);
+    } else if (sn.kind === "jointpos" || sn.kind === "jointvel") {
+      okTarget = jointById.has(sn.target);
+    } else if (sn.kind === "tendonlen") {
+      okTarget = tendonByName.has(sn.target);
+    }
+    if (!okTarget) {
+      const msg = `Sensor "${sn.name}" (${sn.kind}) targets unknown "${sn.target}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    seenSensors.add(sn.name);
+    sensors.push(sn);
+  }
+
+  const mjcfFragments: DeclaredMjcfFragment[] = [];
+  for (const frag of meta.mjcfFragments ?? []) {
+    try {
+      validateMjcfFragment(frag.xml, frag.inside);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    if (frag.inside !== null && frag.inside !== "worldbody" && !bodyById.has(frag.inside) && !propById.has(frag.inside)) {
+      const msg = `mjcf() fragment targets unknown body "${frag.inside}"`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+      continue;
+    }
+    mjcfFragments.push(frag);
+  }
+
+  // Load explicit physics_scene(script=...) file or auto-detect optional `sim.js` in the project's files.
+  const filesId = shown.filesId ?? s.filesId;
+  let script: CompiledScript | undefined;
+  const declaredScript = meta.scene?.script;
+  if (declaredScript !== undefined) {
+    const cleanPath = declaredScript.trim();
+    if (
+      !cleanPath ||
+      cleanPath.startsWith("/") ||
+      cleanPath.includes("\\") ||
+      cleanPath.includes(":") ||
+      cleanPath.includes("\0") ||
+      cleanPath.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+    ) {
+      const msg = `physics_scene(script=${JSON.stringify(declaredScript)}): script must be a safe relative path`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+    } else if (!SCRIPT_EXT.test(cleanPath)) {
+      const msg = `physics_scene(script=${JSON.stringify(declaredScript)}): script must end with .js, .mjs, .cjs, or .ts`;
+      validationErrors.push(msg);
+      warnings.push(msg);
+    } else {
+      const bytes = await projectFile(filesId, cleanPath);
+      if (!bytes) {
+        const msg = `physics_scene(script=${JSON.stringify(cleanPath)}): file "${cleanPath}" not found in project files`;
+        validationErrors.push(msg);
+        warnings.push(msg);
+      } else {
+        script = { name: cleanPath, source: new TextDecoder().decode(bytes) };
+      }
+    }
+  } else if (filesId) {
+    const bytes = await projectFile(filesId, "sim.js");
+    if (bytes) {
+      script = { name: "sim.js", source: new TextDecoder().decode(bytes) };
+    }
+  }
   const mountedOn = new Set((compiledBodies.some((b) => b.fixed) ? compiledBodies.filter((b) => b.fixed) : compiledBodies).flatMap((b) => b.solids));
   const trials = meta.trials?.length ? meta.trials : workedOutTrials({ bodies: compiledBodies, joints, couplings, floorZ });
   const stands = { bodies: compiledBodies, joints, props, spawnPoses: validatedSpawns, trials, floorZ, setting };
@@ -510,6 +757,11 @@ export async function compilePhysicsScene(
     couplings,
     pairs,
     props,
+    ...(sites.length ? { sites } : {}),
+    ...(tendons.length ? { tendons } : {}),
+    ...(actuators.length ? { actuators } : {}),
+    ...(sensors.length ? { sensors } : {}),
+    ...(mjcfFragments.length ? { mjcfFragments } : {}),
     setting,
     ...place,
   });
@@ -530,6 +782,12 @@ export async function compilePhysicsScene(
     couplings,
     pairs,
     props,
+    ...(sites.length ? { sites } : {}),
+    ...(tendons.length ? { tendons } : {}),
+    ...(actuators.length ? { actuators } : {}),
+    ...(sensors.length ? { sensors } : {}),
+    ...(mjcfFragments.length ? { mjcfFragments } : {}),
+    ...(script ? { script } : {}),
     trials,
     spawnPoses: validatedSpawns,
     setting,

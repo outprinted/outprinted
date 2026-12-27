@@ -1,5 +1,8 @@
+import quickjsWasmUrl from "@jitl/quickjs-ng-wasmfile-release-sync/wasm?url";
 import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import wasmUrl from "@mujoco/mujoco/mujoco.wasm?url";
+import type { QuickJSWASMModule } from "quickjs-emscripten-core";
+import { loadQuickJs } from "../../../cad/physics/script";
 import { createPhysicsSim, type PhysicsSim, type PhysicsSnapshot } from "../../../cad/physics/sim";
 import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, Vec3 } from "../../../cad/physics/types";
 
@@ -23,9 +26,11 @@ export type PhysicsWorkerIn =
   | { type: "levelGrab"; buildId: string }
   | { type: "syncGrabTarget"; buildId: string }
   | { type: "releaseGrab"; buildId: string }
+  | { type: "scriptInput"; buildId: string; id: string; value: number | boolean }
   | { type: "check"; buildId: string; trial: DeclaredTrial };
 
 export type PhysicsWorkerOut =
+  | { type: "loaded"; buildId: string }
   | {
       type: "ready";
       buildId: string;
@@ -40,6 +45,7 @@ export type PhysicsWorkerOut =
   | { type: "error"; buildId: string; message: string };
 
 let mjPromise: Promise<MainModule> | null = null;
+let qjsPromise: Promise<QuickJSWASMModule> | null = null;
 let sim: PhysicsSim | null = null;
 let activeBuild = "";
 
@@ -48,15 +54,25 @@ function ensureMj(): Promise<MainModule> {
   return mjPromise;
 }
 
+function ensureQuickJs(): Promise<QuickJSWASMModule> {
+  qjsPromise ??= loadQuickJs(quickjsWasmUrl);
+  return qjsPromise;
+}
+
 const post = (msg: PhysicsWorkerOut) => self.postMessage(msg);
 
 async function init(msg: Extract<PhysicsWorkerIn, { type: "init" }>) {
   sim?.close();
   sim = null;
   activeBuild = msg.buildId;
-  const mj = await ensureMj();
+  const [mj, qjs] = await Promise.all([
+    ensureMj(),
+    msg.scene.script ? ensureQuickJs() : Promise.resolve(undefined),
+  ]);
   if (activeBuild !== msg.buildId) return;
-  sim = createPhysicsSim(mj, msg.scene);
+  // Notify the page that WASM binaries finished downloading so its script watchdog only measures script execution.
+  post({ type: "loaded", buildId: msg.buildId });
+  sim = createPhysicsSim(mj, msg.scene, qjs);
   // Nothing settles as it is first looked at.
   const snapshot = sim.rest(msg.poseId ?? undefined);
   post({ type: "ready", buildId: msg.buildId, initialPenetrations: sim.posePenetrations[snapshot.activePoseId] ?? sim.initialPenetrations, posePenetrations: { ...sim.posePenetrations }, snapshot });
@@ -93,6 +109,9 @@ function run(sim: PhysicsSim, msg: Exclude<PhysicsWorkerIn, { type: "init" }>) {
       return frame(sim.snapshot());
     case "releaseGrab":
       sim.releaseGrab();
+      return frame(sim.snapshot());
+    case "scriptInput":
+      sim.setScriptInput(msg.id, msg.value);
       return frame(sim.snapshot());
     case "check":
       return post({ type: "checked", buildId: activeBuild, report: sim.runTrial(msg.trial) });

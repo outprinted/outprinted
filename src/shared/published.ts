@@ -183,12 +183,13 @@ export function readPublishedPart(text: string): PublishedPart | undefined {
 /**
  * Files a shared program never carries: compiled code and native libraries,
  * which Python runs as it finds them beside main.py, and which no one can
- * read first. Its Python is text, for the same reason.
+ * read first. Python and simulation script files must be UTF-8 text (never
+ * base64-encoded), for the same reason.
  */
 export const UNSHARED = /\.(pyc|pyo|pyd|so|dll|dylib)$/i;
-export const PYTHON = /\.pyi?$/i;
+export const PYTHON = /\.(?:pyi?|m?js|cjs|ts)$/i;
 
-/** program.json read and checked: its files, each at a safe relative path, its Python as text and nothing compiled; undefined where it is anything else. */
+/** program.json read and checked: its files, each at a safe relative path, its Python/JS scripts as text and nothing compiled; undefined where it is anything else. */
 export function readPublishedProgram(text: string): PublishedProgram | undefined {
   let program: Partial<PublishedProgram>;
   try {

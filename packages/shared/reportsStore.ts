@@ -2,8 +2,8 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type Filed, type Report, REPORT_KINDS, type ReportAuthor, type ReportMeta, type ReportOutcome } from "./report";
-import { newIds, postReport, scrubbed, scrubbedBody, withdrawSent } from "./reporting";
+import { type Filed, type Report, REPORT_KINDS, type ReportAuthor, type ReportGithubLinks, type ReportMeta, type ReportOutcome, type ReportPreview } from "./report";
+import { githubIssuesUrl, githubIssueUrl, newIds, postReport, scrubbed, scrubbedBody, withdrawSent } from "./reporting";
 
 /**
  * Local SQLite store (`<dir>/reports.db`) for user/agent issue reports, stored
@@ -155,6 +155,9 @@ export interface ReportTarget {
   to?: string;
   version?: string;
   system?: string;
+  wsl?: boolean;
+  /** True when a host launcher is configured but temporarily unreachable, so callers retry instead of treating the build as lacking a receiver. */
+  unreachable?: boolean;
 }
 
 type SendFiledResult = { report: Filed } | { missing: true } | { unavailable: string } | { failed: string; status?: number };
@@ -164,6 +167,7 @@ export function reportsStore(opts: {
   dir: string;
   target: () => Promise<ReportTarget | undefined>;
   commit?: () => string | undefined;
+  repo?: string;
 }) {
   const sending = new Map<string, Promise<SendFiledResult>>();
 
@@ -200,14 +204,33 @@ export function reportsStore(opts: {
     return { id: r.id, token: r.token!, kind: report.kind, version: at.version, system: at.system, title: scrubbed(report.title, homes), body };
   }
 
-  /** Exact version and system metadata that will be sent with a report. */
-  async function reportMeta(): Promise<ReportMeta> {
+  /** Exact version/system metadata, server-scrubbed preview, and optional public GitHub follow-up links for a report. */
+  async function reportDetails(report: Filed): Promise<{ meta: ReportMeta; preview: ReportPreview; github?: ReportGithubLinks }> {
     const t = await opts.target();
     const at = receiverOf(t);
-    if (at) return { version: at.version, system: at.system };
+    const meta: ReportMeta = at
+      ? { version: at.version, system: at.system }
+      : {
+          version: t?.version ?? opts.commit?.() ?? "dev",
+          system: t?.system ?? `${process.platform}-${process.arch}`,
+        };
+    const wsl = t?.wsl ?? (process.platform === "linux" && Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP));
+    const homes = [homedir()];
+    const by = report.by && [report.by.harness, report.by.harnessVersion, report.by.model, report.by.effort].filter(Boolean).join(" · ");
+    const preview: ReportPreview = {
+      title: scrubbed(report.title, homes),
+      happened: scrubbed(report.happened, homes),
+      said: scrubbed(report.said, homes),
+      repro: scrubbed(report.repro, homes),
+      ...(report.workaround ? { workaround: scrubbed(report.workaround, homes) } : {}),
+      ...(by ? { by: scrubbed(by, homes) } : {}),
+    };
+    const issue = githubIssueUrl(opts.repo, report, meta, { homes, wsl });
+    const issues = githubIssuesUrl(opts.repo);
     return {
-      version: t?.version ?? opts.commit?.() ?? "dev",
-      system: t?.system ?? `${process.platform}-${process.arch}`,
+      meta,
+      preview,
+      ...(issue && issues ? { github: { issue, issues } } : {}),
     };
   }
 
@@ -232,7 +255,9 @@ export function reportsStore(opts: {
     if (!found) return { missing: true };
     const r = row(found);
     if (r.state === "sent" || r.sent !== null) return { report: filed(r) };
-    const at = receiverOf(await opts.target());
+    const t = await opts.target();
+    if (t?.unreachable) return { failed: "The desktop app could not be reached: try again." };
+    const at = receiverOf(t);
     if (!at) return { unavailable: "This build has no report receiver configured." };
     let token = r.token;
     if (!token) {
@@ -288,5 +313,5 @@ export function reportsStore(opts: {
     return withDb((d) => Number(d.prepare("UPDATE reports SET report = '', token = NULL, sent_to = NULL, sent = NULL, state = ? WHERE id = ? AND state IN ('draft', 'sent')").run(outcome, id).changes) > 0);
   }
 
-  return { reportMeta, fileReport, sendFiledReport, listReports, readReport, reportOutcome, withdrawReport };
+  return { reportDetails, fileReport, sendFiledReport, listReports, readReport, reportOutcome, withdrawReport };
 }

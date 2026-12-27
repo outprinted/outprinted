@@ -1,9 +1,11 @@
+import type { Filed, ReportMeta } from "./report.ts";
 import { randomUuid } from "./uuid.ts";
 
 /**
  * What leaves the person's computer when an app tells the people who build
- * it that something went wrong, and its sending to the receiver the app
- * names. The home folder is written `~`, and no web address, e-mail
+ * it that something went wrong, its sending to the receiver the app names,
+ * and optional pre-filled public GitHub issue links built from scrubbed
+ * fields. The home folder is written `~`, and no web address, e-mail
  * address, click, console line, time zone or language goes.
  */
 
@@ -274,4 +276,173 @@ export async function withdrawSent(to: string, id: string, token: string): Promi
   } catch {
     return false;
   }
+}
+
+/** Electron's Windows `shell.openExternal` caps URLs at 2081 characters and GitHub's signed-out login redirect also drops long `return_to` queries; keep pre-filled URLs safely below 2000. */
+const MAX_GITHUB_URL = 2000;
+
+/** Normalizes a public `https://github.com/<owner>/<repo>` URL or returns undefined for any other host or malformed URL. */
+function normalizeGithubRepo(repo: string | undefined): string | undefined {
+  if (!repo) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(repo.trim());
+  } catch {
+    return undefined;
+  }
+  if (parsed.origin !== "https://github.com" || parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+  const cleanPath = parsed.pathname.replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (!/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanPath)) return undefined;
+  return `https://github.com${cleanPath}`;
+}
+
+/** Maps runtime system info onto `.github/ISSUE_TEMPLATE/bug.yml`'s `system` dropdown options. */
+function githubSystemOption(system: string | undefined, wsl?: boolean): "Windows" | "Windows with WSL" | "macOS" | "Linux" | undefined {
+  if (wsl) return "Windows with WSL";
+  if (!system) return undefined;
+  const lower = system.toLowerCase();
+  if (lower.startsWith("win32") || lower.startsWith("windows")) return "Windows";
+  if (lower.startsWith("darwin") || lower.startsWith("mac")) return "macOS";
+  if (lower.startsWith("linux")) return "Linux";
+  return undefined;
+}
+
+/** Truncates `text` to at most `maxChars` UTF-16 code units without splitting a surrogate pair. */
+function safeSlice(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end).trimEnd();
+}
+
+/** Replace angle-bracket scrub tokens with square brackets so GitHub Markdown does not strip them as unknown HTML tags. */
+const githubPlaceholders = (text: string): string => text.replace(/<(address|e-mail|redacted|unc-path|printer-serial)>/g, "[$1]");
+
+/** Make prose safe for GitHub Markdown: visible scrub tokens, escaped headings, and zero-width breaks after `@` so mentions cannot fire even inside split code spans or punctuation. */
+function githubProse(text: string): string {
+  return githubPlaceholders(text)
+    .replace(/^([ \t]*)#/gm, "$1\\#")
+    .replace(/(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])/g, "@\u200b");
+}
+
+/** Wrap reproduction steps in a code fence longer than any internal backtick run so comments and decorators render literally. */
+function githubFenced(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}text\n${text}\n${fence}`;
+}
+
+/** Shortens a 40-character hexadecimal git commit SHA to 12 characters. */
+const shortSha = (value: string): string => value.replace(/^([0-9a-f]{12})[0-9a-f]{28}$/, "$1");
+
+/** The repository's public GitHub issues list URL, or undefined when `repo` is not a valid `https://github.com/<owner>/<repo>` URL. */
+export function githubIssuesUrl(repo: string | undefined): string | undefined {
+  const base = normalizeGithubRepo(repo);
+  return base ? `${base}/issues` : undefined;
+}
+
+/**
+ * Builds a pre-filled public GitHub issue URL for a report using `.github/ISSUE_TEMPLATE/bug.yml`
+ * or `idea.yml`. Every field is scrubbed with the caller's `homes`, `said` (raw user chat quote)
+ * and local document/turn details are omitted so private prose is never placed in a public URL,
+ * and only the public report id (never a withdrawal token) is included as a reference when sent.
+ */
+export function githubIssueUrl(
+  repo: string | undefined,
+  report: Pick<Filed, "id" | "kind" | "title" | "happened" | "repro" | "workaround" | "by" | "commit" | "outgoing">,
+  meta?: ReportMeta,
+  opts?: { readonly homes?: readonly string[]; readonly wsl?: boolean },
+): string | undefined {
+  const base = normalizeGithubRepo(repo);
+  if (!base) return undefined;
+  const homes = opts?.homes ?? [];
+
+  const shortCommit = report.commit ? shortSha(report.commit) : undefined;
+  let version: string | undefined;
+  if (meta?.version && meta.version !== "unknown" && meta.version !== "dev") {
+    const cleanVersion = shortSha(meta.version);
+    version = shortCommit && !cleanVersion.includes(shortCommit) && meta.version !== report.commit ? `${cleanVersion} (${shortCommit})` : cleanVersion;
+  } else {
+    version = shortCommit ?? meta?.version;
+  }
+  const by = report.by && [report.by.harness, report.by.harnessVersion, report.by.model, report.by.effort].filter(Boolean).join(" · ");
+  const refLine = report.outgoing === "sent" ? `Private report reference: ${report.id}` : undefined;
+
+  const cleanTitle = githubPlaceholders(scrubbed(report.title, homes));
+  const cleanRepro = githubPlaceholders(scrubbed(report.repro, homes));
+  const cleanDetail = [githubProse(scrubbed(report.happened, homes)), report.workaround ? `Workaround:\n${githubProse(scrubbed(report.workaround, homes))}` : undefined]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const isBug = report.kind === "bug";
+  const cleanVersion = version ? safeSlice(githubPlaceholders(scrubbed(version, homes)), 60) : undefined;
+  const cleanAgent = by ? safeSlice(githubPlaceholders(scrubbed(by, homes)), 120) : undefined;
+  const fixed: Array<[string, string | undefined]> = [
+    ["template", isBug ? "bug.yml" : "idea.yml"],
+    ["title", cleanTitle],
+    ...(isBug
+      ? ([
+          ["version", cleanVersion],
+          ["system", githubSystemOption(meta?.system, opts?.wsl)],
+          ["agent", cleanAgent],
+        ] as Array<[string, string | undefined]>)
+      : []),
+  ];
+
+  const narratives: Array<{ key: string; body: string; fenced?: boolean; footer?: string }> = isBug
+    ? [
+        { key: "asked", body: cleanRepro, fenced: true },
+        { key: "came", body: cleanDetail, ...(refLine ? { footer: refLine } : {}) },
+      ]
+    : [
+        { key: "want", body: cleanRepro, fenced: true },
+        { key: "now", body: cleanDetail, ...(refLine ? { footer: refLine } : {}) },
+      ];
+
+  const formatField = (n: { body: string; fenced?: boolean; footer?: string }, cap: number | undefined): string => {
+    const trimmed = cap === undefined || n.body.length <= cap ? n.body : cap > 0 ? `${safeSlice(n.body, cap)}\n… (truncated)` : "";
+    const formatted = trimmed ? (n.fenced ? githubFenced(trimmed) : trimmed) : "";
+    return [formatted, n.footer].filter(Boolean).join("\n\n");
+  };
+
+  const build = (cap: number | undefined, overrides?: { title?: string; agent?: string }): string => {
+    const params = new URLSearchParams();
+    for (const [k, v] of fixed) {
+      const value = k === "title" && overrides?.title !== undefined ? overrides.title : k === "agent" && overrides?.agent !== undefined ? overrides.agent : v;
+      if (value) params.set(k, value);
+    }
+    for (const n of narratives) {
+      const value = formatField(n, cap);
+      if (value) params.set(n.key, value);
+    }
+    return `${base}/issues/new?${params.toString()}`;
+  };
+
+  const full = build(undefined);
+  if (full.length <= MAX_GITHUB_URL) return full;
+
+  if (build(0).length <= MAX_GITHUB_URL) {
+    let low = 0;
+    let high = Math.max(...narratives.map((n) => n.body.length));
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (build(mid).length <= MAX_GITHUB_URL) low = mid;
+      else high = mid - 1;
+    }
+    return build(low);
+  }
+
+  // Drop agent metadata first if multi-byte title/agent pushed fixed fields over the cap, then trim title while keeping template and reference.
+  const withoutAgent = build(0, { agent: "" });
+  if (withoutAgent.length <= MAX_GITHUB_URL) return withoutAgent;
+  let low = 0;
+  let high = cleanTitle.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (build(0, { agent: "", title: safeSlice(cleanTitle, mid) }).length <= MAX_GITHUB_URL) low = mid;
+    else high = mid - 1;
+  }
+  return build(0, { agent: "", title: safeSlice(cleanTitle, low) });
 }

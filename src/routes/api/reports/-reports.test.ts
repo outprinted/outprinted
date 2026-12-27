@@ -9,7 +9,7 @@ import { block, py } from "../../../cad/build123d/programs.testing";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../../../mcp/server";
-import type { Filed, ReportMeta } from "@platform/shared/report.ts";
+import type { Filed, ReportGithubLinks, ReportMeta, ReportPreview } from "@platform/shared/report.ts";
 import { DOCS } from "../../../store/store";
 import { HANDLERS as Reports } from "./index";
 import { HANDLERS as One } from "./$id";
@@ -79,12 +79,26 @@ describe("the reports API", () => {
     expect(words(sent)).toBe(
       `Drafted report ${kept.id}: "${WORDS.title}" (saved locally; not sent until the person sends it).\nnext: carry on with the request, and tell the person in a sentence that you drafted it and http://app.test/reports/${kept.id} lets them review, send, or dismiss it; nothing is sent until they click Send report there.`,
     );
-    const shown = (await (await one(kept.id)).json()) as { ok: boolean; report: Filed; meta: ReportMeta };
+    const shown = (await (await one(kept.id)).json()) as { ok: boolean; report: Filed; meta: ReportMeta; preview: ReportPreview; github?: ReportGithubLinks };
     expect(shown).toEqual({
       ok: true,
       report: kept,
       meta: { version: expect.any(String), system: `${process.platform}-${process.arch}` },
+      preview: {
+        title: WORDS.title,
+        happened: WORDS.happened,
+        said: WORDS.said,
+        repro: WORDS.repro,
+        workaround: WORDS.workaround,
+        by: "test · 0",
+      },
+      github: {
+        issue: expect.stringContaining("/issues/new?"),
+        issues: expect.stringMatching(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues$/),
+      },
     });
+    expect(shown.github!.issue).not.toContain("backwards");
+    expect(shown.github!.issue).not.toContain("Private+report+reference");
     // Token is persisted on draft creation so retries and concurrent sends cannot diverge.
     const storedDraft = rawRow(kept.id)!;
     expect(storedDraft.state).toBe("draft");
@@ -93,9 +107,10 @@ describe("the reports API", () => {
     // Bare POST without UI confirmation header is refused with 400; cross-site Sec-Fetch-Site is refused with 403.
     expect((await one(kept.id, "POST", {})).status).toBe(400);
     expect((await one(kept.id, "POST", { "x-report-confirm": "1", "sec-fetch-site": "cross-site" })).status).toBe(403);
-    // Without a desktop receiver configured, confirmed POST /api/reports/<id> returns 503 and leaves it as a draft.
+    // Without a desktop receiver configured, confirmed POST /api/reports/<id> returns 503 with code NO_RECEIVER and leaves it as a draft.
     const noReceiver = await one(kept.id, "POST");
     expect(noReceiver.status).toBe(503);
+    expect(await noReceiver.json()).toEqual({ ok: false, code: "NO_RECEIVER", error: "This build has no report receiver configured." });
     expect(((await (await one(kept.id)).json()).report as Filed).outgoing).toBe("draft");
     await client.close();
 
@@ -145,7 +160,14 @@ describe("the reports API", () => {
       res.writeHead(deleteStatus, { "content-type": "application/json" }).end("{}");
     });
     const launcher = await listen((_req, res) =>
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ app: "0.0.12", system: "linux-x64", reports: { on: desktop.on, to: `${receiver.at}/api/reports` } })),
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          app: "0.0.12",
+          system: "win32-x64",
+          runs: { on: "wsl:Ubuntu", title: "WSL", places: [] },
+          reports: { on: desktop.on, to: `${receiver.at}/api/reports` },
+        }),
+      ),
     );
     const before = process.env.APP_DESKTOP;
     process.env.APP_DESKTOP = `${launcher.at}/desktop?key=k`;
@@ -168,8 +190,16 @@ describe("the reports API", () => {
       const initialToken = rawRow(draft.id)!.token as string;
       expect(initialToken).toMatch(/^[0-9a-f]{64}$/);
 
-      // GET includes the exact desktop version and system metadata that will be sent.
-      expect((await (await one(draft.id)).json()).meta).toEqual({ version: "0.0.12", system: "linux-x64" });
+      // GET includes the exact desktop version/system metadata, server-scrubbed preview, and WSL-aware GitHub link.
+      const draftView = (await (await one(draft.id)).json()) as { meta: ReportMeta; preview: ReportPreview; github: ReportGithubLinks };
+      expect(draftView.meta).toEqual({ version: "0.0.12", system: "win32-x64" });
+      expect(draftView.preview.happened).toContain("It read ~/parts/tag/main.py.");
+      expect(draftView.preview.happened).not.toContain(homedir());
+      const draftGh = new URL(draftView.github.issue);
+      expect(draftGh.searchParams.get("system")).toBe("Windows with WSL");
+      expect(draftGh.searchParams.get("came")).toContain("It read ~/parts/tag/main.py.");
+      expect(draftGh.searchParams.get("came")).not.toContain(homedir());
+      expect(draftGh.searchParams.get("came")).not.toContain("Private report reference:");
 
       // Receiver 429 surfaces the Worker's message and HTTP 429 while leaving the report as a draft.
       postStatus = 429;
@@ -195,10 +225,14 @@ describe("the reports API", () => {
       expect(r1.status).toBe(200);
       expect(r2.status).toBe(200);
       expect(received.length - beforeConcurrent).toBe(1);
-      const sent = ((await r1.json()) as { report: Filed }).report;
+      const sentPayload = (await r1.json()) as { report: Filed; github: ReportGithubLinks };
+      const sent = sentPayload.report;
       expect(sent.outgoing).toBe("sent");
+      const sentGh = new URL(sentPayload.github.issue);
+      expect(sentGh.searchParams.get("came")).toContain(`Private report reference: ${sent.id}`);
+      expect(sentPayload.github.issue).not.toContain(initialToken);
       const went = received.at(-1)!;
-      expect(went).toMatchObject({ method: "POST", url: "/api/reports", body: { id: sent.id, token: initialToken, kind: "bug", version: "0.0.12", system: "linux-x64", title: "Drafted first", body: { said: WORDS.said, repro: WORDS.repro, door: "app" } } });
+      expect(went).toMatchObject({ method: "POST", url: "/api/reports", body: { id: sent.id, token: initialToken, kind: "bug", version: "0.0.12", system: "win32-x64", title: "Drafted first", body: { said: WORDS.said, repro: WORDS.repro, door: "app" } } });
       expect((went.body.body as { happened: string }).happened).toContain("It read ~/parts/tag/main.py.");
       expect(JSON.stringify(went.body)).not.toMatch(new RegExp(`${homedir()}|Mom's name tag|"d1"`));
       expect(JSON.stringify(await (await one(sent.id)).json())).not.toContain(initialToken);
@@ -243,10 +277,19 @@ describe("the reports API", () => {
       expect(manualRes.status).toBe(200);
       expect(((await manualRes.json()) as { report: Filed }).report.outgoing).toBe("sent");
       expect(received.at(-1)).toMatchObject({ method: "POST", url: "/api/reports", body: { id: manual.id, title: "Explicit send with auto off" } });
+
+      // If the desktop launcher itself is temporarily unreachable, POST returns a retryable 502 (not 503 NO_RECEIVER).
+      const stalled = await post("Stalled launcher");
+      await launcher.close();
+      const stalledRes = await one(stalled.id, "POST");
+      expect(stalledRes.status).toBe(502);
+      const stalledBody = (await stalledRes.json()) as { ok: boolean; code?: string; error: string };
+      expect(stalledBody.code).toBeUndefined();
+      expect(stalledBody.error).toContain("desktop app could not be reached");
     } finally {
       process.env.APP_DESKTOP = before;
       if (before === undefined) delete process.env.APP_DESKTOP;
-      await Promise.all([receiver.close(), launcher.close()]);
+      await Promise.all([receiver.close(), launcher.close().catch(() => undefined)]);
     }
   });
 });

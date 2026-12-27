@@ -140,5 +140,5 @@ Windows and WSL each have their own home folder, and so their own outprinted. To
 
 - **Usage counts (on by default):** daily tool, agent, page, build, slice, export and print counts, build times, version and OS under a random ID — never your parts, files, paths or prompts ([privacy policy](https://outprinted.com/privacy)). Turn off and delete counts with `npx outprinted telemetry off` or Settings, General; set `OUTPRINTED_TELEMETRY=0`, `DO_NOT_TRACK=1` or `CI=1` to disable.
 - **Updates:** checks `downloads.outprinted.com` for signed releases even with auto-update off.
-- **Crash/issue reports:** off by default; sent only if enabled in Settings, General or on clicking Send.
+- **Crash/issue reports:** off by default; sent privately on opt-in or Send report (optional public GitHub follow-up).
 - **On-demand:** desktop Claude Code chat fetches its pinned adapter from `registry.npmjs.org`; voice dictation fetches its pinned engine/model from `registry.npmjs.org` and `huggingface.co`; Kits, Account and Publish contact `outprinted.com`.

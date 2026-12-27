@@ -1,5 +1,6 @@
 import { reportsStore } from "@platform/shared/reportsStore.ts";
-import { desktopApp } from "../account/desktop";
+import { desktopApp, isDesktop } from "../account/desktop";
+import { brand } from "../shared/built";
 import { appCommit } from "../shared/env";
 import { DOCS } from "./store";
 
@@ -7,10 +8,12 @@ import { DOCS } from "./store";
 const store = reportsStore({
   dir: DOCS,
   commit: appCommit,
+  repo: brand().repo,
   target: async () => {
     const d = await desktopApp();
-    return d ? { to: d.reports?.to, version: d.app, system: d.system } : undefined;
+    if (d) return { to: d.reports?.to, version: d.app, system: d.system, wsl: d.runs?.on?.startsWith("wsl:") };
+    return isDesktop() ? { unreachable: true } : undefined;
   },
 });
 
-export const { reportMeta, fileReport, sendFiledReport, listReports, readReport, reportOutcome, withdrawReport } = store;
+export const { reportDetails, fileReport, sendFiledReport, listReports, readReport, reportOutcome, withdrawReport } = store;

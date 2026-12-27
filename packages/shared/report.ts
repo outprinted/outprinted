@@ -54,5 +54,21 @@ export interface ReportMeta {
   system: string;
 }
 
+/** Scrubbed fields prepared on the server using its real home directory, shown in the review UI. */
+export interface ReportPreview {
+  title: string;
+  happened: string;
+  said: string;
+  repro: string;
+  workaround?: string;
+  by?: string;
+}
+
+/** Optional pre-filled public GitHub issue links prepared on the server. */
+export interface ReportGithubLinks {
+  issue: string;
+  issues: string;
+}
+
 /** Terminal state kept locally after a report is removed so reloaded cards show whether it was dismissed or withdrawn. */
 export type ReportOutcome = "dismissed" | "withdrawn";

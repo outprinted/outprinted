@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { newIds, postReport, scrubbed, scrubbedBody, sendReport, withdrawSent } from "./reporting.ts";
+import { githubIssuesUrl, githubIssueUrl, newIds, postReport, scrubbed, scrubbedBody, sendReport, withdrawSent } from "./reporting.ts";
 
 describe("what a report sends", () => {
   it("says a path under the home folder from ~, on each system and as Windows names WSL's, this computer's home whatever its name", () => {
@@ -129,5 +129,131 @@ describe("what a report sends", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("builds scrubbed, Markdown-safe GitHub issue URLs using bug.yml and idea.yml without leaking user quotes or local metadata", () => {
+    const baseReport = {
+      id: "11111111-2222-4333-8444-555555555555",
+      kind: "bug" as const,
+      title: "Text reverses at /data/alice/project",
+      happened:
+        "  # indented heading\n# top heading\n`(l1 @name)` *@star* ,@comma :@colon /@slash @dataclass failed reading D:\\Profiles\\Alice\\part.py from 192.168.1.9 with user@example.org.",
+      said: '"my secret client Acme Corp wants this fixed"',
+      repro: '```py\n# comment\n@dataclass\nopen("/data/alice/test.py")\n```',
+      workaround: "Reverse RTL characters manually.",
+      by: { harness: "a-client", harnessVersion: "1.2", model: "test-model", effort: "high" },
+      commit: "abcdef0123456789abcdef0123456789abcdef01",
+      outgoing: "sent" as const,
+    };
+
+    const homes = ["/data/alice", String.raw`D:\Profiles\Alice`];
+    const bugUrl = githubIssueUrl("https://github.com/example/app/", baseReport, { version: "0.4.2", system: "linux-x64" }, { homes });
+    expect(bugUrl).toBeDefined();
+    const parsed = new URL(bugUrl!);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe("https://github.com/example/app/issues/new");
+    expect(parsed.searchParams.get("template")).toBe("bug.yml");
+    expect(parsed.searchParams.get("title")).toBe("Text reverses at ~/project");
+    // Repro with triple backticks is wrapped in a 4-backtick fence and scrubs custom home paths.
+    expect(parsed.searchParams.get("asked")).toBe('````text\n```py\n# comment\n@dataclass\nopen("~/test.py")\n```\n````');
+    const came = parsed.searchParams.get("came")!;
+    expect(came).toContain("  \\# indented heading\n\\# top heading");
+    expect(came).toContain("`(l1 @\u200bname)` *@\u200bstar* ,@\u200bcomma :@\u200bcolon /@\u200bslash @\u200bdataclass failed reading ~\\part.py from [address] with [e-mail].");
+    expect(came).not.toMatch(/(?<![A-Za-z0-9_])@[A-Za-z0-9]/);
+    expect(came).not.toContain("<address>");
+    expect(came).not.toContain("<e-mail>");
+    expect(came).toContain("Workaround:\nReverse RTL characters manually.");
+    expect(came).toContain("Private report reference: 11111111-2222-4333-8444-555555555555");
+    expect(parsed.searchParams.get("version")).toBe("0.4.2 (abcdef012345)");
+    expect(parsed.searchParams.get("system")).toBe("Linux");
+    expect(parsed.searchParams.get("agent")).toBe("a-client · 1.2 · test-model · high");
+    expect(bugUrl).not.toContain("Acme Corp");
+    expect(bugUrl).not.toContain("/data/alice");
+    expect(bugUrl).not.toContain("Profiles");
+
+    // Drafts omit the private report reference line since nothing was sent privately, and standalone 40-char commit versions are shortened.
+    const draftUrl = new URL(
+      githubIssueUrl(
+        "https://github.com/example/app.git",
+        { ...baseReport, outgoing: "draft" },
+        { version: baseReport.commit, system: "darwin-arm64" },
+        { homes },
+      )!,
+    );
+    expect(draftUrl.searchParams.get("system")).toBe("macOS");
+    expect(draftUrl.searchParams.get("version")).toBe("abcdef012345");
+    expect(draftUrl.searchParams.get("came")).not.toContain("Private report reference:");
+
+    expect(new URL(githubIssueUrl("https://github.com/example/app", baseReport, { version: "0.4.2", system: "win32-x64" })!).searchParams.get("system")).toBe("Windows");
+    expect(new URL(githubIssueUrl("https://github.com/example/app", baseReport, { version: "0.4.2", system: "win32-x64" }, { wsl: true })!).searchParams.get("system")).toBe("Windows with WSL");
+    expect(new URL(githubIssueUrl("https://github.com/example/app", baseReport, { version: "0.4.2", system: "linux-x64" }, { wsl: true })!).searchParams.get("system")).toBe("Windows with WSL");
+    expect(new URL(githubIssueUrl("https://github.com/example/app", baseReport, { version: "0.4.2", system: "freebsd-x64" })!).searchParams.get("system")).toBeNull();
+
+    // Missing and idea reports use idea.yml and keep the private reference when sent.
+    for (const kind of ["missing", "idea"] as const) {
+      const ideaUrl = new URL(githubIssueUrl("https://github.com/example/app", { ...baseReport, kind }, { version: "0.4.2", system: "linux-x64" }, { homes })!);
+      expect(ideaUrl.searchParams.get("template")).toBe("idea.yml");
+      expect(ideaUrl.searchParams.get("want")).toBe('````text\n```py\n# comment\n@dataclass\nopen("~/test.py")\n```\n````');
+      expect(ideaUrl.searchParams.get("now")).toContain("Private report reference: 11111111-2222-4333-8444-555555555555");
+      expect(ideaUrl.searchParams.get("system")).toBeNull();
+    }
+
+    // Repo URL validation accepts only https://github.com/<owner>/<repo>.
+    expect(githubIssuesUrl("https://github.com/example/app/")).toBe("https://github.com/example/app/issues");
+    expect(githubIssuesUrl("https://github.com/example/app.git")).toBe("https://github.com/example/app/issues");
+    expect(githubIssuesUrl(undefined)).toBeUndefined();
+    expect(githubIssuesUrl("https://gitlab.com/example/app")).toBeUndefined();
+    expect(githubIssueUrl("https://gitlab.com/example/app", baseReport)).toBeUndefined();
+    expect(githubIssuesUrl("javascript:alert(1)")).toBeUndefined();
+    expect(githubIssuesUrl("http://github.com/example/app")).toBeUndefined();
+    expect(githubIssuesUrl("https://user:pass@github.com/example/app")).toBeUndefined();
+    expect(githubIssueUrl("https://github.com/example/app?x=1", baseReport)).toBeUndefined();
+  });
+
+  it("caps long multi-byte GitHub issue URLs below Windows shell.openExternal's 2081-char limit while preserving fences, reference, and UTF-16 pairs", () => {
+    const longEmoji = "🔧".repeat(1200);
+    const url = githubIssueUrl(
+      "https://github.com/example/app",
+      {
+        id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        kind: "bug",
+        title: "Long report",
+        happened: longEmoji,
+        repro: "שלום ".repeat(800),
+        outgoing: "sent",
+      },
+      { version: "1.0.0", system: "linux-x64" },
+    )!;
+    expect(url.length).toBeLessThanOrEqual(2000);
+    const parsed = new URL(url);
+    expect(parsed.searchParams.get("template")).toBe("bug.yml");
+    const asked = parsed.searchParams.get("asked")!;
+    expect(asked.startsWith("```text\n")).toBe(true);
+    expect(asked.endsWith("\n```")).toBe(true);
+    expect(asked).toContain("… (truncated)");
+    const came = parsed.searchParams.get("came")!;
+    expect(came).toContain("… (truncated)");
+    expect(came).toContain("Private report reference: aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    // Ensure truncation never left a lone UTF-16 surrogate.
+    expect(came).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(asked).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+
+    // Extreme agent/version/title metadata still stays strictly within 2000 characters.
+    const extreme = githubIssueUrl(
+      "https://github.com/example/app",
+      {
+        id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        kind: "bug",
+        title: "中文".repeat(60),
+        happened: "@user ".repeat(500),
+        repro: "repro",
+        by: { harness: "h".repeat(1000), model: "m".repeat(1000), effort: "high" },
+        outgoing: "sent",
+      },
+      { version: "v".repeat(500), system: "linux-x64" },
+    )!;
+    expect(extreme.length).toBeLessThanOrEqual(2000);
+    const extremeParsed = new URL(extreme);
+    expect(extremeParsed.searchParams.get("came")).toContain("Private report reference: aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    expect(extremeParsed.searchParams.get("came")).not.toMatch(/(?<![A-Za-z0-9_])@[A-Za-z0-9]/);
   });
 });

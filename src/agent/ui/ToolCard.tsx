@@ -1,6 +1,5 @@
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, ClipboardListIcon, EyeIcon, FileCode2Icon, FilePlus2Icon, FileSearchIcon, FolderOpenIcon, HistoryIcon, type LucideIcon, MessageSquareWarningIcon, PackageIcon, PackagePlusIcon, PencilLineIcon, SendIcon, SlidersHorizontalIcon, Undo2Icon, WrenchIcon, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { brand } from "../../shared/built";
 import { plural } from "@platform/shared/fmt.ts";
 import { CAD_TOOL_CARDS } from "../../ui/cad/workbench";
 import { getToolName, type MediaLink, type Shown, shownBy, type ToolUIPart } from "@platform/agent/protocol.ts";
@@ -35,7 +34,7 @@ const TOOLS: Record<string, Known> = {
   add_file: { icon: FilePlus2Icon, words: ["Adding a file", "Added a file"] },
   list_documents: { icon: FolderOpenIcon, words: ["Listing your documents", "Listed your documents"] },
   read_document: { icon: FileSearchIcon, words: ["Reading another document", "Read another document"] },
-  report_issue: { icon: MessageSquareWarningIcon, words: [`Reporting to the people who build ${brand().name}`, `Reported to the people who build ${brand().name}`] },
+  report_issue: { icon: MessageSquareWarningIcon, words: ["Drafting a report", "Drafted a report"] },
   // A project's lead's (commands/project.ts).
   create_part: { icon: PackagePlusIcon, words: ["Making a part", "Made a part"] },
   brief_part: { icon: SendIcon, words: ["Briefing a part's agent", "Briefed a part's agent"] },

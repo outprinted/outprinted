@@ -2,15 +2,17 @@ import { MessageSquareWarningIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@platform/ui/button.tsx";
 import { cn } from "@platform/ui/utils.ts";
-import { REPORT_KIND_LABEL, ReportFields, useReport } from "./ReportCard";
+import { REPORT_KIND_LABEL, ReportFields, ReportFollowUp, ReportSendError, useReport } from "./ReportCard";
 
-/** Standalone review page for an issue report drafted over MCP or in the app, letting the person inspect the scrubbed payload, send, dismiss, or withdraw it. */
+/** Standalone review page for an issue report drafted over MCP or in the app, letting the person inspect the scrubbed payload, send privately, optionally open a public GitHub issue, dismiss, or withdraw it. */
 export function ReportPage({ id, appName, things = "files", back }: { id: string; appName: string; things?: string; back: ReactNode }) {
   const { kept, send, remove } = useReport(id);
   const data = kept.data;
   const present = data?.status === "present" ? data : undefined;
   const current = present?.report;
   const meta = present?.meta;
+  const preview = present?.preview;
+  const github = present?.github;
   const isSent = current?.outgoing === "sent";
   const busy = send.isPending || remove.isPending;
 
@@ -55,7 +57,7 @@ export function ReportPage({ id, appName, things = "files", back }: { id: string
               </p>
               <p className="mt-0.5 text-meta text-muted-foreground">
                 {isSent
-                  ? `${REPORT_KIND_LABEL[current.kind]}, sent to the people who build ${appName}.`
+                  ? `${REPORT_KIND_LABEL[current.kind]}, sent privately to the people who build ${appName}.`
                   : `${REPORT_KIND_LABEL[current.kind]}, saved locally — not sent until you click Send report.`}
               </p>
             </div>
@@ -77,10 +79,12 @@ export function ReportPage({ id, appName, things = "files", back }: { id: string
             </div>
           </div>
 
-          {send.isError && <p className="px-4 pt-3 text-destructive text-meta">Could not send report: {send.error.message}</p>}
+          {isSent && <ReportFollowUp report={current} github={github} className="border-t-0 border-b px-4 py-3" />}
+
+          {send.isError && <ReportSendError error={send.error} github={github} className="px-4 pt-3" />}
           {remove.isError && <p className="px-4 pt-3 text-destructive text-meta">Could not {isSent ? "withdraw" : "dismiss"} report: {remove.error.message}</p>}
 
-          <ReportFields report={current} meta={meta} appName={appName} things={things} isSent={isSent} className="gap-3 p-4" />
+          <ReportFields report={current} meta={meta} preview={preview} appName={appName} things={things} isSent={isSent} className="gap-3 p-4" />
         </section>
       )}
     </main>

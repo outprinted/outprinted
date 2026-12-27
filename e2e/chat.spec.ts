@@ -261,9 +261,26 @@ test("a report the agent drafted shows a scrubbed preview, asks before sending, 
   await expect(card.getByText(`${NAME} · local-proxy/claude-opus-5-5 · medium`, { exact: false })).toBeVisible();
   await expect(card.getByText("via app", { exact: false })).toBeVisible();
 
-  // No desktop app started this server: clicking Send report tells the person honestly instead of sending silently.
+  // A transient 503 from the desktop front restarting does NOT offer the public GitHub fallback.
+  await page.route(`**/api/reports/${report.id}`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ updating: true }) })
+      : route.continue(),
+  );
+  await card.getByRole("button", { name: "Send report", exact: true }).click();
+  await expect(card).toContainText("Could not send report: the reports API answered 503");
+  await expect(card.getByRole("link", { name: /Open public GitHub issue instead/ })).toHaveCount(0);
+  await page.unroute(`**/api/reports/${report.id}`);
+
+  // No desktop app started this server (503 with NO_RECEIVER): clicking Send report tells the person honestly and offers a public GitHub fallback without leaking the raw user quote.
   await card.getByRole("button", { name: "Send report", exact: true }).click();
   await expect(card).toContainText("Could not send report: This build has no report receiver configured.");
+  const fallback = card.getByRole("link", { name: /Open public GitHub issue instead/ });
+  await expect(fallback).toBeVisible();
+  const fallbackHref = await fallback.getAttribute("href");
+  expect(fallbackHref).toContain("/issues/new?");
+  expect(fallbackHref).toContain("template=bug.yml");
+  expect(fallbackHref).not.toContain("backwards");
 
   await card.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(card.getByText(`Dismissed: ${report.title}`)).toBeVisible();
@@ -274,6 +291,108 @@ test("a report the agent drafted shows a scrubbed preview, asks before sending, 
   await expect(card.getByText(`Dismissed: ${report.title}`)).toBeVisible();
   await expect(card.getByRole("button", { name: "Send report", exact: true })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(0);
+});
+
+test("sending a drafted report privately shows its reference ID, copy feedback, and pre-filled GitHub follow-up in both the card and standalone page", async ({ page }) => {
+  const id = await seed(page, PLATE);
+  const report = {
+    id: "11111111-2222-4333-8444-555555555555",
+    at: Date.now(),
+    kind: "bug",
+    title: "Hebrew text comes out reversed",
+    happened: "Letters read left to right instead of right to left.",
+    said: '"my private project label reads backwards"',
+    repro: 'text("שלום") on a plate; build.',
+    door: "app",
+    outgoing: "draft",
+    by: { harness: NAME, model: "local-proxy/claude-opus-5-5", effort: "medium" },
+  };
+  const meta = { version: "0.4.2", system: "linux-x64" };
+  const preview = {
+    title: report.title,
+    happened: report.happened,
+    said: report.said,
+    repro: report.repro,
+    by: `${NAME} · local-proxy/claude-opus-5-5 · medium`,
+  };
+  const githubFor = (sent: boolean) => ({
+    issues: "https://github.com/example/app/issues",
+    issue: `https://github.com/example/app/issues/new?template=bug.yml&title=${encodeURIComponent(report.title)}&version=0.4.2&system=Linux&came=${encodeURIComponent(sent ? `${report.happened}\n\nPrivate report reference: ${report.id}` : report.happened)}`,
+  });
+  let state: "draft" | "sent" | "withdrawn" = "draft";
+
+  await page.route(`**/api/reports/${report.id}`, async (route) => {
+    const method = route.request().method();
+    if (method === "GET") {
+      if (state === "withdrawn") return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ ok: false, error: "not found", state: "withdrawn" }) });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, report: { ...report, outgoing: state }, meta, preview, github: githubFor(state === "sent") }) });
+    }
+    if (method === "POST") {
+      state = "sent";
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, report: { ...report, outgoing: "sent" }, meta, preview, github: githubFor(true) }) });
+    }
+    if (method === "DELETE") {
+      state = "withdrawn";
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    }
+    return route.continue();
+  });
+
+  const stored = [STORED[0], { id: "a1", role: "assistant", metadata: { turn: "turn-1" }, parts: [{ type: "tool-report_issue", toolCallId: "r1", state: "output-available", input: {}, output: { ok: true, text: `Drafted report ${report.id}.`, report } }] }];
+  await page.route(`**/api/session/${id}/messages`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ messages: stored }) }));
+  await open(page, id);
+
+  const card = page.getByRole("region", { name: `Report: ${report.title}` });
+  await card.getByRole("button", { name: "Send report", exact: true }).click();
+  await expect(card).toContainText(`Sent: ${report.title}`);
+  await expect(card).toContainText("Reference 11111111");
+  await expect(card).toContainText("GitHub issues are public. Withdraw deletes only the private report.");
+
+  // When clipboard access is blocked, CopyButton surfaces "Copy failed" instead of failing silently.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("blocked")) } });
+    document.execCommand = () => false;
+  });
+  await card.getByRole("button", { name: "Copy ID", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Copy failed", exact: true })).toBeVisible();
+
+  // When clipboard works, CopyButton copies the full UUID and announces "Copied".
+  await page.evaluate(() => {
+    const win = window as unknown as { __copied?: string };
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          win.__copied = text;
+        },
+      },
+    });
+  });
+  await card.getByRole("button", { name: "Copy failed", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __copied?: string }).__copied)).toBe(report.id);
+
+  const githubLink = card.getByRole("link", { name: /Open on GitHub/ });
+  await expect(githubLink).toBeVisible();
+  const href = new URL((await githubLink.getAttribute("href"))!);
+  expect(href.pathname).toMatch(/\/issues\/new$/);
+  expect(href.searchParams.get("template")).toBe("bug.yml");
+  expect(href.searchParams.get("title")).toBe(report.title);
+  expect(href.searchParams.get("came")).toContain(`Private report reference: ${report.id}`);
+  expect(href.searchParams.get("version")).toBe("0.4.2");
+  expect(href.searchParams.get("system")).toBe("Linux");
+  expect(href.toString()).not.toContain("my private project");
+
+  // The standalone /reports/:id review page shows the same sent receipt, GitHub link, and Withdraw flow.
+  await page.goto(`/reports/${report.id}`);
+  await expect(page.getByText(`Sent: ${report.title}`)).toBeVisible();
+  await expect(page.getByText("Reference 11111111")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Open on GitHub/ })).toHaveAttribute("href", githubFor(true).issue);
+  await expect(page.getByRole("link", { name: "Browse issues", exact: true })).toHaveAttribute("href", githubFor(true).issues);
+
+  await page.getByRole("button", { name: "Withdraw", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Withdrawn", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Open on GitHub/ })).toHaveCount(0);
 });
 
 /**

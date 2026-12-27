@@ -1,9 +1,10 @@
 /**
- * What Python code reaches beyond drawing, read from its text: the modules
- * it imports, the few built-ins that open files or make code as it runs, and
- * the ways from an object to code's globals. Installing a kit or opening a shared part runs someone else's code
- * on this computer with no sandbox (src/commands/kits.ts, src/commands/open.ts),
- * and the site shows the same read on a kit's page,
+ * What project code (Python and JS/TS simulation scripts) reaches beyond
+ * drawing, read from its text: the modules it imports, the built-ins and host
+ * APIs that open files, touch the network, or make code as it runs, and ways
+ * from an object to globals. Installing a kit or opening a shared part runs
+ * someone else's code on this computer (src/commands/kits.ts,
+ * src/commands/open.ts), and the site shows the same read on a kit's page,
  * so a person can see what it does before they decide. It is a guide, not a
  * guarantee: code written to hide what it does can get past a read of its
  * text, which is why every dialog that shows it says outprinted does not
@@ -165,7 +166,144 @@ function importsOf(text: string): string[] {
   return [...new Set(found)];
 }
 
-/** What a set of Python files reaches, `own` naming the top-level modules that are theirs (the kit's own package, the project's own files): what they import of each other is no reach. */
+const JS_FILE = /\.(?:m?js|cjs|ts)$/i;
+
+const JS_FILES_MODULES = new Set(["fs", "fs/promises", "path", "readline", "zlib"]);
+const JS_INTERNET_MODULES = new Set(["http", "https", "http2", "net", "tls", "dgram", "dns", "undici", "ws", "axios", "node-fetch"]);
+const JS_PROGRAMS_MODULES = new Set(["child_process", "worker_threads", "cluster", "os", "process", "module", "v8", "inspector", "repl"]);
+const JS_HIDDEN_MODULES = new Set(["vm"]);
+
+const JS_NAMED: Array<[RegExp, ReachKind, (name: string) => string]> = [
+  [/(?<![.\w$])(fetch)\b/g, "internet", (n) => `${n}()`],
+  [/(?<![.\w$])(XMLHttpRequest|WebSocket|EventSource)\b/g, "internet", (n) => n],
+  [/(?<![.\w$])(eval|importScripts)\b/g, "hidden", (n) => `${n}()`],
+  [/(?<![.\w$])(Function)\b/g, "hidden", (n) => `${n}()`],
+  [/(?<![.\w$])(import)\s*\(/g, "hidden", () => "import()"],
+  [/\.\s*(constructor|__proto__)\b/g, "hidden", (n) => n],
+  [/(?<![.\w$])(localStorage|sessionStorage|indexedDB|caches)\b/g, "files", (n) => n],
+  [/(?<![.\w$])(fs)\.(?:read|write|append|open|unlink|rm|mkdir|readdir|stat|copy|rename|createRead|createWrite|promises)\w*/g, "files", () => "fs"],
+  [/(?<![.\w$])(require)\b/g, "programs", (n) => `${n}()`],
+  [/(?<![.\w$])(process|child_process|document|window|globalThis|Worker|SharedWorker)\b/g, "programs", (n) => n],
+];
+
+/**
+ * JS/TS text with comments removed and string/template text blanked
+ * (`codeOnly`, preserving `${...}` expressions as executable code), plus exact
+ * string operands of real `require(...)`, `import`/`export ... from`, dynamic
+ * `import(...)`, and `["constructor"]`/`["__proto__"]` bracket accesses.
+ */
+function scanJs(text: string): { codeOnly: string; modules: string[]; bracketEscapes: string[] } {
+  const code: string[] = [];
+  const modules: string[] = [];
+  const bracketEscapes: string[] = [];
+  const tplBraces: number[] = [];
+  let i = 0;
+  const n = text.length;
+
+  const inspectString = (prefix: string, raw: string, afterIdx: number) => {
+    if (/(?:^|[;\n])\s*(?:import|export)\b[^;\n]*?\bfrom\s*$/.test(prefix) || /(?:^|[;\n])\s*import\s*$/.test(prefix)) {
+      modules.push(raw);
+    } else if (/(?<![.\w$])(?:require|import)\s*\(\s*$/.test(prefix)) {
+      modules.push(raw);
+    } else if (/\[\s*$/.test(prefix) && /^\s*\]/.test(text.slice(afterIdx, afterIdx + 16))) {
+      if (raw === "constructor" || raw === "__proto__") bracketEscapes.push(raw);
+    }
+  };
+
+  while (i < n) {
+    const c = text[i]!;
+    const next = i + 1 < n ? text[i + 1]! : "";
+    if (c === "/" && next === "/") {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") code.push("\n");
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      const prefix = code.slice(-160).join("");
+      code.push('""');
+      i++;
+      let raw = "";
+      while (i < n) {
+        const ch = text[i]!;
+        if (ch === "\\" && i + 1 < n) {
+          raw += text[i + 1]!;
+          i += 2;
+          continue;
+        }
+        i++;
+        if (ch === q || ch === "\n") {
+          if (ch === "\n") code.push("\n");
+          break;
+        }
+        raw += ch;
+      }
+      inspectString(prefix, raw, i);
+      continue;
+    }
+    if (c === "`" || (c === "}" && tplBraces.length > 0 && tplBraces[tplBraces.length - 1] === 0)) {
+      const isStart = c === "`";
+      const prefix = isStart ? code.slice(-160).join("") : "";
+      if (c === "}") {
+        tplBraces.pop();
+        code.push(" ");
+      } else {
+        code.push('""');
+      }
+      i++;
+      let raw = "";
+      let interpolated = false;
+      while (i < n) {
+        const ch = text[i]!;
+        if (ch === "\\" && i + 1 < n) {
+          raw += text[i + 1]!;
+          i += 2;
+          continue;
+        }
+        if (ch === "$" && text[i + 1] === "{") {
+          interpolated = true;
+          code.push(" ");
+          tplBraces.push(0);
+          i += 2;
+          break;
+        }
+        i++;
+        if (ch === "`") break;
+        if (ch === "\n") code.push("\n");
+        raw += ch;
+      }
+      if (isStart && !interpolated) inspectString(prefix, raw, i);
+      continue;
+    }
+    if (tplBraces.length > 0) {
+      if (c === "{") tplBraces[tplBraces.length - 1]!++;
+      else if (c === "}") tplBraces[tplBraces.length - 1]!--;
+    }
+    code.push(c);
+    i++;
+  }
+  return { codeOnly: code.join(""), modules, bracketEscapes };
+}
+
+function classifyJsModule(spec: string, add: (kind: keyof Reaches, what: string) => void) {
+  const clean = spec.replace(/^node:/, "");
+  const top = clean.split("/")[0]!;
+  if (JS_FILES_MODULES.has(clean) || JS_FILES_MODULES.has(top)) add("files", top);
+  else if (JS_INTERNET_MODULES.has(clean) || JS_INTERNET_MODULES.has(top)) add("internet", top);
+  else if (JS_PROGRAMS_MODULES.has(clean) || JS_PROGRAMS_MODULES.has(top)) add("programs", top);
+  else if (JS_HIDDEN_MODULES.has(clean) || JS_HIDDEN_MODULES.has(top)) add("hidden", top);
+  else if (!clean.startsWith(".") && !clean.startsWith("/")) add("hidden", clean);
+}
+
+/** What a set of project files (`.py` and `.js`/`.mjs`/`.cjs`/`.ts`) reaches, `own` naming the top-level modules that are theirs (the kit's own package, the project's own files): what they import of each other is no reach. */
 export function reachesOf(files: Array<{ path: string; text: string }>, own: Iterable<string> = []): Reaches {
   const mine = new Set(own);
   for (const f of files) {
@@ -177,22 +315,29 @@ export function reachesOf(files: Array<{ path: string; text: string }>, own: Ite
     if (!r[kind].includes(what)) r[kind].push(what);
   };
   for (const f of files) {
-    if (!f.path.endsWith(".py")) continue;
-    // Python normalizes identifiers with NFKC (PEP 3131), so normalize before scanning.
-    const text = f.text.normalize("NFKC");
-    // A module of the app's Python is read as what it is even where a file of the code has its name.
-    for (const name of importsOf(text)) {
-      if (DRAWS.has(name)) add("draws", name);
-      else if (HIDDEN.has(name)) add("hidden", name);
-      else if (PROGRAMS.has(name)) add("programs", name);
-      else if (INTERNET.has(name)) add("internet", name);
-      else if (FILES.has(name)) add("files", name);
-      else if (mine.has(name)) continue;
-      else if (name.startsWith("_")) add("programs", name);
-      else add("missing", name);
+    if (f.path.endsWith(".py")) {
+      // Python normalizes identifiers with NFKC (PEP 3131), so normalize before scanning.
+      const text = f.text.normalize("NFKC");
+      // A module of the app's Python is read as what it is even where a file of the code has its name.
+      for (const name of importsOf(text)) {
+        if (DRAWS.has(name)) add("draws", name);
+        else if (HIDDEN.has(name)) add("hidden", name);
+        else if (PROGRAMS.has(name)) add("programs", name);
+        else if (INTERNET.has(name)) add("internet", name);
+        else if (FILES.has(name)) add("files", name);
+        else if (mine.has(name)) continue;
+        else if (name.startsWith("_")) add("programs", name);
+        else add("missing", name);
+      }
+      const code = codeOnly(text);
+      for (const [pattern, kind, what] of NAMED) for (const m of code.matchAll(pattern)) add(kind, what(m[1]!));
+    } else if (JS_FILE.test(f.path)) {
+      const text = f.text.normalize("NFKC");
+      const { codeOnly: code, modules, bracketEscapes } = scanJs(text);
+      for (const [pattern, kind, what] of JS_NAMED) for (const m of code.matchAll(pattern)) add(kind, what(m[1]!));
+      for (const prop of bracketEscapes) add("hidden", prop);
+      for (const spec of modules) classifyJsModule(spec, add);
     }
-    const code = codeOnly(text);
-    for (const [pattern, kind, what] of NAMED) for (const m of code.matchAll(pattern)) add(kind, what(m[1]!));
   }
   return r;
 }

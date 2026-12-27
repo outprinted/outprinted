@@ -159,7 +159,9 @@ A part that declares nothing is tried as one rigid body, by its exact mass, cent
 - \`joint(child, parent=, kind="hinge" | "slide" | "ball", axis=, anchor=, range=)\` is declared, never guessed. A child passes through its parent unless \`collide_parent=True\`, for a stop, or a \`contact_pair\`.
 - \`couple(driver, follower, ratio=)\` ties two joints: \`-z_driver / z_follower\` for external spur gears, mm per degree for a rack. Never with teeth that collide: give coupled gears smooth pitch cylinders and leave the teeth to check_motion.
 - \`spawn_pose\` is another place for a loose body to start. What hangs on a wall is a \`rigid_body(..., fixed=True)\` with its flat back to +Y.
-- A \`trial\` runs in Try it and the same way in \`check_physics\`; \`observe=\` reports a second joint, such as the last gear of a train. Overlaps at the start, a target that is no body and a joint past its stop fail it. All of it is rigid: it says nothing of whether the part or its layers hold.`
+- A \`trial\` runs in Try it and the same way in \`check_physics\`; \`observe=\` reports a second joint, such as the last gear of a train. Overlaps at the start, a target that is no body and a joint past its stop fail it. All of it is rigid: it says nothing of whether the part or its layers hold.
+- For custom meshes, cables, motors, sensors, or raw XML, main.py also supports \`prop(cad_shape)\`, \`site()\`, \`tendon()\`, \`actuator()\`, \`sensor()\`, and \`mjcf()\`${commands.has("library_docs") ? " (see `library_docs` for arguments)" : ""}.
+- A project \`sim.js\` beside main.py (or \`physics_scene(script=...)\`) can export \`init(w)\`, \`step(w)\`, and headless \`checks\` (\`check_physics\` runs \`checks\`, \`look({ physics: { at_ms: 1000 } })\` renders poses and overlays)${commands.has("library_docs") ? '; see `library_docs("sim.js")` for the `w` API and strict `checks` contract' : ""}.`
         : undefined,
   },
   {

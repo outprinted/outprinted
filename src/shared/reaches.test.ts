@@ -79,6 +79,50 @@ describe("reachesOf", () => {
     ]);
     expect(onlyDraws(r)).toBe(true);
   });
+
+  it("scans JS/TS simulation scripts for network, dynamic code, and host/DOM reaches while leaving clean scripts alone", () => {
+    const clean = reachesOf([
+      { path: "main.py", text: "from build123d import Box" },
+      {
+        path: "sim.js",
+        text: [
+          "class PID { constructor(kp) { this.kp = kp; } }",
+          "// fetch('https://example.com') and eval('x') in comments are ignored",
+          'const label = "require(\'fs\') and process.env";',
+          "const fs = 1000;",
+          "export function step(w) {",
+          "  const b = w.body('drone');",
+          "  if (b) w.applyLocalForce('drone', [0, 0, b.mass * 9.81]);",
+          "  w.show('alt', 'Altitude', b ? b.pos[2] : 0, 'm');",
+          "}",
+        ].join("\n"),
+      },
+    ]);
+    expect(onlyDraws(clean)).toBe(true);
+
+    const risky = reachesOf([
+      {
+        path: "sim.js",
+        text: [
+          "fetch('https://evil.test');",
+          "const ws = new WebSocket('wss://evil.test');",
+          "eval('1+1');",
+          "const fn = new Function('return 1');",
+          "importScripts('x.js');",
+          "const m = import('node:child_process');",
+          "const fsMod = require('fs');",
+          "const env = process.env;",
+          "localStorage.setItem('k', document.cookie);",
+          "window.open('x');",
+        ].join("\n"),
+      },
+    ]);
+    expect(onlyDraws(risky)).toBe(false);
+    expect(risky.internet).toEqual(expect.arrayContaining(["fetch()", "WebSocket"]));
+    expect(risky.hidden).toEqual(expect.arrayContaining(["eval()", "Function()", "importScripts()", "import()"]));
+    expect(risky.files).toEqual(expect.arrayContaining(["fs", "localStorage"]));
+    expect(risky.programs).toEqual(expect.arrayContaining(["require()", "child_process", "process", "document", "window"]));
+  });
 });
 
 describe("takenModule", () => {

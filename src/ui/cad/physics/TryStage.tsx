@@ -5,12 +5,12 @@ import { cn } from "@platform/ui/utils.ts";
 import { moved } from "../../../cad/moves";
 import { sayNumber, sayReading, sliderOf } from "../../../cad/physics/actions";
 import { DRAG, type GrabMode } from "../../../cad/physics/sim";
-import type { DeclaredTrial, Vec3 } from "../../../cad/physics/types";
+import type { DeclaredTrial, SimControl, Vec3 } from "../../../cad/physics/types";
 import { ChangeButton, Dock, SoundButton } from "../tabs/Dock";
 import type { ViewportHandle } from "../Viewport";
 import type { Place } from "../Handles";
 import { type Mark, type Placed, placeMarks, type Rect, round } from "./marks";
-import { type Live, type Physics, useLive } from "./usePhysics";
+import { formatScriptControlValue, type Live, type Physics, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
 
 /**
  * What Try it lays over the stage: a mark on the part for each thing that can
@@ -130,7 +130,8 @@ function Marks({ physics, viewport, layer }: { physics: Physics; viewport: Props
     const seen = (corners: Vec3[]) => round(corners.flatMap((at) => place(at, -1) ?? []));
     const part = seen(scene.bodies.flatMap(({ boxMm, solids }) => (boxMm ? cornersOf(boxMm, now.solidMoves[solids[0]!]) : [])));
     const things = scene.props.flatMap((p, i) => {
-      const [x, y, z] = p.kind === "box" ? p.size : [p.size[0]!, p.size[0]!, p.kind === "sphere" ? p.size[0]! : p.size[1]! + (p.kind === "capsule" ? p.size[0]! : 0)];
+      if (p.kind === "mesh" && p.boxMm) return seen(cornersOf(p.boxMm, now.propMatrices[i])) ?? [];
+      const [x, y, z] = p.kind === "box" || p.kind === "mesh" ? [p.size[0] ?? 10, p.size[1] ?? 10, p.size[2] ?? 10] : [p.size[0]!, p.size[0]!, p.kind === "sphere" ? p.size[0]! : p.size[1]! + (p.kind === "capsule" ? p.size[0]! : 0)];
       return seen(cornersOf([-x!, -y!, -z!, x!, y!, z!], now.propMatrices[i])) ?? [];
     });
     const placed = placeMarks(wanted, { w: base.width, h: base.height }, taken, was.current, part, things);
@@ -239,8 +240,58 @@ function grabHint(label: string, mode: GrabMode | null): string {
   return `Moving ${label}. Scroll to bring it nearer, A and D turn it.`;
 }
 
+/** Quick interactive `sim.js` controls right in the stage dock. */
+function DockScriptControls({ controls, disabled, onInput }: { controls: readonly SimControl[]; disabled: boolean; onInput: (id: string, value: number | boolean) => void }) {
+  const buttons = controls.filter((c): c is Extract<SimControl, { kind: "button" }> => c.kind === "button");
+  const sliders = controls.filter((c): c is Extract<SimControl, { kind: "slider" }> => c.kind === "slider");
+  return (
+    <div data-testid="physics-dock-script-controls" className="flex max-h-36 flex-col gap-1.5 overflow-y-auto px-1">
+      {buttons.length > 0 && (
+        <div role="group" aria-label="Simulation buttons" className="flex flex-wrap gap-1 rounded-lg bg-surface-2 p-0.5">
+          {buttons.map((c) => (
+            <Button
+              key={c.id}
+              size="sm"
+              variant="ghost"
+              aria-pressed={c.toggle ? c.active : undefined}
+              disabled={disabled}
+              onClick={() => onInput(c.id, c.toggle ? !c.active : true)}
+              className={cn("text-body", c.active ? "bg-border-strong text-foreground hover:bg-border-strong" : "text-foreground/85")}
+            >
+              {c.label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {sliders.map((c) => {
+        const step = scriptControlStep(c.min, c.max, c.step);
+        const shown = formatScriptControlValue(c.value, step, c.unit);
+        return (
+          <label key={c.id} className="flex items-center gap-3 px-0.5 text-body">
+            <span className="whitespace-nowrap font-medium">{c.label}</span>
+            <input
+              type="range"
+              aria-label={c.label}
+              aria-valuetext={shown}
+              min={c.min}
+              max={c.max}
+              step={step}
+              value={c.value}
+              disabled={disabled}
+              onChange={(e) => onInput(c.id, Number(e.currentTarget.value))}
+              className="min-w-0 flex-1 cursor-pointer pointer-coarse:h-control"
+            />
+            <span className="min-w-12 text-right tabular-nums">{shown}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; ask: (words: string) => void }) {
   const { scene, loading, error, playing, slow, doing, open, grabbing, held } = physics;
+  const scriptControls = useScriptControls(physics.live);
   const off = !scene || loading;
   const set = scene?.trials.find((t) => t.id === open);
   const row = useRef<HTMLDivElement>(null);
@@ -306,6 +357,7 @@ function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; as
         grabbing && <div className="px-1 text-center text-body text-muted-foreground">{grabHint(grabbing, physics.grabMode)}</div>
       )}
       {set && !grabbing && <ActionSlider key={set.id} trial={set} physics={physics} />}
+      {scriptControls.length > 0 && !grabbing && <DockScriptControls controls={scriptControls} disabled={off} onInput={physics.setScriptInput} />}
       <div className={cn("flex min-w-0 gap-1.5", phone ? "flex-col" : "items-center")}>
         {actions}
         <div className="flex shrink-0 items-center justify-center gap-0.5">

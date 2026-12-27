@@ -1,17 +1,19 @@
 import { Worker as Thread } from "node:worker_threads";
 import type { Answer, Ask, Reply, Start } from "./headless";
-import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport } from "./types";
+import type { PhysicsSnapshot } from "./sim";
+import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, ScriptCheckReport } from "./types";
 import { type Worker, Workers } from "./workers";
 
 /**
- * Trials and overlaps worked out on the server, for `check_physics` and for
- * what Try it opens with. A heavy part takes the solver minutes, in which the
- * server's own thread has everyone else to answer, so it runs on others.
+ * Trials, scripted checks, step-to snapshots, and overlaps worked out on the
+ * server, for `check_physics` and for what Try it opens with. A heavy part or
+ * runaway script runs on a worker thread so the server stays responsive and
+ * can terminate stalled workers cleanly.
  */
 
 /** Short, so that the dev server's next trial is run by the solver as it was last edited. */
 const IDLE_MS = 5000;
-/** Per-trial cap (or single-request cap for non-trial asks) so a stalled simulation cannot hold a worker slot forever without killing healthy multi-trial batches. */
+/** Per-trial / per-check cap (or single-request cap for non-batch asks) so a stalled simulation cannot hold a worker slot forever without killing healthy batches. */
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 /** The solver's program: beside the built server (scripts/vite.ts), or as it is written. */
@@ -29,7 +31,7 @@ interface Waiting {
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
   arm: () => void;
-  completed: PhysicsTrialReport[];
+  completed: Array<PhysicsTrialReport | ScriptCheckReport>;
 }
 
 class Solver implements Worker<Request, Answer> {
@@ -81,13 +83,19 @@ class Solver implements Worker<Request, Answer> {
             if (this.waiting !== entry) return;
             this.waiting = null;
             this.end();
-            const stalled = ask.what === "trials" ? ask.trials[entry.completed.length] : undefined;
-            const detail =
-              ask.what === "trials"
-                ? stalled
-                  ? ` on trial "${stalled.name}" (${entry.completed.length}/${ask.trials.length} completed)`
-                  : ` (${entry.completed.length}/${ask.trials.length} completed)`
-                : "";
+            let detail = "";
+            if (ask.what === "trials") {
+              const stalled = ask.trials[entry.completed.length];
+              detail = stalled
+                ? ` on trial "${stalled.name}" (${entry.completed.length}/${ask.trials.length} completed)`
+                : ` (${entry.completed.length}/${ask.trials.length} completed)`;
+            } else if (ask.what === "scriptChecks") {
+              detail = ask.name
+                ? ` on script check "${ask.name}" (${entry.completed.length} completed)`
+                : ` on script checks (${entry.completed.length} completed)`;
+            } else if (ask.what === "stepTo") {
+              detail = ` during stepTo(${ask.atMs} ms)`;
+            }
             entry.reject(new Error(`the physics solver timed out after ${timeoutMs} ms${detail}`));
           }, timeoutMs);
           entry.timer.unref();
@@ -129,3 +137,36 @@ export const overlapsAtStart = (scene: CompiledPhysicsScene, mm: number): Promis
 /** Runs `trials`, or all the scene has, one after another. `timeoutMs` caps each trial individually. */
 export const runHeadlessTrials = (scene: CompiledPhysicsScene, trials?: readonly DeclaredTrial[], opts?: { timeoutMs?: number }): Promise<PhysicsTrialReport[]> =>
   solvers.run<PhysicsTrialReport[]>({ ask: { what: "trials", scene, trials: trials?.length ? trials : scene.trials }, timeoutMs: opts?.timeoutMs }).done;
+
+/** Runs scripted checks exported by `sim.js` (or one matching `opts.name`). `timeoutMs` caps each check individually and terminates runaway workers. */
+export const runHeadlessScriptChecks = (scene: CompiledPhysicsScene, opts?: { name?: string; timeoutMs?: number }): Promise<ScriptCheckReport[]> =>
+  solvers.run<ScriptCheckReport[]>({ ask: { what: "scriptChecks", scene, ...(opts?.name !== undefined ? { name: opts.name } : {}) }, timeoutMs: opts?.timeoutMs }).done;
+
+/** Lists declared check names exported by `sim.js` (empty when absent or failing to compile). */
+export const listHeadlessScriptChecks = (scene: CompiledPhysicsScene): Promise<string[]> =>
+  solvers.run<string[]>({ ask: { what: "scriptCheckNames", scene } }).done;
+
+/** Resets to `poseId`/`settleMs`, optionally runs `trial` or applies script `inputs`, steps `atMs` ticks, and returns the exact `PhysicsSnapshot`. */
+export const stepHeadlessTo = (
+  scene: CompiledPhysicsScene,
+  opts: {
+    atMs: number;
+    trial?: DeclaredTrial;
+    inputs?: Record<string, number | boolean>;
+    settleMs?: number;
+    poseId?: string;
+    timeoutMs?: number;
+  },
+): Promise<PhysicsSnapshot> =>
+  solvers.run<PhysicsSnapshot>({
+    ask: {
+      what: "stepTo",
+      scene,
+      atMs: opts.atMs,
+      ...(opts.trial ? { trial: opts.trial } : {}),
+      ...(opts.inputs ? { inputs: opts.inputs } : {}),
+      ...(opts.settleMs !== undefined ? { settleMs: opts.settleMs } : {}),
+      ...(opts.poseId !== undefined ? { poseId: opts.poseId } : {}),
+    },
+    timeoutMs: opts.timeoutMs,
+  }).done;

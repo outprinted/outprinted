@@ -4,11 +4,14 @@ import type {
   CompiledBody,
   CompiledPhysicsScene,
   DeclaredJoint,
+  DeclaredMjcfFragment,
   DeclaredProp,
+  DeclaredSite,
+  Quat4,
   Vec3,
 } from "./types";
 import { furnish, type Slab, type Thing } from "./furniture";
-import { axisAngleToQuat, quatMul, rotateVecByQuat } from "./inertia";
+import { axisAngleToQuat, eulerDegToQuat, quatMul, rotateVecByQuat } from "./inertia";
 
 /**
  * Pure TypeScript compiler from the CAD-unit physics scene (mm, g,
@@ -40,6 +43,188 @@ function fmt(n: number): string {
 
 function fmtVec(v: readonly number[], scale = 1): string {
   return v.map((x) => fmt(x * scale)).join(" ");
+}
+
+const MJCF_OUTER_SECTIONS = new Set([
+  "mujoco",
+  "worldbody",
+  "asset",
+  "actuator",
+  "sensor",
+  "tendon",
+  "equality",
+  "contact",
+  "default",
+  "option",
+  "compiler",
+]);
+
+const MJCF_ALWAYS_FORBIDDEN_TAGS = new Set(["mujoco", "worldbody", "compiler"]);
+
+const MJCF_FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
+  [/<\s*include\b/i, "mjcf() fragment must not contain <include> tags"],
+  [/\b(?:file\w*|meshdir|texturedir|assetdir)\s*=/i, "mjcf() fragment must not contain file= or asset directory attributes"],
+  [/<!\s*doctype\b/i, "mjcf() fragment must not contain <!DOCTYPE declarations"],
+  [/<!\s*entity\b/i, "mjcf() fragment must not contain <!ENTITY declarations"],
+  [/<\?/, "mjcf() fragment must not contain <? XML processing instructions"],
+];
+
+/** Strip XML comments strictly outside of `<...>` tags so `"<!--"` inside an attribute value cannot mask subsequent markup. */
+function stripXmlCommentsOutsideTags(xml: string): string {
+  let out = "";
+  let i = 0;
+  const n = xml.length;
+  while (i < n) {
+    if (xml.startsWith("<!--", i)) {
+      const end = xml.indexOf("-->", i + 4);
+      if (end < 0) throw new Error("mjcf() fragment has an unclosed XML comment");
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith("-->", i)) {
+      throw new Error("mjcf() fragment has an unmatched XML comment terminator");
+    }
+    if (xml[i] === "<") {
+      // Copy the entire tag verbatim (respecting quoted attribute values) so attribute text is never mistaken for comment delimiters.
+      let j = i + 1;
+      let quote: string | null = null;
+      while (j < n) {
+        const ch = xml[j]!;
+        if (quote !== null) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === ">") {
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (quote !== null) throw new Error("mjcf() fragment has an unclosed attribute quote");
+      out += xml.slice(i, j);
+      i = j;
+      continue;
+    }
+    out += xml[i]!;
+    i++;
+  }
+  return out;
+}
+
+/** Validate a raw MJCF XML fragment against file-inclusion, section-escape, and unbalanced-tag directives. */
+export function validateMjcfFragment(xml: string, inside: string | null = null): string {
+  const trimmed = xml.trim();
+  if (!trimmed) throw new Error("mjcf() xml must be a non-empty string");
+
+  const stripped = stripXmlCommentsOutsideTags(trimmed);
+  for (const [pattern, message] of MJCF_FORBIDDEN) {
+    if (pattern.test(stripped)) throw new Error(message);
+  }
+  if (stripped.includes("<!")) {
+    throw new Error("mjcf() fragment must not contain <! XML declarations");
+  }
+
+  const stack: string[] = [];
+  for (let i = 0, n = stripped.length; i < n; ) {
+    const lt = stripped.indexOf("<", i);
+    if (lt < 0) break;
+    let j = lt + 1;
+    let quote: string | null = null;
+    while (j < n) {
+      const ch = stripped[j]!;
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "<") {
+        throw new Error("mjcf() fragment has a malformed XML tag");
+      } else if (ch === ">") {
+        break;
+      }
+      j++;
+    }
+    if (quote !== null) throw new Error("mjcf() fragment has an unclosed attribute quote");
+    if (j >= n) throw new Error("mjcf() fragment has an unclosed XML tag");
+
+    const inner = stripped
+      .slice(lt + 1, j)
+      .replace(/"[^"]*"|'[^']*'/g, "")
+      .trim();
+    if (!inner) throw new Error("mjcf() fragment has an empty XML tag");
+
+    if (inner.startsWith("/")) {
+      const m = /^\/\s*([A-Za-z_][\w:.-]*)\s*$/.exec(inner);
+      if (!m) throw new Error(`mjcf() fragment has a malformed closing tag </${inner.slice(1)}>`);
+      const tag = m[1]!;
+      const lower = tag.toLowerCase();
+      if (MJCF_ALWAYS_FORBIDDEN_TAGS.has(lower)) {
+        throw new Error(`mjcf() fragment must not contain </${tag}> tags`);
+      }
+      if (stack.length === 0) {
+        if (MJCF_OUTER_SECTIONS.has(lower)) {
+          throw new Error(`mjcf() fragment must not close outer MJCF section </${tag}>`);
+        }
+        throw new Error(`mjcf() fragment has an unmatched closing tag </${tag}>`);
+      }
+      const opened = stack.pop()!;
+      if (opened !== tag) {
+        throw new Error(`mjcf() fragment has mismatched closing tag </${tag}> (expected </${opened}>)`);
+      }
+    } else {
+      const selfClosing = inner.endsWith("/");
+      const m = /^([A-Za-z_][\w:.-]*)(?:\s|$|\/)/.exec(inner);
+      if (!m) throw new Error("mjcf() fragment has a malformed opening XML tag");
+      const tag = m[1]!;
+      const lower = tag.toLowerCase();
+      if (MJCF_ALWAYS_FORBIDDEN_TAGS.has(lower)) {
+        throw new Error(`mjcf() fragment must not contain <${tag}> tags`);
+      }
+      if (inside !== null && MJCF_OUTER_SECTIONS.has(lower)) {
+        throw new Error(`mjcf() fragment inside "${inside}" must not contain top-level <${tag}> section`);
+      }
+      if (!selfClosing) stack.push(tag);
+    }
+    i = j + 1;
+  }
+
+  if (stack.length > 0) {
+    throw new Error(`mjcf() fragment has unclosed XML tag(s): ${stack.map((t) => `<${t}>`).join(", ")}`);
+  }
+  return trimmed;
+}
+
+function indentFragment(xml: string, pad: string, inside: string | null = null): string[] {
+  const clean = validateMjcfFragment(xml, inside);
+  return clean.split(/\r?\n/).map((line) => `${pad}${line}`);
+}
+
+function hexToRgba(hex: string, fallback = "0.231 0.51 0.965 1"): string {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(hex.trim());
+  if (!m) return fallback;
+  const raw = m[1]!;
+  let r: number;
+  let g: number;
+  let b: number;
+  let a = 1;
+  if (raw.length === 3) {
+    r = parseInt(raw[0]! + raw[0]!, 16) / 255;
+    g = parseInt(raw[1]! + raw[1]!, 16) / 255;
+    b = parseInt(raw[2]! + raw[2]!, 16) / 255;
+  } else {
+    r = parseInt(raw.slice(0, 2), 16) / 255;
+    g = parseInt(raw.slice(2, 4), 16) / 255;
+    b = parseInt(raw.slice(4, 6), 16) / 255;
+    if (raw.length === 8) a = parseInt(raw.slice(6, 8), 16) / 255;
+  }
+  return `${fmt(r)} ${fmt(g)} ${fmt(b)} ${fmt(a)}`;
+}
+
+function rotateVecByQuatConj(q: Quat4, v: Vec3): Vec3 {
+  return rotateVecByQuat([q[0], -q[1], -q[2], -q[3]], v);
+}
+
+function serializeSiteTag(s: DeclaredSite, relPos: Vec3): string {
+  return `<site name="${escapeAttr(s.name)}" pos="${fmtVec(relPos, MM)}" size="${fmt(s.sizeMm * MM)}" rgba="${hexToRgba(s.color)}"/>`;
 }
 
 function escapeAttr(s: string): string {
@@ -143,38 +328,96 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolea
   return `<joint ${attrs.join(" ")}/>`;
 }
 
-function serializePropBody(p: DeclaredProp, geomMap: Map<string, string[]>): string {
-  const gName = `${p.id}_g0`;
-  geomMap.set(p.id, [gName]);
+function serializePropBody(
+  p: DeclaredProp,
+  geomMap: Map<string, string[]>,
+  sites: readonly DeclaredSite[],
+  fragments: readonly DeclaredMjcfFragment[],
+): string {
   const frAttr = p.friction ? ` friction="${fmtVec(p.friction)}"` : "";
-  const eulerAttr =
-    p.eulerDeg[0] || p.eulerDeg[1] || p.eulerDeg[2] ? ` euler="${fmtVec(p.eulerDeg, DEG)}"` : "";
-  const massAttr = p.fixed ? "" : ` mass="${fmt(Math.max(1e-4, p.massG * 1e-3))}"`;
+  const hasRot = Boolean(p.eulerDeg[0] || p.eulerDeg[1] || p.eulerDeg[2]);
+  const eulerAttr = hasRot ? ` euler="${fmtVec(p.eulerDeg, DEG)}"` : "";
+  const lines: string[] = [`    <body name="${escapeAttr(p.id)}" pos="${fmtVec(p.pos, MM)}"${eulerAttr}>`];
+  const gNames: string[] = [];
 
-  let geom: string;
-  if (p.kind === "sphere") {
-    geom = `<geom name="${escapeAttr(gName)}" type="sphere" size="${fmt((p.size[0] ?? 5) * MM)}"${massAttr}${frAttr}/>`;
-  } else if (p.kind === "cylinder" || p.kind === "capsule") {
-    const r = (p.size[0] ?? 4) * MM;
-    const hh = (p.size[1] ?? 20) * MM;
-    geom = `<geom name="${escapeAttr(gName)}" type="${p.kind}" size="${fmt(r)} ${fmt(hh)}"${massAttr}${frAttr}/>`;
+  if (p.kind === "mesh") {
+    if (!p.fixed) {
+      lines.push("      <freejoint/>");
+      const massKg = Math.max(1e-5, p.massG * 1e-3);
+      const iMin = Math.max(1e-12, massKg * 1e-9);
+      let diag: Vec3;
+      if (p.diagInertiaGmm2) {
+        diag = [
+          Math.max(iMin, p.diagInertiaGmm2[0] * 1e-9),
+          Math.max(iMin, p.diagInertiaGmm2[1] * 1e-9),
+          Math.max(iMin, p.diagInertiaGmm2[2] * 1e-9),
+        ];
+      } else {
+        const sx = (p.size[0] ?? 10) * MM;
+        const sy = (p.size[1] ?? 10) * MM;
+        const sz = (p.size[2] ?? 10) * MM;
+        diag = [
+          Math.max(iMin, (massKg * (sy * sy + sz * sz)) / 3),
+          Math.max(iMin, (massKg * (sx * sx + sz * sz)) / 3),
+          Math.max(iMin, (massKg * (sx * sx + sy * sy)) / 3),
+        ];
+      }
+      const quat = p.inertiaQuat ?? [1, 0, 0, 0];
+      lines.push(`      <inertial pos="0 0 0" quat="${fmtVec(quat)}" mass="${fmt(massKg)}" diaginertia="${fmtVec(diag)}"/>`);
+    }
+    const hulls = p.hulls?.length ? p.hulls : p.mesh ? [{ name: `${p.id}_h0`, ...p.mesh }] : [];
+    if (hulls.length > 0) {
+      hulls.forEach((hull, k) => {
+        const gName = `${p.id}_g${k}`;
+        gNames.push(gName);
+        lines.push(`      <geom name="${escapeAttr(gName)}" type="mesh" mesh="${escapeAttr(hull.name)}"${frAttr}/>`);
+      });
+    } else {
+      const gName = `${p.id}_g0`;
+      gNames.push(gName);
+      const s: Vec3 = [p.size[0] ?? 10, p.size[1] ?? 10, p.size[2] ?? 10];
+      lines.push(`      <geom name="${escapeAttr(gName)}" type="box" size="${fmtVec(s, MM)}"${frAttr}/>`);
+    }
+    geomMap.set(p.id, gNames);
   } else {
-    const s: Vec3 = [p.size[0] ?? 10, p.size[1] ?? 10, p.size[2] ?? 10];
-    geom = `<geom name="${escapeAttr(gName)}" type="box" size="${fmtVec(s, MM)}"${massAttr}${frAttr}/>`;
+    const gName = `${p.id}_g0`;
+    gNames.push(gName);
+    geomMap.set(p.id, gNames);
+    const massAttr = p.fixed ? "" : ` mass="${fmt(Math.max(1e-4, p.massG * 1e-3))}"`;
+
+    let geom: string;
+    if (p.kind === "sphere") {
+      geom = `<geom name="${escapeAttr(gName)}" type="sphere" size="${fmt((p.size[0] ?? 5) * MM)}"${massAttr}${frAttr}/>`;
+    } else if (p.kind === "cylinder" || p.kind === "capsule") {
+      const r = (p.size[0] ?? 4) * MM;
+      const hh = (p.size[1] ?? 20) * MM;
+      geom = `<geom name="${escapeAttr(gName)}" type="${p.kind}" size="${fmt(r)} ${fmt(hh)}"${massAttr}${frAttr}/>`;
+    } else {
+      const s: Vec3 = [p.size[0] ?? 10, p.size[1] ?? 10, p.size[2] ?? 10];
+      geom = `<geom name="${escapeAttr(gName)}" type="box" size="${fmtVec(s, MM)}"${massAttr}${frAttr}/>`;
+    }
+
+    if (!p.fixed) lines.push("      <freejoint/>");
+    lines.push(`      ${geom}`);
+    for (const [i, shape] of (p.more ?? []).entries()) {
+      const name = `${p.id}_g${i + 1}`;
+      gNames.push(name);
+      // Weighed with the shape itself: `massG` is the whole of it.
+      lines.push(`      ${serializePrimitiveGeom(name, shape, [0, 0, 0], p.friction).replace("/>", ' mass="0"/>')}`);
+    }
   }
 
-  return [
-    `    <body name="${escapeAttr(p.id)}" pos="${fmtVec(p.pos, MM)}"${eulerAttr}>`,
-    ...(p.fixed ? [] : ["      <freejoint/>"]),
-    `      ${geom}`,
-    ...(p.more ?? []).map((shape, i) => {
-      const name = `${p.id}_g${i + 1}`;
-      geomMap.get(p.id)!.push(name);
-      // Weighed with the shape itself: `massG` is the whole of it.
-      return `      ${serializePrimitiveGeom(name, shape, [0, 0, 0], p.friction).replace("/>", ' mass="0"/>')}`;
-    }),
-    "    </body>",
-  ].join("\n");
+  const q = hasRot ? eulerDegToQuat(p.eulerDeg) : null;
+  for (const s of sites) {
+    const d = sub3(s.pos, p.pos);
+    const rel = q ? rotateVecByQuatConj(q, d) : d;
+    lines.push(`      ${serializeSiteTag(s, rel)}`);
+  }
+  for (const frag of fragments) {
+    lines.push(...indentFragment(frag.xml, "      ", p.id));
+  }
+  lines.push("    </body>");
+  return lines.join("\n");
 }
 
 /** A slab as boxes, and its corners as posts where they are rounded by more than a finger's breadth. */
@@ -227,7 +470,24 @@ export interface MjcfCompiled {
 export function compileMjcf(
   scene: Pick<
     CompiledPhysicsScene,
-    "floorZ" | "gravity" | "defaultFriction" | "timestep" | "contactSolrefTime" | "bodies" | "joints" | "couplings" | "pairs" | "props" | "setting" | "laid" | "wall"
+    | "floorZ"
+    | "gravity"
+    | "defaultFriction"
+    | "timestep"
+    | "contactSolrefTime"
+    | "bodies"
+    | "joints"
+    | "couplings"
+    | "pairs"
+    | "props"
+    | "sites"
+    | "tendons"
+    | "actuators"
+    | "sensors"
+    | "mjcfFragments"
+    | "setting"
+    | "laid"
+    | "wall"
   >,
 ): MjcfCompiled {
   const bodyMap = new Map<string, CompiledBody>();
@@ -249,6 +509,24 @@ export function compileMjcf(
     }
   }
 
+  const sitesByBody = new Map<string | null, DeclaredSite[]>();
+  const siteNameSet = new Set<string>();
+  for (const s of scene.sites ?? []) {
+    siteNameSet.add(s.name);
+    const list = sitesByBody.get(s.body) ?? [];
+    list.push(s);
+    sitesByBody.set(s.body, list);
+  }
+
+  const fragmentsByInside = new Map<string | null, DeclaredMjcfFragment[]>();
+  for (const frag of scene.mjcfFragments ?? []) {
+    // Validate every fragment unconditionally so unsafe XML is rejected even if `inside` does not match.
+    validateMjcfFragment(frag.xml, frag.inside);
+    const list = fragmentsByInside.get(frag.inside) ?? [];
+    list.push(frag);
+    fragmentsByInside.set(frag.inside, list);
+  }
+
   const assets: string[] = [];
   const geomNamesByBody = new Map<string, string[]>();
   const mjBodyIds: string[] = [];
@@ -256,6 +534,16 @@ export function compileMjcf(
   for (const b of scene.bodies) {
     for (const hull of b.hulls) {
       assets.push(serializeHullMeshAsset(hull, b.restPos));
+    }
+  }
+  for (const p of scene.props) {
+    if (p.kind !== "mesh") continue;
+    if (p.hulls && p.hulls.length > 0) {
+      for (const hull of p.hulls) {
+        assets.push(serializeHullMeshAsset(hull, [0, 0, 0]));
+      }
+    } else if (p.mesh) {
+      assets.push(serializeHullMeshAsset({ name: `${p.id}_h0`, ...p.mesh }, [0, 0, 0]));
     }
   }
 
@@ -305,6 +593,13 @@ export function compileMjcf(
     }
     geomNamesByBody.set(b.id, gNames);
 
+    for (const s of sitesByBody.get(b.id) ?? []) {
+      lines.push(`${pad}  ${serializeSiteTag(s, sub3(s.pos, b.restPos))}`);
+    }
+    for (const frag of fragmentsByInside.get(b.id) ?? []) {
+      lines.push(...indentFragment(frag.xml, `${pad}  `, b.id));
+    }
+
     for (const child of childrenOf.get(b.id) ?? []) {
       lines.push(emitBody(child, b.restPos, depth + 1));
     }
@@ -315,6 +610,9 @@ export function compileMjcf(
   const worldLines: string[] = [
     `    <geom name="${WORLD_FLOOR}" type="plane" pos="0 0 ${fmt(scene.floorZ * MM)}" size="2 2 0.01" contype="${MEETS.floor}" conaffinity="0" group="1"/>`,
   ];
+  for (const s of sitesByBody.get(null) ?? []) {
+    worldLines.push(`    ${serializeSiteTag(s, s.pos)}`);
+  }
 
   const roots = scene.bodies.filter((b) => !b.parentId || !bodyMap.has(b.parentId));
   for (const r of roots) {
@@ -322,7 +620,10 @@ export function compileMjcf(
   }
   for (const p of scene.props) {
     mjBodyIds.push(p.id);
-    worldLines.push(serializePropBody(p, geomNamesByBody));
+    worldLines.push(serializePropBody(p, geomNamesByBody, sitesByBody.get(p.id) ?? [], fragmentsByInside.get(p.id) ?? []));
+  }
+  for (const frag of fragmentsByInside.get("worldbody") ?? []) {
+    worldLines.push(...indentFragment(frag.xml, "    ", "worldbody"));
   }
 
   // Explicit contact pairs: declared contact_pair() AND joints with collideParent=true (overriding MuJoCo's default parent-child suppression).
@@ -399,6 +700,56 @@ export function compileMjcf(
     );
   }
 
+  for (const t of scene.tendons ?? []) {
+    if (t.sites.length < 2) continue;
+    const attrs: string[] = [
+      `name="${escapeAttr(t.name)}"`,
+      `width="${fmt(t.widthMm * MM)}"`,
+      `rgba="${hexToRgba(t.color, "0.961 0.62 0.043 1")}"`,
+    ];
+    if (t.stiffness > 0) attrs.push(`stiffness="${fmt(t.stiffness)}"`);
+    if (t.damping > 0) attrs.push(`damping="${fmt(t.damping)}"`);
+    if (t.restLengthMm !== null) attrs.push(`springlength="${fmt(t.restLengthMm * MM)}"`);
+    if (t.rangeMm !== null) attrs.push(`limited="true"`, `range="${fmt(t.rangeMm[0] * MM)} ${fmt(t.rangeMm[1] * MM)}"`);
+    tendonLines.push(`    <spatial ${attrs.join(" ")}>`);
+    for (const sName of t.sites) {
+      tendonLines.push(`      <site site="${escapeAttr(sName)}"/>`);
+    }
+    tendonLines.push("    </spatial>");
+  }
+
+  const actuatorLines: string[] = [];
+  for (const a of scene.actuators ?? []) {
+    const targetAttr = a.targetKind === "tendon" ? `tendon="${escapeAttr(a.target)}"` : `joint="${escapeAttr(a.target)}"`;
+    const attrs: string[] = [`name="${escapeAttr(a.name)}"`, targetAttr, `gear="${fmt(a.gear)}"`];
+    if (a.kind === "position" && a.kp !== undefined) attrs.push(`kp="${fmt(a.kp)}"`);
+    if ((a.kind === "position" || a.kind === "velocity") && a.kv !== undefined) attrs.push(`kv="${fmt(a.kv)}"`);
+    if (a.ctrlRange !== null) attrs.push(`ctrllimited="true"`, `ctrlrange="${fmt(a.ctrlRange[0])} ${fmt(a.ctrlRange[1])}"`);
+    if (a.forceRange !== null) attrs.push(`forcelimited="true"`, `forcerange="${fmt(a.forceRange[0])} ${fmt(a.forceRange[1])}"`);
+    actuatorLines.push(`    <${a.kind} ${attrs.join(" ")}/>`);
+  }
+
+  const sensorLines: string[] = [];
+  for (const sn of scene.sensors ?? []) {
+    if (
+      sn.kind === "touch" ||
+      sn.kind === "force" ||
+      sn.kind === "torque" ||
+      sn.kind === "velocimeter" ||
+      sn.kind === "gyro" ||
+      sn.kind === "accelerometer"
+    ) {
+      sensorLines.push(`    <${sn.kind} name="${escapeAttr(sn.name)}" site="${escapeAttr(sn.target)}"/>`);
+    } else if (sn.kind === "framepos" || sn.kind === "framequat") {
+      const objtype = siteNameSet.has(sn.target) ? "site" : "body";
+      sensorLines.push(`    <${sn.kind} name="${escapeAttr(sn.name)}" objtype="${objtype}" objname="${escapeAttr(sn.target)}"/>`);
+    } else if (sn.kind === "jointpos" || sn.kind === "jointvel") {
+      sensorLines.push(`    <${sn.kind} name="${escapeAttr(sn.name)}" joint="${escapeAttr(sn.target)}"/>`);
+    } else if (sn.kind === "tendonlen") {
+      sensorLines.push(`    <tendonpos name="${escapeAttr(sn.name)}" tendon="${escapeAttr(sn.target)}"/>`);
+    }
+  }
+
   const solrefT = Math.max(0.0002, Math.min(0.002, scene.contactSolrefTime ?? 0.0002));
   const parts = [
     '<mujoco model="cad_try_it">',
@@ -424,6 +775,15 @@ export function compileMjcf(
   if (contactLines.length > 0) {
     parts.push("  <contact>", ...contactLines, "  </contact>");
   }
+  if (actuatorLines.length > 0) {
+    parts.push("  <actuator>", ...actuatorLines, "  </actuator>");
+  }
+  if (sensorLines.length > 0) {
+    parts.push("  <sensor>", ...sensorLines, "  </sensor>");
+  }
+  for (const frag of fragmentsByInside.get(null) ?? []) {
+    parts.push(...indentFragment(frag.xml, "  "));
+  }
   parts.push("</mujoco>");
 
   return { mjcf: parts.join("\n"), mjBodyIds };
@@ -448,6 +808,14 @@ export function applyMassOverrides(
   const props = scene.props.map((p) => {
     const next = overrides[p.id];
     if (next === undefined || !Number.isFinite(next) || next <= 0) return p;
+    if (p.diagInertiaGmm2 && Math.abs(next - p.massG) >= 1e-6) {
+      const k = next / Math.max(1e-6, p.massG);
+      return {
+        ...p,
+        massG: next,
+        diagInertiaGmm2: [p.diagInertiaGmm2[0] * k, p.diagInertiaGmm2[1] * k, p.diagInertiaGmm2[2] * k] as Vec3,
+      };
+    }
     return { ...p, massG: next };
   });
   const compiled = compileMjcf({ ...scene, bodies, props });

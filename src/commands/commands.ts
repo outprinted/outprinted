@@ -9,6 +9,7 @@ import { z } from "zod";
 import { BUILD123D } from "../cad/build123d/names";
 import { motionsOf, readPython } from "../cad/build123d/program";
 import { aboutModel } from "../cad/import/convert";
+import { lookAtPhysics } from "../cad/physics/look";
 import { stepsSheet } from "../cad/print/cards";
 import { cadPicture, LOOK_OPTIONS } from "../cad/read";
 import type { Gives } from "../cad/stage";
@@ -232,6 +233,30 @@ async function look(p: Doc, a: z.infer<typeof LOOK>): Promise<Result> {
   const asked = r.ok && (a.views?.length !== 0 || !!a.eye);
   if (a.eye && (a.eye.at.length !== 3 || a.eye.target.length !== 3 || (a.eye.up && a.eye.up.length !== 3))) {
     return refused("eye vectors (at, target, up) must each have 3 numbers [x, y, z]");
+  }
+  if (a.physics && r.ok) {
+    try {
+      const phys = await lookAtPhysics(probe, {
+        trial: a.physics.trial,
+        atMs: a.physics.at_ms,
+        inputs: a.physics.inputs,
+        views: a.eye ? (a.views ?? []) : a.views,
+        corner: a.corner,
+        eye: a.eye ? { from: a.eye.at as [number, number, number], to: a.eye.target as [number, number, number], up: (a.eye.up ?? [0, 0, 1]) as [number, number, number] } : undefined,
+        width: a.width,
+      });
+      return {
+        lines: [
+          `a physics look at ${at || "the project as it stands"}, not a version — ok${said.faults ? `, ${said.faults} fault${said.faults === 1 ? "" : "s"}` : ""}`,
+          ...phys.summary,
+          ...news(said, p.reader?.(s)),
+        ],
+        exit: said.faults ? FAULTS : OK,
+        pictures: { dataUrl: phys.dataUrl, shows: phys.shows },
+      };
+    } catch (e) {
+      return refused(e instanceof Error ? e.message : String(e));
+    }
   }
   const picture = asked
     ? await cadPicture(probe, s, {
@@ -526,7 +551,7 @@ export const COMMANDS: Record<"add_file" | "set_param" | "look" | "history" | "c
   },
   look: {
     schema: LOOK,
-    description: "Probe the workspace without saving a version: report and pictures (views, section, box, eye, apart, hardware, printed, pieces, fit_map, params, motions, or steps).",
+    description: "Probe the workspace without saving a version: report and pictures (views, section, box, eye, apart, hardware, printed, pieces, fit_map, params, motions, physics, or steps).",
     readOnly: true,
     run: look,
   },

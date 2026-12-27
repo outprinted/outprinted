@@ -122,11 +122,19 @@ export interface DeclaredReadout {
   of: string;
 }
 
+/** Tessellated triangle mesh for a custom CAD `prop(shape)` in local body mm coordinates (centered at COM). */
+export interface PropMesh {
+  vertsB64: string;
+  facesB64: string;
+  vertCount: number;
+  triCount: number;
+}
+
 export interface DeclaredProp {
   id: string;
   label: string;
   look?: PropLook;
-  kind: "box" | "cylinder" | "capsule" | "sphere";
+  kind: "box" | "cylinder" | "capsule" | "sphere" | "mesh";
   pos: Vec3;
   eulerDeg: Vec3;
   size: number[];
@@ -138,6 +146,114 @@ export interface DeclaredProp {
   standing?: true;
   /** What else of it things meet, in its own coordinates: a mug's handle, which a hook goes through. */
   more?: CollisionPrimitive[];
+  /** Custom CAD prop visual mesh (local mm, centered at COM) when `kind === "mesh"`. */
+  mesh?: PropMesh;
+  /** Collision mode for custom CAD mesh props (`"convex"` default, or `"coacd"` for concave shapes). */
+  collision?: "convex" | "coacd";
+  /** Compiled convex collision hulls for `kind === "mesh"` props. */
+  hulls?: CollisionHull[];
+  /** Principal inertia tensor in g*mm^2 and inertia frame quaternion for `kind === "mesh"` props. */
+  diagInertiaGmm2?: Vec3;
+  inertiaQuat?: Quat4;
+  /** Local bounding box [minX, minY, minZ, maxX, maxY, maxZ] in mm for `kind === "mesh"` props. */
+  boxMm?: [number, number, number, number, number, number];
+}
+
+/** Named MuJoCo `<site>` attached to a rigid body (or world when `body === null`) in CAD mm coordinates. */
+export interface DeclaredSite {
+  id: string;
+  name: string;
+  body: string | null;
+  pos: Vec3;
+  sizeMm: number;
+  color: string;
+}
+
+/** Spatial tendon routed through named sites (cables, bungees, slings, catapults). */
+export interface DeclaredTendon {
+  id: string;
+  name: string;
+  sites: string[];
+  stiffness: number;
+  damping: number;
+  restLengthMm: number | null;
+  rangeMm: [number, number] | null;
+  widthMm: number;
+  color: string;
+}
+
+/** MuJoCo actuator attached to a joint or tendon. */
+export interface DeclaredActuator {
+  id: string;
+  name: string;
+  kind: "motor" | "position" | "velocity";
+  target: string;
+  targetKind: "joint" | "tendon";
+  gear: number;
+  kp?: number;
+  kv?: number;
+  ctrlRange: [number, number] | null;
+  forceRange: [number, number] | null;
+}
+
+/** MuJoCo sensor reading live physical state via `d.sensordata`. */
+export interface DeclaredSensor {
+  id: string;
+  name: string;
+  kind: "touch" | "force" | "torque" | "framepos" | "framequat" | "velocimeter" | "gyro" | "accelerometer" | "jointpos" | "jointvel" | "tendonlen";
+  target: string;
+}
+
+/** Validated raw MJCF XML fragment injected into a body (`inside = bodyId`) or top-level `<mujoco>` (`inside = null`). */
+export interface DeclaredMjcfFragment {
+  id: string;
+  xml: string;
+  inside: string | null;
+}
+
+/** Interactive control registered dynamically by a project's `sim.js`. */
+export type SimControl =
+  | { kind: "button"; id: string; label: string; toggle?: boolean; active: boolean }
+  | { kind: "slider"; id: string; label: string; min: number; max: number; step?: number; value: number; unit?: string };
+
+/** Pure-data 3D debug/telemetry drawing primitive emitted by `sim.js` (`w.draw.*`), rendered by both Three.js and C++ `look()`. */
+export type SimDrawCmd =
+  | { kind: "arrow"; fromM: Vec3; toM: Vec3; color: string; radiusMm?: number; label?: string }
+  | { kind: "line"; pointsM: Vec3[]; color: string; width?: number }
+  | { kind: "ring"; centerM: Vec3; normal: Vec3; radiusMm: number; color: string }
+  | { kind: "sphere"; centerM: Vec3; radiusMm: number; color: string; alpha?: number }
+  | { kind: "label"; posM: Vec3; text: string; color: string };
+
+/** Scripted simulation source loaded from a project file (default `sim.js`). */
+export interface CompiledScript {
+  name: string;
+  source: string;
+}
+
+/** Headless verification report for one scripted check exported by `sim.js`. */
+export interface ScriptCheckReport {
+  name: string;
+  passed: boolean;
+  durationMs: number;
+  /** Final values of all `w.show(...)` readouts at end of check. */
+  readouts: Record<string, { label: string; value: number; unit: string }>;
+  /** Peak script-applied force (N) and torque (N·m) disclosed for physical honesty. */
+  peakScriptForceN: number;
+  peakScriptTorqueNm: number;
+  /** Peak solved MuJoCo actuator force (N) and torque (N·m) when actuators exerted effort. */
+  peakActuatorForceN?: number;
+  peakActuatorTorqueNm?: number;
+  /** Non-default gravity vector (m/s^2) when `w.setGravity(...)` overrode scene gravity. */
+  gravityOverride?: Vec3;
+  /** Peak non-default wind vector (m/s) when `w.setWind(...)` overrode initial wind. */
+  windOverride?: Vec3;
+  /** Unique MuJoCo equality constraint names toggled via `w.setEqActive(...)`. */
+  eqToggled?: string[];
+  /** True if `qpos` or `qvel` was mutated directly outside MuJoCo physics ("moved by the program"). */
+  teleported: boolean;
+  diverged: boolean;
+  error?: string;
+  notes: string[];
 }
 
 interface TrialExpectation {
@@ -216,6 +332,7 @@ export interface DeclaredPhysics {
     gravity?: Vec3;
     friction?: Friction3;
     setting?: SettingKind;
+    script?: string;
   };
   solids: SolidPhysicsMeta[];
   bodies?: DeclaredRigidBody[];
@@ -223,6 +340,11 @@ export interface DeclaredPhysics {
   couplings?: DeclaredCoupling[];
   pairs?: DeclaredContactPair[];
   props?: DeclaredProp[];
+  sites?: DeclaredSite[];
+  tendons?: DeclaredTendon[];
+  actuators?: DeclaredActuator[];
+  sensors?: DeclaredSensor[];
+  mjcfFragments?: DeclaredMjcfFragment[];
   trials?: DeclaredTrial[];
   spawnPoses?: DeclaredSpawnPose[];
   readouts?: DeclaredReadout[];
@@ -291,6 +413,12 @@ export interface CompiledPhysicsScene {
   couplings: DeclaredCoupling[];
   pairs: DeclaredContactPair[];
   props: DeclaredProp[];
+  sites?: DeclaredSite[];
+  tendons?: DeclaredTendon[];
+  actuators?: DeclaredActuator[];
+  sensors?: DeclaredSensor[];
+  mjcfFragments?: DeclaredMjcfFragment[];
+  script?: CompiledScript;
   trials: DeclaredTrial[];
   spawnPoses: DeclaredSpawnPose[];
   setting: SettingKind;

@@ -9,6 +9,7 @@ import type {
   CompiledPhysicsScene,
   DeclaredProp,
   InitialPenetration,
+  SimDrawCmd,
   Vec3,
 } from "../../../cad/physics/types";
 import type { GrabLine, PhysicsSnapshot } from "../../../cad/physics/sim";
@@ -18,7 +19,7 @@ import { spread, type Work } from "../spread";
 import { rayAt } from "../viewportDraw";
 import { seen, showPart } from "../viewportPose";
 import { frameBox, injectBodyXform, lookedFrom, syncOrthoCamera } from "../viewportScene";
-import { activeCamera, CAMERA_FOV, type State, type View } from "../viewportState";
+import { activeCamera, CAMERA_FOV, type State, type View, worldPerPixel } from "../viewportState";
 import { warm } from "../warm";
 import {
   createPhysicsGizmoRig,
@@ -105,6 +106,10 @@ export interface PhysicsVisualState {
   grabAnchorDot: THREE.Mesh;
   grabTargetDot: THREE.Mesh;
   gizmoRig: PhysicsGizmoRig;
+  overlayGroup: THREE.Group;
+  overlayAssets: OverlayAssets;
+  overlayLabels: THREE.Sprite[];
+  overlayLabelCache: Map<string, OverlayLabelCacheEntry>;
   lastGrabLine: GrabLine | null;
   solidToBody: Map<number, CompiledBody>;
   meshToProp: Map<THREE.Object3D, DeclaredProp>;
@@ -123,6 +128,28 @@ export interface PhysicsVisualState {
   moving?: Moving;
   /** The view as it was before something was put elsewhere, over it. */
   fading?: Fading | null;
+}
+
+interface OverlayMatEntry<M> {
+  mat: M;
+  used: boolean;
+}
+
+interface OverlayAssets {
+  unitCyl: THREE.BufferGeometry;
+  unitCone: THREE.BufferGeometry;
+  unitSphere: THREE.BufferGeometry;
+  unitRing: THREE.BufferGeometry;
+  meshMats: Map<string, OverlayMatEntry<THREE.MeshBasicMaterial>>;
+  lineMats: Map<string, OverlayMatEntry<THREE.LineBasicMaterial>>;
+  /** Reusable sprite materials kept alive across frames so a lone live-updating label never drops WebGL's sprite shader refcount to zero. */
+  spriteMats: THREE.SpriteMaterial[];
+}
+
+interface OverlayLabelCacheEntry {
+  tex: THREE.CanvasTexture;
+  aspect: number;
+  used: boolean;
 }
 
 interface Fading {
@@ -172,7 +199,22 @@ function buildPrimitiveGeometry(prim: CollisionPrimitive): THREE.BufferGeometry 
   return new THREE.SphereGeometry(prim.radius, 20, 16);
 }
 
+function buildIndexedMeshGeometry(m: { vertsB64: string; facesB64: string; vertCount: number; triCount: number }): THREE.BufferGeometry {
+  const vb = decodeB64(m.vertsB64);
+  const fb = decodeB64(m.facesB64);
+  const verts = new Float32Array(vb.buffer, vb.byteOffset, m.vertCount * 3);
+  const faces = new Uint32Array(fb.buffer, fb.byteOffset, m.triCount * 3);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+  geom.setIndex(new THREE.BufferAttribute(faces, 1));
+  geom.computeVertexNormals();
+  return geom;
+}
+
 function buildPropGeometry(p: DeclaredProp): THREE.BufferGeometry {
+  if (p.kind === "mesh" && p.mesh) {
+    return buildIndexedMeshGeometry(p.mesh);
+  }
   if (p.kind === "box") {
     return new THREE.BoxGeometry((p.size[0] ?? 10) * 2, (p.size[1] ?? 10) * 2, (p.size[2] ?? 10) * 2);
   }
@@ -190,15 +232,7 @@ function buildPropGeometry(p: DeclaredProp): THREE.BufferGeometry {
 }
 
 function buildHullGeometry(hull: CollisionHull): THREE.BufferGeometry {
-  const vb = decodeB64(hull.vertsB64);
-  const fb = decodeB64(hull.facesB64);
-  const verts = new Float32Array(vb.buffer, vb.byteOffset, hull.vertCount * 3);
-  const faces = new Uint32Array(fb.buffer, fb.byteOffset, hull.triCount * 3);
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.BufferAttribute(verts, 3));
-  geom.setIndex(new THREE.BufferAttribute(faces, 1));
-  geom.computeVertexNormals();
-  return geom;
+  return buildIndexedMeshGeometry(hull);
 }
 
 function addPrimitiveMesh(
@@ -296,11 +330,29 @@ function computePhysicsBounds(s: State, scene: CompiledPhysicsScene, moves: Read
   }
 
   for (const prop of scene.props) {
+    const liveMesh = propMeshes?.get(prop.id);
+    if (prop.kind === "mesh" && prop.boxMm) {
+      const localBox = new THREE.Box3(
+        new THREE.Vector3(prop.boxMm[0], prop.boxMm[1], prop.boxMm[2]),
+        new THREE.Vector3(prop.boxMm[3], prop.boxMm[4], prop.boxMm[5]),
+      );
+      let m4: THREE.Matrix4;
+      if (liveMesh) {
+        m4 = liveMesh.matrix;
+      } else {
+        const d2r = Math.PI / 180;
+        const q = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(prop.eulerDeg[0] * d2r, prop.eulerDeg[1] * d2r, prop.eulerDeg[2] * d2r, "XYZ"),
+        );
+        m4 = new THREE.Matrix4().compose(new THREE.Vector3(prop.pos[0], prop.pos[1], prop.pos[2]), q, new THREE.Vector3(1, 1, 1));
+      }
+      expandBoxByCorners(box, localBox, (pt) => pt.applyMatrix4(m4));
+      continue;
+    }
     const r =
-      prop.kind === "box"
+      prop.kind === "box" || prop.kind === "mesh"
         ? Math.hypot(prop.size[0] ?? 10, prop.size[1] ?? 10, prop.size[2] ?? 10)
         : Math.hypot(prop.size[0] ?? 5, prop.size[1] ?? 0);
-    const liveMesh = propMeshes?.get(prop.id);
     const px = liveMesh ? liveMesh.matrix.elements[12]! : prop.pos[0];
     const py = liveMesh ? liveMesh.matrix.elements[13]! : prop.pos[1];
     const pz = liveMesh ? liveMesh.matrix.elements[14]! : prop.pos[2];
@@ -359,15 +411,16 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
   const meshToProp = new Map<THREE.Object3D, DeclaredProp>();
   for (const p of scene.props) {
     yield;
+    const isCustomMesh = p.kind === "mesh" && !!p.mesh;
     const geom = buildPropGeometry(p);
     const mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(p.color),
-      roughness: 0.42,
-      metalness: 0.06,
+      roughness: isCustomMesh ? 0.45 : 0.42,
+      metalness: isCustomMesh ? 0.1 : 0.06,
     });
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = p.id;
-    const picture = drawing.makeProp(p);
+    const picture = isCustomMesh ? null : drawing.makeProp(p);
     if (picture) {
       // The plain shape stays what is pointed at and moved, and the thing is drawn in its stead.
       mat.visible = false;
@@ -445,13 +498,27 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
     const node = new THREE.Group();
     applyRowMajor3x4(node, rowsOf(propMeshes.get(p.id)!.matrix));
     const isBad = badLabels.has(p.label);
-    const geom = buildPropGeometry(p);
-    const mesh = new THREE.Mesh(geom, isBad ? badFill : okFill);
-    mesh.renderOrder = 4;
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 20), isBad ? badWire : okWire);
-    edges.renderOrder = 5;
-    node.add(mesh, edges);
-    for (const prim of p.more ?? []) addPrimitiveMesh(node, prim, isBad ? badFill : okFill, isBad ? badWire : okWire);
+    const fill = isBad ? badFill : okFill;
+    const wire = isBad ? badWire : okWire;
+    if (p.kind === "mesh" && p.hulls?.length) {
+      for (const hull of p.hulls) {
+        yield;
+        const geom = buildHullGeometry(hull);
+        const mesh = new THREE.Mesh(geom, fill);
+        mesh.renderOrder = 4;
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 20), wire);
+        edges.renderOrder = 5;
+        node.add(mesh, edges);
+      }
+    } else {
+      const geom = buildPropGeometry(p);
+      const mesh = new THREE.Mesh(geom, fill);
+      mesh.renderOrder = 4;
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 20), wire);
+      edges.renderOrder = 5;
+      node.add(mesh, edges);
+    }
+    for (const prim of p.more ?? []) addPrimitiveMesh(node, prim, fill, wire);
     collisionGroup.add(node);
     collisionNodes.set(p.id, node);
   }
@@ -500,6 +567,12 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
   // 3D Click-to-Hold Move+Rotate Gizmo & Vertical Drop-Plumb Guide.
   const gizmoRig = createPhysicsGizmoRig();
   rootGroup.add(gizmoRig.root);
+
+  // Script-driven telemetry overlay (`w.draw.*`).
+  const overlayGroup = new THREE.Group();
+  overlayGroup.name = "physics-overlay";
+  rootGroup.add(overlayGroup);
+  const overlayAssets = createOverlayAssets();
 
   const solidToBody = new Map<number, CompiledBody>();
   for (const b of scene.bodies) {
@@ -555,6 +628,10 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
     grabAnchorDot,
     grabTargetDot,
     gizmoRig,
+    overlayGroup,
+    overlayAssets,
+    overlayLabels: [],
+    overlayLabelCache: new Map(),
     lastGrabLine: null,
     solidToBody,
     meshToProp,
@@ -729,7 +806,9 @@ function updatePhysicsDropGuide(s: State, p: PhysicsVisualState, line: GrabLine 
     }
   } else {
     const prop = p.scene.props.find((pr) => pr.id === line.bodyId);
-    if (prop) probeTopZ += Math.max(prop.size[0] ?? 8, prop.size[1] ?? 8);
+    if (prop) {
+      probeTopZ += prop.kind === "mesh" && prop.boxMm ? Math.max(8, prop.boxMm[5]) : Math.max(prop.size[0] ?? 8, prop.size[1] ?? 8);
+    }
   }
 
   _downRay.set(new THREE.Vector3(refX, refY, probeTopZ + 3), _downDir);
@@ -788,8 +867,335 @@ export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot, drawn: () => 
   updateGrabLineAndGizmo(s, p, snap.grabLine);
   updatePhysicsDropGuide(s, p, snap.grabLine);
   updateRestPoseGhost(s, p, snap.grabLine);
+  updatePhysicsOverlay(s, p, snap.overlay);
   showMoving(s, snap);
   s.redraw();
+}
+
+const OVERLAY_UP_Y = new THREE.Vector3(0, 1, 0);
+const OVERLAY_UP_Z = new THREE.Vector3(0, 0, 1);
+
+function createOverlayAssets(): OverlayAssets {
+  const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 12);
+  unitCyl.translate(0, 0.5, 0);
+  const unitCone = new THREE.ConeGeometry(1, 1, 12);
+  unitCone.translate(0, 0.5, 0);
+  const unitSphere = new THREE.SphereGeometry(1, 16, 12);
+  const ringPts: THREE.Vector3[] = [];
+  const segs = 32;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    ringPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+  }
+  const unitRing = new THREE.BufferGeometry().setFromPoints(ringPts);
+  return { unitCyl, unitCone, unitSphere, unitRing, meshMats: new Map(), lineMats: new Map(), spriteMats: [] };
+}
+
+const OVERLAY_MAT_EVICT_THRESHOLD = 32;
+
+function getOverlayMeshMat(assets: OverlayAssets, color: string, alpha: number): THREE.MeshBasicMaterial {
+  const key = `${color}|${alpha}`;
+  let entry = assets.meshMats.get(key);
+  if (!entry) {
+    entry = {
+      mat: new THREE.MeshBasicMaterial({
+        color,
+        transparent: alpha < 0.99,
+        opacity: alpha,
+        depthWrite: alpha >= 0.99,
+        toneMapped: false,
+      }),
+      used: true,
+    };
+    assets.meshMats.set(key, entry);
+  } else {
+    entry.used = true;
+  }
+  return entry.mat;
+}
+
+function getOverlayLineMat(assets: OverlayAssets, color: string): THREE.LineBasicMaterial {
+  let entry = assets.lineMats.get(color);
+  if (!entry) {
+    entry = { mat: new THREE.LineBasicMaterial({ color, toneMapped: false }), used: true };
+    assets.lineMats.set(color, entry);
+  } else {
+    entry.used = true;
+  }
+  return entry.mat;
+}
+
+function getOverlaySpriteMat(assets: OverlayAssets, slot: number, tex: THREE.CanvasTexture): THREE.SpriteMaterial {
+  let mat = assets.spriteMats[slot];
+  if (!mat) {
+    mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    assets.spriteMats[slot] = mat;
+  } else if (mat.map !== tex) {
+    mat.map = tex;
+  }
+  return mat;
+}
+
+function getOverlayLabelEntry(
+  cache: Map<string, OverlayLabelCacheEntry>,
+  text: string,
+  color: string,
+): OverlayLabelCacheEntry | null {
+  const key = `${text}\0${color}`;
+  const existing = cache.get(key);
+  if (existing) {
+    existing.used = true;
+    return existing;
+  }
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const font = "600 28px system-ui, -apple-system, sans-serif";
+  ctx.font = font;
+  const padX = 16;
+  const h = 44;
+  const w = Math.max(44, Math.ceil(ctx.measureText(text).width) + padX * 2);
+  canvas.width = w;
+  canvas.height = h;
+  ctx.font = font;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const r = 12;
+  ctx.beginPath();
+  ctx.moveTo(1 + r, 1);
+  ctx.lineTo(w - 1 - r, 1);
+  ctx.arcTo(w - 1, 1, w - 1, 1 + r, r);
+  ctx.lineTo(w - 1, h - 1 - r);
+  ctx.arcTo(w - 1, h - 1, w - 1 - r, h - 1, r);
+  ctx.lineTo(1 + r, h - 1);
+  ctx.arcTo(1, h - 1, 1, h - 1 - r, r);
+  ctx.lineTo(1, 1 + r);
+  ctx.arcTo(1, 1, 1 + r, 1, r);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.fillText(text, w / 2, h / 2 + 1);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  const entry: OverlayLabelCacheEntry = { tex, aspect: w / h, used: true };
+  cache.set(key, entry);
+  return entry;
+}
+
+/** Detach per-frame overlay nodes and dispose only per-frame geometries (lines), keeping pooled geometries and materials alive across frames to avoid WebGL shader churn. */
+function clearOverlayGroup(p: PhysicsVisualState) {
+  for (const child of [...p.overlayGroup.children]) {
+    child.traverse((obj) => {
+      const renderable = obj as THREE.Mesh | THREE.Line | THREE.LineLoop;
+      if (renderable.userData.ownedGeom && renderable.geometry) {
+        renderable.geometry.dispose();
+      }
+    });
+    p.overlayGroup.remove(child);
+  }
+  p.overlayLabels.length = 0;
+}
+
+function disposeOverlay(p: PhysicsVisualState) {
+  clearOverlayGroup(p);
+  p.overlayAssets.unitCyl.dispose();
+  p.overlayAssets.unitCone.dispose();
+  p.overlayAssets.unitSphere.dispose();
+  p.overlayAssets.unitRing.dispose();
+  for (const entry of p.overlayAssets.meshMats.values()) entry.mat.dispose();
+  p.overlayAssets.meshMats.clear();
+  for (const entry of p.overlayAssets.lineMats.values()) entry.mat.dispose();
+  p.overlayAssets.lineMats.clear();
+  for (const mat of p.overlayAssets.spriteMats) mat.dispose();
+  p.overlayAssets.spriteMats.length = 0;
+  for (const entry of p.overlayLabelCache.values()) {
+    entry.tex.dispose();
+  }
+  p.overlayLabelCache.clear();
+}
+
+function scaleOverlayLabels(s: State, p: PhysicsVisualState, viewportHeightPx: number) {
+  if (!p.overlayLabels.length || viewportHeightPx <= 0) return;
+  const heightPx = 22;
+  for (const sprite of p.overlayLabels) {
+    const wpp = worldPerPixel(s, sprite.position, viewportHeightPx);
+    const hWorld = Math.max(2, heightPx * wpp);
+    const aspect = (sprite.userData.aspect as number) || 2;
+    sprite.scale.set(hWorld * aspect, hWorld, 1);
+  }
+}
+
+function addOverlayLabelSprite(p: PhysicsVisualState, posMm: THREE.Vector3, text: string, color: string) {
+  if (!text.trim()) return;
+  const entry = getOverlayLabelEntry(p.overlayLabelCache, text, color);
+  if (!entry) return;
+  const mat = getOverlaySpriteMat(p.overlayAssets, p.overlayLabels.length, entry.tex);
+  const sprite = new THREE.Sprite(mat);
+  sprite.position.copy(posMm);
+  sprite.renderOrder = 12;
+  sprite.userData.aspect = entry.aspect;
+  p.overlayGroup.add(sprite);
+  p.overlayLabels.push(sprite);
+}
+
+function finiteVec3(v: Vec3): boolean {
+  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+/** Render pure-data `w.draw.*` overlay telemetry commands (SI meters converted to mm). */
+function updatePhysicsOverlay(s: State, p: PhysicsVisualState, cmds?: readonly SimDrawCmd[]) {
+  if (!cmds?.length) {
+    if (p.overlayGroup.children.length > 0) clearOverlayGroup(p);
+    if (p.overlayLabelCache.size > 0) {
+      for (const mat of p.overlayAssets.spriteMats) mat.map = null;
+      for (const entry of p.overlayLabelCache.values()) {
+        entry.tex.dispose();
+      }
+      p.overlayLabelCache.clear();
+    }
+    return;
+  }
+
+  for (const entry of p.overlayLabelCache.values()) entry.used = false;
+  for (const entry of p.overlayAssets.meshMats.values()) entry.used = false;
+  for (const entry of p.overlayAssets.lineMats.values()) entry.used = false;
+  clearOverlayGroup(p);
+
+  for (const cmd of cmds) {
+    switch (cmd.kind) {
+      case "arrow": {
+        if (!finiteVec3(cmd.fromM) || !finiteVec3(cmd.toM)) continue;
+        const from = new THREE.Vector3(cmd.fromM[0] * 1000, cmd.fromM[1] * 1000, cmd.fromM[2] * 1000);
+        const to = new THREE.Vector3(cmd.toM[0] * 1000, cmd.toM[1] * 1000, cmd.toM[2] * 1000);
+        const delta = to.clone().sub(from);
+        const len = delta.length();
+        if (!Number.isFinite(len) || len < 1e-3) continue;
+        const dir = delta.divideScalar(len);
+        const r = Math.max(0.2, cmd.radiusMm ?? 1.5);
+        const headLen = Math.min(len * 0.45, Math.max(r * 4, len * 0.22));
+        const shaftLen = Math.max(0, len - headLen);
+        const headRadius = r * 2.4;
+        const q = new THREE.Quaternion().setFromUnitVectors(OVERLAY_UP_Y, dir);
+        const mat = getOverlayMeshMat(p.overlayAssets, cmd.color, 1);
+        const group = new THREE.Group();
+        if (shaftLen > 1e-3) {
+          const shaft = new THREE.Mesh(p.overlayAssets.unitCyl, mat);
+          shaft.position.copy(from);
+          shaft.quaternion.copy(q);
+          shaft.scale.set(r, shaftLen, r);
+          shaft.renderOrder = 8;
+          group.add(shaft);
+        }
+        const head = new THREE.Mesh(p.overlayAssets.unitCone, mat);
+        head.position.copy(from).addScaledVector(dir, shaftLen);
+        head.quaternion.copy(q);
+        head.scale.set(headRadius, headLen, headRadius);
+        head.renderOrder = 8;
+        group.add(head);
+        p.overlayGroup.add(group);
+        if (cmd.label) {
+          addOverlayLabelSprite(p, to.clone().addScaledVector(dir, r * 3), cmd.label, cmd.color);
+        }
+        break;
+      }
+      case "line": {
+        const pts: THREE.Vector3[] = [];
+        for (const pt of cmd.pointsM) {
+          if (finiteVec3(pt)) pts.push(new THREE.Vector3(pt[0] * 1000, pt[1] * 1000, pt[2] * 1000));
+        }
+        if (pts.length < 2) continue;
+        const geom = new THREE.BufferGeometry().setFromPoints(pts);
+        const mat = getOverlayLineMat(p.overlayAssets, cmd.color);
+        const line = new THREE.Line(geom, mat);
+        line.userData.ownedGeom = true;
+        line.renderOrder = 8;
+        p.overlayGroup.add(line);
+        break;
+      }
+      case "ring": {
+        if (!finiteVec3(cmd.centerM) || !Number.isFinite(cmd.radiusMm) || cmd.radiusMm <= 0) continue;
+        const n = finiteVec3(cmd.normal) ? new THREE.Vector3(...cmd.normal) : new THREE.Vector3(0, 0, 1);
+        if (n.lengthSq() < 1e-12) n.set(0, 0, 1);
+        else n.normalize();
+        const mat = getOverlayLineMat(p.overlayAssets, cmd.color);
+        const ring = new THREE.LineLoop(p.overlayAssets.unitRing, mat);
+        ring.position.set(cmd.centerM[0] * 1000, cmd.centerM[1] * 1000, cmd.centerM[2] * 1000);
+        ring.quaternion.setFromUnitVectors(OVERLAY_UP_Z, n);
+        ring.scale.setScalar(cmd.radiusMm);
+        ring.renderOrder = 8;
+        p.overlayGroup.add(ring);
+        break;
+      }
+      case "sphere": {
+        if (!finiteVec3(cmd.centerM) || !Number.isFinite(cmd.radiusMm) || cmd.radiusMm <= 0) continue;
+        // Quantize alpha to 1% buckets so animated opacities reuse pooled materials instead of growing the map without bound.
+        const alpha = Math.round(Math.min(1, Math.max(0.05, cmd.alpha ?? 0.7)) * 100) / 100;
+        const mat = getOverlayMeshMat(p.overlayAssets, cmd.color, alpha);
+        const mesh = new THREE.Mesh(p.overlayAssets.unitSphere, mat);
+        mesh.position.set(cmd.centerM[0] * 1000, cmd.centerM[1] * 1000, cmd.centerM[2] * 1000);
+        mesh.scale.setScalar(cmd.radiusMm);
+        mesh.renderOrder = 7;
+        p.overlayGroup.add(mesh);
+        break;
+      }
+      case "label": {
+        if (!finiteVec3(cmd.posM)) continue;
+        addOverlayLabelSprite(p, new THREE.Vector3(cmd.posM[0] * 1000, cmd.posM[1] * 1000, cmd.posM[2] * 1000), cmd.text, cmd.color);
+        break;
+      }
+    }
+  }
+
+  for (let i = p.overlayLabels.length; i < p.overlayAssets.spriteMats.length; i++) {
+    p.overlayAssets.spriteMats[i]!.map = null;
+  }
+  for (const [key, entry] of p.overlayLabelCache) {
+    if (!entry.used) {
+      entry.tex.dispose();
+      p.overlayLabelCache.delete(key);
+    }
+  }
+  // Evict stale color materials once the pool grows large, sparing one previously-rendered material per kind so WebGL's program refcount never drops to zero across a sweep frame.
+  if (p.overlayAssets.meshMats.size > OVERLAY_MAT_EVICT_THRESHOLD) {
+    let spared = false;
+    for (const [key, entry] of p.overlayAssets.meshMats) {
+      if (!entry.used) {
+        if (!spared) {
+          spared = true;
+          continue;
+        }
+        entry.mat.dispose();
+        p.overlayAssets.meshMats.delete(key);
+      }
+    }
+  }
+  if (p.overlayAssets.lineMats.size > OVERLAY_MAT_EVICT_THRESHOLD) {
+    let spared = false;
+    for (const [key, entry] of p.overlayAssets.lineMats) {
+      if (!entry.used) {
+        if (!spared) {
+          spared = true;
+          continue;
+        }
+        entry.mat.dispose();
+        p.overlayAssets.lineMats.delete(key);
+      }
+    }
+  }
+  scaleOverlayLabels(s, p, s.renderer.domElement.clientHeight);
 }
 
 /** How long what was put elsewhere takes to be gone from where it was and there where it is, ms. */
@@ -1023,6 +1429,7 @@ export function tickPhysics(s: State, viewportHeightPx: number, now: number): bo
   const p = s.physics;
   if (!p?.active) return false;
   if (p.gizmoRig.gizmoGroup.visible) scalePhysicsGizmo(p.gizmoRig, s, viewportHeightPx);
+  if (p.overlayLabels.length > 0) scaleOverlayLabels(s, p, viewportHeightPx);
   const goes = !!p.moving && follow(s, p.moving);
   if (p.setting) keepIn(s, p);
   activeCamera(s).updateMatrixWorld();
@@ -1098,6 +1505,7 @@ function clearPhysicsScene(s: State, p: PhysicsVisualState, kept = false) {
   p.outline.dispose();
   p.fading?.picture.remove();
   forgetShapes(p);
+  disposeOverlay(p);
   s.scene.remove(p.rootGroup);
   disposeAll(p.rootGroup);
   for (const m of [...Object.values(p.collisionMaterials), ...Object.values(p.restGhostMaterials)]) m.dispose();

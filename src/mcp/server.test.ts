@@ -125,7 +125,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     for (const [name, c] of Object.entries(commands)) expect(byName[name]?.description).toContain(c.description);
     expect(byName.inventory).toBeDefined();
     expect(Object.keys(byName.build_project.inputSchema.properties ?? {})).toEqual(["label", "title", "views", "asked", "document"]);
-    expect(Object.keys(byName.look.inputSchema.properties ?? {})).toEqual(["motions", "params", "views", "corner", "eye", "section", "box", "width", "apart", "hardware", "printed", "pieces", "fit_map", "steps", "document"]);
+    expect(Object.keys(byName.look.inputSchema.properties ?? {})).toEqual(["motions", "params", "views", "corner", "eye", "section", "box", "width", "apart", "hardware", "printed", "pieces", "fit_map", "physics", "steps", "document"]);
     // Every tool that works on a document must name it, by id; one that can work on none may, and open_document, which starts one where it names none; read_guide, which works on none, does not take one.
     // And the view's list of the person's documents, drawn where a call names none.
     const either = [...Object.entries(commands).flatMap(([name, c]) => (c.anyDocument ? [name] : [])), "view_documents", "open_document"];

@@ -57,6 +57,15 @@ export const LOOK_OPTIONS = {
   printed: z.boolean().optional().describe("render printed() layout"),
   pieces: z.array(z.string().min(1)).optional().describe("isolate named pieces"),
   fit_map: z.boolean().optional().describe("bought-part clearance map, and each printed piece and bought part at their tightest, by name"),
+  physics: z
+    .object({
+      trial: z.string().optional().describe("trial name"),
+      at_ms: z.number().min(0).max(30000).optional().describe("sim time ms (default 1000)"),
+      inputs: z.record(z.string(), z.union([z.number(), z.boolean()])).optional().describe("sim.js inputs"),
+    })
+    .strict()
+    .optional()
+    .describe("MuJoCo snapshot at at_ms with overlays"),
 };
 
 /** Blob key for a build's viewport mesh, versioned by MESH_FORMAT. */

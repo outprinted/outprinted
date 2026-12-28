@@ -1,6 +1,6 @@
 # outprinted for coding agents
 
-Describe a part to your agent, and print it. This plugin gives Claude Code, Codex and Antigravity the tools of outprinted, and a skill that says when to use them. Your agent writes the part as a parametric [build123d](https://github.com/gumyr/build123d) model. The app shows it to you as it takes shape, with a slider for every size, checks that it will print, slices it with OrcaSlicer, and sends it to a Bambu Lab printer.
+Describe a part to your agent, and print it. This plugin gives Claude Code, Codex and Antigravity the tools of outprinted, and a skill that says when to use them. Your agent writes the part as a parametric [build123d](https://github.com/build123d/build123d) model. The app shows it to you as it takes shape, with a slider for every size, checks that it will print, slices it with OrcaSlicer, and sends it to a Bambu Lab printer.
 
 ```bash
 # Claude Code

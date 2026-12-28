@@ -15,7 +15,7 @@ permissions:
 jobs:
   npm:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -40,6 +40,10 @@ jobs:
           node "$(node -p 'Object.values(require("./package.json").bin)[0]')" version
           [ -z "$(npm view "$package" version 2>/dev/null)" ] || exit 0
           npx --yes npm@12.2.3 publish ./*.tgz --access public
+
+      # The MCP registry refuses a version npm does not show yet, and its tool gives up on that within four minutes.
+      - name: Wait until npm has this version
+        run: bash scripts/release/npm-has.sh "$(node -p 'const { name, version } = require("./.cache/command/package.json"); `${name}@${version}`')"
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: List it in the MCP registry, by the registry's own tool, once that is seen to be what its repository built

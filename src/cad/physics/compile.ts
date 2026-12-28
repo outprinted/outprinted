@@ -2,6 +2,8 @@ import type { Session } from "../../document/session";
 import { getBlob } from "../../store/blobs";
 import { projectFile } from "../../store/project";
 import { type Made, madeOf } from "../build123d/poses";
+import type { FlexBandSpec } from "../flex";
+import { detectMountedHost } from "../host";
 import { solidsOf } from "../making/shape";
 import { readMesh } from "../mesh/meshbin";
 import { buildAllMesh, buildMesh } from "../read";
@@ -286,7 +288,23 @@ export async function compilePhysicsScene(
   if (!meshBytes) throw new Error("Built mesh is missing — rebuild the part and try again.");
   const { mesh } = readMesh(meshBytes);
 
-  const setting = settingFor({ asked: meta.scene?.setting, title: s.title, called: meta.called, names: [...meta.solids.map((x) => x.name), ...(meta.bodies ?? []).map((b) => b.label)], props: (meta.props ?? []).map((p) => p.look ?? p.label), fixed: meta.bodies?.length ? meta.bodies.filter((b) => b.fixed && !standsOn(boxRound(meta, b.solids), meta.scene?.floorZ)).map((b) => b.label) : null });
+  const detectedHost = detectMountedHost(mesh, made);
+  const setting =
+    meta.scene?.setting ??
+    (detectedHost
+      ? detectedHost.kind
+      : settingFor({
+          asked: meta.scene?.setting,
+          title: s.title,
+          called: meta.called,
+          names: [...meta.solids.map((x) => x.name), ...(meta.bodies ?? []).map((b) => b.label)],
+          props: (meta.props ?? []).map((p) => p.look ?? p.label),
+          fixed: meta.bodies?.length
+            ? meta.bodies.filter((b) => b.fixed && !standsOn(boxRound(meta, b.solids), meta.scene?.floorZ)).map((b) => b.label)
+            : null,
+        }));
+  // Only extend a detected mounting host when the scene uses a room setting — never add invisible desk collision in "studio".
+  const host = setting === "studio" ? null : detectedHost;
   const said = meta.declared && meta.bodies?.length ? meta.bodies : null;
   const together = opts?.together ?? (said ? made.pieces : goesWith(made, solidsOf(meshBytes)));
   const declaredBodies = said ?? buildZeroConfigBodies(meta, made, together, setting === "wall");
@@ -545,22 +563,26 @@ export async function compilePhysicsScene(
     turns.handle = handleOf(mesh, turns.solids, j.anchor, j.axis.map((v) => v * (out < 0 ? -1 : 1)) as Vec3);
   }
 
-  // World-fixed floor placement: explicit floor_z if given; otherwise minZ of dynamic CAD parts & oriented props,
-  // or dropped 120 mm below the lowest geometry when parts hang from a fixed mount (like an under-desk hook).
+  // World-fixed floor placement: explicit floor_z if given; otherwise real room floor beneath a mounted host,
+  // or minZ of dynamic CAD parts & oriented props (dropped 120 mm below hanging mounts without a host).
   let floorZ = meta.scene?.floorZ;
   if (floorZ === undefined) {
-    let minAll = Infinity;
-    for (const b of compiledBodies) {
-      if (b.boxMm && b.boxMm[2] < minAll) minAll = b.boxMm[2];
+    if (host) {
+      floorZ = host.zMax - host.floorDropMm;
+    } else {
+      let minAll = Infinity;
+      for (const b of compiledBodies) {
+        if (b.boxMm && b.boxMm[2] < minAll) minAll = b.boxMm[2];
+      }
+      for (const p of enrichedProps) {
+        if (p.standing) continue;
+        const below = propZExtentsMm(p).below;
+        if (p.pos[2] - below < minAll) minAll = p.pos[2] - below;
+      }
+      if (!Number.isFinite(minAll)) minAll = 0;
+      const hasFixed = compiledBodies.some((b) => b.fixed);
+      floorZ = hasFixed ? minAll - (setting === "wall" ? UNDER_A_WALL : 120) : minAll;
     }
-    for (const p of enrichedProps) {
-      if (p.standing) continue;
-      const below = propZExtentsMm(p).below;
-      if (p.pos[2] - below < minAll) minAll = p.pos[2] - below;
-    }
-    if (!Number.isFinite(minAll)) minAll = 0;
-    const hasFixed = compiledBodies.some((b) => b.fixed);
-    floorZ = hasFixed ? minAll - (setting === "wall" ? UNDER_A_WALL : 120) : minAll;
   }
   const props = beside(enrichedProps.map(({ standing, ...p }): DeclaredProp => (standing ? { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + floorZ] } : p)), floorZ);
 
@@ -720,9 +742,57 @@ export async function compilePhysicsScene(
     }
   }
   const mountedOn = new Set((compiledBodies.some((b) => b.fixed) ? compiledBodies.filter((b) => b.fixed) : compiledBodies).flatMap((b) => b.solids));
-  const trials = meta.trials?.length ? meta.trials : workedOutTrials({ bodies: compiledBodies, joints, couplings, floorZ });
+  // Scripted simulations (`sim.js`) supply their own interactive controls; keep only author-declared trials.
+  const trials = meta.trials?.length ? meta.trials : script ? [] : workedOutTrials({ bodies: compiledBodies, joints, couplings, floorZ });
   const stands = { bodies: compiledBodies, joints, props, spawnPoses: validatedSpawns, trials, floorZ, setting };
-  const place = placeOf(stands, setting === "wall" ? wallBehind(mesh, mountedOn) : undefined);
+  const place = placeOf(stands, setting === "wall" ? wallBehind(mesh, mountedOn) : undefined, host ?? undefined);
+
+  // Detect pinned-end flexible child solids (`gives_way = True` + slide joint to parent rigid body)
+  // so Try it deforms their center 1:1 with MuJoCo contact deflection while keeping both ends pinned.
+  const givesWaySet = new Set(made.givesWay ?? []);
+  const flexBands: FlexBandSpec[] = [];
+  for (const b of compiledBodies) {
+    if (!b.parentId || b.solids.length !== 1 || !b.boxMm) continue;
+    const solid = b.solids[0]!;
+    if (!givesWaySet.has(solid)) continue;
+    const j = jointByChild.get(b.id);
+    if (!j || j.kind !== "slide") continue;
+    const aLen = Math.hypot(j.axis[0], j.axis[1], j.axis[2]) || 1;
+    const slideAxis: Vec3 = [j.axis[0] / aLen, j.axis[1] / aLen, j.axis[2] / aLen];
+    const extents = [b.boxMm[3] - b.boxMm[0], b.boxMm[4] - b.boxMm[1], b.boxMm[5] - b.boxMm[2]];
+    const axes: Vec3[] = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ];
+    let bestIdx = 1;
+    let bestScore = -1;
+    for (let k = 0; k < 3; k++) {
+      const orth = 1 - Math.abs(slideAxis[k]!);
+      const score = extents[k]! * orth;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = k;
+      }
+    }
+    const halfSpan = Math.max(5, 0.5 * extents[bestIdx]!);
+    const center: Vec3 = [
+      0.5 * (b.boxMm[0] + b.boxMm[3]),
+      0.5 * (b.boxMm[1] + b.boxMm[4]),
+      0.5 * (b.boxMm[2] + b.boxMm[5]),
+    ];
+    flexBands.push({
+      solid,
+      parentBodyId: b.parentId,
+      bodyId: b.id,
+      jointId: j.id,
+      slideAxis,
+      spanAxis: axes[bestIdx]!,
+      center,
+      halfSpan,
+      plateauFrac: 0.72,
+    });
+  }
 
   // Guard against simultaneously enforcing an ideal kinematic coupling and colliding gear-tooth pairs.
   for (const c of couplings) {
@@ -764,6 +834,7 @@ export async function compilePhysicsScene(
     ...(mjcfFragments.length ? { mjcfFragments } : {}),
     setting,
     ...place,
+    ...(host ? { host } : {}),
   });
 
   let scene: CompiledPhysicsScene = {
@@ -792,6 +863,8 @@ export async function compilePhysicsScene(
     spawnPoses: validatedSpawns,
     setting,
     ...place,
+    ...(host ? { host } : {}),
+    ...(flexBands.length ? { flexBands } : {}),
     readouts: meta.readouts ?? [],
     mjcf,
     warnings,

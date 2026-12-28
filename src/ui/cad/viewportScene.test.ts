@@ -2,9 +2,13 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_SECTION } from "../../cad/section";
 import { outside } from "./inside";
-import type { FaceGroup, Lines } from "./mesh";
+import type { DerivedMesh, FaceGroup, Lines } from "./mesh";
 import { seen, showCurrent } from "./viewportPose";
-import { applySection, buildView, dress, floorGrid, frame, frameBox, placeGrid, refit, showView, studioBackdrop, tickInside, untouched } from "./viewportScene";
+import { applySection, buildView, disposeEditorHost, dress, floorGrid, frame, frameBox, placeGrid, refit, showView, studioBackdrop, syncEditorHost, tickInside, untouched } from "./viewportScene";
+import { createDerivedController } from "./viewportDerived";
+import { nonHostBought } from "./print/BoughtParts";
+import type { MountedHost } from "../../cad/host";
+import { buildHostVisual } from "./hostMesh";
 import { built } from "./solids.testing";
 import { aimSectionPlane, CAMERA_FOV, GRID_CELL, GRID_MIN, STANDARD, type State } from "./viewportState";
 
@@ -36,6 +40,18 @@ function sceneState(): State {
     flight: null,
     inside: outside(),
     redraw: vi.fn(),
+    main: null,
+    hardware: false,
+    withHardware: null,
+    editorHost: null,
+    fitMapOn: false,
+    fitMap: null,
+    bedPose: false,
+    printedPose: null,
+    physics: null,
+    sim: null,
+    simActive: false,
+    onStage: null,
   } as unknown as State;
 }
 
@@ -396,5 +412,428 @@ describe("GPU rigid-body transform table and transformed raycasting", () => {
     expect(hitRest).toHaveLength(1);
     expect(hitRest[0]!.faceIndex).toBe(0);
     expect(hitRest[0]!.point.z).toBeCloseTo(0, 4);
+  });
+});
+
+describe("Editor extended mounting host lifecycle, styling, and raycast occlusion", () => {
+  const sampleHost: MountedHost = {
+    kind: "desk",
+    solids: [1],
+    dAxis: 0,
+    sAxis: 1,
+    frontSign: 1,
+    outward: [1, 0, 0],
+    sMin: -35,
+    sMax: 35,
+    dBack: -70,
+    dFront: 0,
+    dFar: -680,
+    zMin: 2,
+    zMax: 28,
+    widthMm: 1400,
+    depthMm: 680,
+    floorDropMm: 740,
+    profile: [[-680, 2], [0, 2], [0, 28], [-680, 28]],
+    cutProfile: [[-70, 2], [0, 2], [0, 28], [-70, 28]],
+    color: "#c8924a",
+  };
+
+  it("hides cutaway solids, occludes rays behind opaque wood, hides in Stress test and PartsTree, and follows highlight/readiness styles", () => {
+    const s = sceneState();
+    s.hardware = true;
+    s.simActive = false;
+    const { geometry, groups } = twoBodyGeometry();
+    const view = buildView(s, geometry, groups, EMPTY_LINES, "b1");
+    s.withHardware = view;
+    s.shown = view;
+    const visual = buildHostVisual(sampleHost, { includeLegs: false, widthMm: 320, depthMm: 180, map: new THREE.Texture() });
+    s.scene.add(visual.group);
+    s.editorHost = { host: sampleHost, solids: new Set([1]), visual, replaces: false, replacesFit: false };
+
+    // Solid opaque desk replaces cutaway body 1 in Editor and is rendered opaque at renderOrder 0.
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    const mat = visual.slabMesh.material as THREE.MeshStandardMaterial;
+    expect(mat.transparent).toBe(false);
+    expect(mat.depthWrite).toBe(true);
+    expect(visual.slabMesh.renderOrder).toBe(0);
+    expect(view.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+
+    // Ray straight down through the solid wood (at x=-10, y=2 -> inside slab z=2..28, above body 0 at z=0) is occluded; ray outside wood (x=5, y=2) still hits body 0.
+    const blockedRay = new THREE.Raycaster(new THREE.Vector3(-10, 2, 80), new THREE.Vector3(0, 0, -1));
+    expect(seen(s, blockedRay, view.mesh)).toHaveLength(0);
+    const clearRay = new THREE.Raycaster(new THREE.Vector3(2, 2, 80), new THREE.Vector3(0, 0, -1));
+    expect(seen(s, clearRay, view.mesh)).toHaveLength(1);
+
+    // Entering Stress test setup (`simActive = true`) hides the extended desk immediately; leaving it re-hides the CAD cutaway block (no double desk).
+    s.simActive = true;
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(false);
+    expect(view.mesh.geometry.groups.map((g) => g.start)).toEqual([]);
+    s.simActive = false;
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    expect(view.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+
+    // Same invariant across Print bed / Fit map / Explode transitions.
+    s.bedPose = true;
+    dress(s, view);
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(false);
+    s.bedPose = false;
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    expect(view.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+
+    // Explode keeps the extended desk replacing the cutaway and translates with the host solid's GPU matrix.
+    s.explode = { map: { value: 50, rest: 0, min: 0, max: 100, vectors: [[0, 0, 0], [0, 0, 0]], names: ["mount", "desk"], statements: [[0, 0, 0], [0, 0, 0]] }, value: 50, of: 1 };
+    view.xform.matrices[1] = [1, 0, 0, -25, 0, 1, 0, 0, 0, 0, 1, 14];
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    expect(visual.group.position.toArray()).toEqual([-25, 0, 14]);
+    expect(view.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+    view.xform.matrices[1] = null;
+    s.explode = null;
+    syncEditorHost(s);
+    expect(visual.group.position.toArray()).toEqual([0, 0, 0]);
+
+    // Fit map replaces the compact desk on `fitMap.view` with a translucent ghosted extended desk.
+    const fitGeom = twoBodyGeometry();
+    const fitView = buildView(s, fitGeom.geometry, fitGeom.groups, EMPTY_LINES, "b1");
+    s.fitMap = { view: fitView, stats: { pairs: [], interferingAreaMm2: 0, touchingAreaMm2: 0, closeFitAreaMm2: 0, clearAreaMm2: 0 } };
+    s.fitMapOn = true;
+    s.shown = fitView;
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    expect(mat.transparent).toBe(true);
+    expect(mat.opacity).toBeCloseTo(0.22, 2);
+    expect(fitView.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+    s.fitMapOn = false;
+    s.shown = view;
+    syncEditorHost(s);
+    expect(mat.transparent).toBe(false);
+    expect(mat.opacity).toBe(1);
+
+    // PartsTree hide, Readiness color tint, ghosting, and highlight all sync cleanly onto the slab material.
+    const parts = [
+      { id: "printed:mount", name: "mount", kind: "printed" as const, count: 1, bodies: [0], solidNames: ["mount"] },
+      { id: "bought:desk", name: "Bamboo desk edge", kind: "bought" as const, count: 1, bodies: [1], solidNames: ["Bamboo desk edge"] },
+    ];
+    s.display = { parts, hiddenIds: new Set(["bought:desk"]), highlight: null };
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(false);
+
+    s.display = { parts, hiddenIds: new Set(), highlight: { kind: "bought", name: "Bamboo desk edge" }, readinessColors: new Map([["bought:desk", "#4fc98a"]]) };
+    syncEditorHost(s);
+    expect(visual.group.visible).toBe(true);
+    expect(mat.color.getHex()).toBe(0x4fc98a);
+    expect(mat.emissive.getHex()).not.toBe(0);
+    expect(mat.map).toBeNull();
+
+    // Ghosted desk stays translucent and lets clicks pass through onto body 0 behind it.
+    s.display = { parts, hiddenIds: new Set(), highlight: null, ghostIds: new Set(["bought:desk"]) };
+    syncEditorHost(s);
+    expect(mat.transparent).toBe(true);
+    expect(mat.opacity).toBeLessThan(0.2);
+    // Verify click-through onto a body directly underneath the wood (x = -10, y = 2) when ghosted, and occlusion again once restored opaque.
+    const underGeom = new THREE.BufferGeometry();
+    underGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-20, 0, 0, -2, 0, 0, -20, 10, 0, 0, 0, 10, 10, 0, 10, 0, 10, 10]), 3));
+    underGeom.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(18), 3));
+    underGeom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(18).fill(0.5), 3));
+    underGeom.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2, 3, 4, 5]), 1));
+    const underView = buildView(s, underGeom, groups, EMPTY_LINES, "b2");
+    s.withHardware = underView;
+    s.shown = underView;
+    syncEditorHost(s);
+    expect(seen(s, blockedRay, underView.mesh)).toHaveLength(1);
+    s.display = { parts, hiddenIds: new Set(), highlight: null };
+    syncEditorHost(s);
+    expect(seen(s, blockedRay, underView.mesh)).toHaveLength(0);
+
+    disposeEditorHost(s);
+    expect(s.editorHost).toBeNull();
+  });
+
+  it("cancels delayed Print bed responses when disabled or when Try it physics becomes active", async () => {
+    const s = sceneState();
+    s.hardware = true;
+    s.build = "b1";
+    s.motion = "m1";
+    s.derived = 1;
+    s.ink = { strokes: new Map(), labels: [], place: () => {} } as unknown as State["ink"];
+    const mainGeom = twoBodyGeometry();
+    const hwGeom = twoBodyGeometry();
+    s.main = buildView(s, mainGeom.geometry, mainGeom.groups, EMPTY_LINES, "b1");
+    s.withHardware = buildView(s, hwGeom.geometry, hwGeom.groups, EMPTY_LINES, "b1");
+    s.shown = s.withHardware;
+
+    let resolvePoses!: (v: { build: string; motion: string; hardware: boolean; motions: []; printed: Array<number[] | null> }) => void;
+    const controller = createDerivedController({
+      getState: () => s,
+      getSessionId: () => "sess",
+      getSource: () => ({
+        fetchPoses: () =>
+          new Promise((resolve) => {
+            resolvePoses = resolve;
+          }),
+      }),
+      onEpoch: () => {},
+      onPosed: () => {},
+      onHardware: () => {},
+    });
+
+    // Race 1: toggle Print bed on, then off before /mesh?poses=1 resolves.
+    const pending1 = controller.setPrintBed(true);
+    await controller.setPrintBed(false);
+    resolvePoses({ build: "b1", motion: "m1", hardware: false, motions: [], printed: [null, null] });
+    expect(await pending1).toBe(false);
+    expect(s.bedPose).toBe(false);
+    expect(s.shown).toBe(s.withHardware);
+
+    // Race 2: toggle Print bed on, then enter Try it physics before /mesh?poses=1 resolves.
+    s.printedPose = null;
+    const pending2 = controller.setPrintBed(true);
+    s.physics = { active: true, floorZ: 0, moves: [null, null] } as unknown as State["physics"];
+    resolvePoses({ build: "b1", motion: "m1", hardware: false, motions: [], printed: [null, null] });
+    expect(await pending2).toBe(false);
+    expect(s.bedPose).toBe(false);
+    showCurrent(s);
+    expect(s.shown).toBe(s.withHardware);
+
+    // Round trip from Stress test / Study / Build it: `setPrintBed(true)` and `setFitMap(true)` still restore cleanly even while `simActive` or `onStage` is clearing.
+    s.physics = null;
+    s.printedPose = [null, null];
+    s.simActive = true;
+    expect(await controller.setPrintBed(true)).toBe(true);
+    expect(s.bedPose).toBe(true);
+    expect(s.shown).toBe(s.main);
+    await controller.setPrintBed(false);
+
+    const fitGeom = twoBodyGeometry();
+    const fitView = buildView(s, fitGeom.geometry, fitGeom.groups, EMPTY_LINES, "b1");
+    s.fitMap = { view: fitView, stats: { pairs: [], interferingAreaMm2: 0, touchingAreaMm2: 0, closeFitAreaMm2: 0, clearAreaMm2: 0 } };
+    s.onStage = {} as unknown as State["onStage"];
+    await controller.setFitMap(true);
+    expect(s.shown).toBe(fitView);
+  });
+
+  it("builds missing flex-band meshes and hides rigid hammock triangles when hardware arrives after Try it mounts", async () => {
+    const s = sceneState();
+    s.hardware = false;
+    s.build = "b1";
+    s.motion = "m1";
+    s.derived = 1;
+    s.ink = { strokes: new Map(), labels: [], place: () => {} } as unknown as State["ink"];
+    const mainOnly = twoBodyGeometry();
+    // Main view only contains body 0 (printed mount), not body 1 (bought flex hammock).
+    s.main = buildView(s, mainOnly.geometry, [mainOnly.groups[0]!], EMPTY_LINES, "b1");
+    s.shown = s.main;
+
+    const rootGroup = new THREE.Group();
+    s.physics = {
+      active: true,
+      floorZ: 0,
+      moves: [null, null],
+      rootGroup,
+      replacedSolids: new Set<number>(),
+      flexMeshes: [],
+      lastJointValues: new Map([["j_flex", 5]]),
+      propMeshes: new Map(),
+      sun: { cover: () => {}, settle: () => {} },
+      laid: { on: "studio", margin: 0 },
+      scene: {
+        bodies: [
+          { id: "mount", label: "mount", solids: [0], fixed: true, massKg: 0.1, com: [0, 0, 0], inertia: [1, 1, 1], hulls: [] },
+          { id: "hammock", label: "hammock", solids: [1], fixed: false, massKg: 0.01, com: [5, 5, 10], inertia: [1, 1, 1], hulls: [] },
+        ],
+        props: [],
+        spawnPoses: [],
+        flexBands: [
+          { bodyId: "hammock", solid: 1, parentBodyId: "mount", jointId: "j_flex", center: [5, 5, 10], spanAxis: [1, 0, 0], slideAxis: [0, 0, -1], halfSpan: 10, plateauFrac: 0.72 },
+        ],
+        solidCount: 2,
+        floorZ: 0,
+        setting: "studio",
+      },
+    } as unknown as State["physics"];
+
+    let resolveHw!: (v: DerivedMesh | null) => void;
+    const controller = createDerivedController({
+      getState: () => s,
+      getSessionId: () => "sess",
+      getSource: () => ({
+        fetchDerived: () =>
+          new Promise<DerivedMesh | null>((resolve) => {
+            resolveHw = resolve;
+          }),
+      }),
+      onEpoch: () => {},
+      onPosed: () => {},
+      onHardware: () => {},
+    });
+
+    controller.applyHardware(true);
+    const hw = twoBodyGeometry();
+    resolveHw({ build: "b1", motion: "m1", hardware: true, geometry: hw.geometry, groups: hw.groups, edges: EMPTY_LINES });
+    await vi.waitFor(() => expect(s.withHardware).not.toBeNull());
+
+    expect(s.physics!.flexMeshes).toHaveLength(1);
+    expect(s.physics!.replacedSolids.has(1)).toBe(true);
+    // Rigid hammock triangles (body 1, start 3) are excluded from the shared withHardware mesh; only body 0 (start 0) stays.
+    expect(s.withHardware!.mesh.geometry.groups.map((g) => g.start)).toEqual([0]);
+  });
+
+  it("filters stationary horizontal mounting hosts out of Print tab bought parts", () => {
+    const bought = [
+      { name: "3.5 × 16 mm wood screw", count: 2 },
+      { name: "Bamboo desk edge", count: 1, have: true as const },
+      { name: "Philips Fidelio X2HR", count: 1, have: true as const },
+    ];
+    const parts = [
+      { id: "printed:mount", name: "mount", kind: "printed" as const, count: 1, bodies: [0], solidNames: ["mount"] },
+      { id: "bought:desk", name: "Bamboo desk edge", kind: "bought" as const, count: 1, bodies: [1], solidNames: ["Bamboo desk edge"], host: true as const },
+      { id: "bought:x2hr", name: "Philips Fidelio X2HR", kind: "bought" as const, count: 1, bodies: [2], solidNames: ["Philips Fidelio X2HR"] },
+    ];
+    expect(nonHostBought(bought, parts).map((b) => b.name)).toEqual(["3.5 × 16 mm wood screw", "Philips Fidelio X2HR"]);
+  });
+
+  it("reframes on hardware load only when Editor asked for hardware, preserving Editor camera across Try it and restoring mount framing on Hardware OFF", async () => {
+    // Radius ratio ~2.45x (strictly < 3x dwarfed threshold), matching Fidelio X2HR mount vs mount+headphones.
+    const makeMount = () => built([new THREE.BoxGeometry(115, 42, 30)]);
+    const makeWithHw = () =>
+      built([
+        new THREE.BoxGeometry(115, 42, 30),
+        new THREE.BoxGeometry(150, 140, 170).translate(0, 0, -90),
+      ]);
+    const setup = (initialEditing: boolean) => {
+      const s = sceneState();
+      s.hardware = false;
+      s.build = "b1";
+      s.motion = "m1";
+      s.derived = 1;
+      s.framed = "sess";
+      s.ink = { strokes: new Map(), labels: [], place: () => {} } as unknown as State["ink"];
+      const mount = makeMount();
+      s.main = buildView(s, mount.geometry, mount.groups, EMPTY_LINES, "b1");
+      showView(s, s.main);
+      frame(s, s.main.mesh, STANDARD.iso);
+      let editing = initialEditing;
+      const controller = createDerivedController({
+        getState: () => s,
+        getSessionId: () => "sess",
+        getSource: () => ({
+          fetchDerived: async () => {
+            const hw = makeWithHw();
+            return {
+              build: s.build ?? "b1",
+              motion: s.motion ?? "m1",
+              hardware: true,
+              geometry: hw.geometry,
+              groups: hw.groups,
+              edges: EMPTY_LINES,
+            };
+          },
+        }),
+        onEpoch: () => {},
+        onPosed: () => {},
+        onHardware: () => {},
+        shouldFrameHardware: () => editing,
+      });
+      return { s, controller, setEditing: (v: boolean) => { editing = v; }, editorDist: s.camera.position.distanceTo(s.controls.target) };
+    };
+
+    // 1. Fresh Editor Hardware ON -> OFF (exercises loadHardware reframe + s.fitted.hardware restore at < 3x ratio).
+    {
+      const { s, controller, setEditing, editorDist } = setup(true);
+      controller.applyHardware(true);
+      await vi.waitFor(() => expect(s.withHardware).not.toBeNull());
+      const hwDist = s.camera.position.distanceTo(s.controls.target);
+      expect(hwDist).toBeGreaterThan(editorDist * 1.8);
+      expect(s.fitted?.hardware).toBe(true);
+      // Resize (`refit`) preserves `s.fitted.hardware`.
+      refit(s);
+      expect(s.fitted?.hardware).toBe(true);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 2. ON -> Stress test / Build it (`editing = false`, hardware off) -> Editor (`editing = true`, ON) -> OFF restores mount framing.
+      controller.applyHardware(true);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(hwDist, 4);
+      setEditing(false);
+      controller.applyHardware(false);
+      expect(s.fitted?.hardware).toBe(true);
+      setEditing(true);
+      controller.applyHardware(true);
+      expect(s.fitted?.hardware).toBe(true);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 3. ON -> manual orbit -> OFF (keeps manual camera) -> ON -> Reset view (`frame`) -> OFF (restores mount framing).
+      controller.applyHardware(true);
+      s.camera.position.x += 50;
+      const manualDist = s.camera.position.distanceTo(s.controls.target);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(manualDist, 4);
+      controller.applyHardware(true);
+      frame(s, s.withHardware!.mesh, STANDARD.iso);
+      expect(s.fitted?.hardware).toBe(true);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 4. ON -> part rebuild (`applyMesh`) -> OFF restores mount framing.
+      controller.applyHardware(true);
+      const rebuilt = makeMount();
+      controller.applyMesh({ build: "b2", motion: "m2", geometry: rebuilt.geometry, groups: rebuilt.groups, edges: EMPTY_LINES }, "sess", [], () => {});
+      await vi.waitFor(() => expect(s.withHardware).not.toBeNull());
+      expect(s.fitted?.hardware).toBe(true);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 5. Fit map paths (Fit map also draws bought hardware):
+      const fitHw = makeWithHw();
+      const fitView = buildView(s, fitHw.geometry, fitHw.groups, EMPTY_LINES, s.build!);
+      s.fitMap = { view: fitView, stats: { pairs: [], interferingAreaMm2: 0, touchingAreaMm2: 0, closeFitAreaMm2: 0, clearAreaMm2: 0 } };
+      // 5a. ON -> Fit map -> Hardware OFF -> Fit map off restores mount framing.
+      controller.applyHardware(true);
+      await controller.setFitMap(true);
+      controller.applyHardware(false);
+      await controller.setFitMap(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 5b. ON -> Fit map -> Reset view -> Fit map off (stays wide while Hardware is ON) -> Hardware OFF restores mount framing.
+      controller.applyHardware(true);
+      await controller.setFitMap(true);
+      frame(s, fitView.mesh, STANDARD.iso);
+      expect(s.fitted?.hardware).toBe(true);
+      await controller.setFitMap(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(hwDist, 4);
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      // 5c. Fit map -> Reset view -> Fit map off (Hardware never on) restores mount framing, unless manually orbited.
+      await controller.setFitMap(true);
+      frame(s, fitView.mesh, STANDARD.iso);
+      expect(s.fitted?.hardware).toBe(true);
+      await controller.setFitMap(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+
+      await controller.setFitMap(true);
+      frame(s, fitView.mesh, STANDARD.iso);
+      s.camera.position.x += 40;
+      const orbitedFitDist = s.camera.position.distanceTo(s.controls.target);
+      await controller.setFitMap(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(orbitedFitDist, 4);
+    }
+
+    // 6. Try it enables hardware while `editing` is false: Editor's camera must not zoom out before physics saves it.
+    {
+      const { s, controller, editorDist } = setup(false);
+      controller.applyHardware(true);
+      await vi.waitFor(() => expect(s.withHardware).not.toBeNull());
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+      expect(s.fitted?.hardware).toBeFalsy();
+      controller.applyHardware(false);
+      expect(s.camera.position.distanceTo(s.controls.target)).toBeCloseTo(editorDist, 4);
+    }
   });
 });

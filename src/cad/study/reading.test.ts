@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amiss, explainAsked, figures, goodFor, holdsAt, holdsSaid, valueAt, within } from "./reading";
+import { amiss, explainAsked, figures, goodFor, holdsAt, holdsSaid, initialValue, valueAt, within, withUnit } from "./reading";
 import type { DeclaredStudy, StudyValue } from "./types";
 
 /**
@@ -132,4 +132,32 @@ it("asks for an explanation with the numbers on the screen, their limits and wha
   const said = explainAsked(s, 11);
   expect(said).toContain("With pressure at 11 bar:\n- Wall stress, of cap: 33 MPa (limit: at most 30 MPa, PETG across its layers, passed)\nHolds up to 10 bar. Wall stress reaches its limit there.");
   expect(said).toContain("It assumes: Even walls.");
+});
+
+it("joins tight units directly and renders safety-factor x as a multiplication sign", () => {
+  expect([withUnit("21.8", "MPa"), withUnit("45", "°"), withUnit("33", "%"), withUnit("9.21", ":1"), withUnit("3.92", "x"), withUnit("1.79", "×"), withUnit("10", "")]).toEqual([
+    "21.8 MPa",
+    "45°",
+    "33%",
+    "9.21:1",
+    "3.92×",
+    "1.79×",
+    "10",
+  ]);
+});
+
+it("opens on a failing or governing metric instead of a non-limiting headline", () => {
+  const mild = { ...of("Bending stress", (x) => x, ["max", 100]), headline: true as const };
+  const slip = of("Clamp slip safety", (x) => 12 - x, ["min", 5]);
+  // Non-limiting headline yields to the metric that actually limits the study.
+  expect(initialValue(study(mild, slip))?.label).toBe("Clamp slip safety");
+  // When the headline itself is a limiting metric, it stays selected.
+  const headlineLimit = { ...of("Wall stress", (x) => 3 * x, ["max", 30]), headline: true as const };
+  const seal = of("Seal", (x) => x, ["min", 2]);
+  expect(initialValue(study(headlineLimit, seal))?.label).toBe("Wall stress");
+  // When a metric is already failing at the starting input, it takes priority.
+  const failingStart = of("Overtemp", (x) => x + 50, ["max", 40]);
+  expect(initialValue(study(headlineLimit, failingStart))?.label).toBe("Overtemp");
+  // Without any limits, the headline (or first value) opens.
+  expect(initialValue(study({ ...of("Foot", (x) => x), headline: true }, of("Rim", (x) => 2 * x)))?.label).toBe("Foot");
 });

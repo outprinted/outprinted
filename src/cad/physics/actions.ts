@@ -105,6 +105,7 @@ function readNumber(value: number, unit: Unit | (string & {})): string {
     case "turns":
       return sayNumber(value, unit as Unit);
     default: {
+      if (!unit && Number.isFinite(value) && Math.abs(value - Math.round(value)) < 1e-9) return digits(Math.round(value), 0);
       const n = Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2;
       return unit ? `${digits(value, n)}${unit === "°" || unit === "%" ? "" : " "}${unit}` : digits(value, n);
     }
@@ -211,13 +212,40 @@ const at = (j: DeclaredJoint | null, v: number) => sayNumber(j ? jointSaid(j, v)
 /** What the part is given to hold: not what stands on the floor beside it, nor what is fixed and needs no holding. */
 export const givenToHold = (scene: Pick<CompiledPhysicsScene, "props">) => scene.props.filter((p) => !p.fixed && !p.standing);
 
+/** Turns a raw identifier like `spin_rr` or `lidHinge` into spaced words without changing already-friendly labels. */
+export function friendlyLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return trimmed || raw;
+  return trimmed
+    .replace(/([a-z0-9])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`)
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Deduplicates repeated collision-excluded hardware labels in order, suffixing counts (`×16`) when repeated. */
+export function summarizeExcludedLabels(labels: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const raw of labels) {
+    const label = raw.trim();
+    if (!label) continue;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([label, n]) => (n > 1 ? `${label} ×${n}` : label)).join(", ");
+}
+
 /** What Try it shows of a part, over its actions. */
 export function whatItShows(scene: CompiledPhysicsScene): string {
   const named = (of: DeclaredProp[]) => (of.length === 1 ? `the ${of[0]!.label.toLowerCase()}` : `${of.length} things`);
   const given = givenToHold(scene);
   const beside = scene.props.filter((p) => !p.fixed && p.standing);
   const with_ = [...(given.length ? [named(given)] : []), ...(beside.length ? [`${named(beside)} beside it`] : [])].join(" and ");
-  return `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}. Press an action, or drag any part.${scene.trials.some((t) => t.workedOut) ? " These were worked out from its shape." : ""}`;
+  const movable = scene.bodies.some((b) => !b.fixed) || scene.props.some((p) => !p.fixed);
+  const hand = movable ? "drag a movable part, or click one to hold and position it" : "";
+  if (scene.script) {
+    return `${scene.joints.length ? "How it moves" : "How it behaves"} ${with_ ? `in use, with ${with_}` : "in a live simulation"}. Use the controls below${hand ? `, ${hand}` : ""}.`;
+  }
+  return `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}. Press an action${hand ? `, ${hand}` : ""}.${scene.trials.some((t) => t.workedOut) ? " These were worked out from its shape." : ""}`;
 }
 
 /** What happened, in a sentence, from what was measured. */
@@ -275,14 +303,28 @@ const DROP_LIMIT = { kg: 2, mm: 500 };
 /** Two figures of `v`: a force worked out from a weight is no more exact than that. */
 const round2 = (v: number) => Number(v.toPrecision(2));
 
+/** Builds a readable auto-generated joint trial name without repeating the action verb or exposing raw snake_case IDs. */
+function jointActionName(verb: "Spin" | "Slide" | "Turn", joint: DeclaredJoint, child?: { label: string }): string {
+  const base = friendlyLabel(joint.label);
+  const dup = new RegExp(`^${verb}\\s+`, "i");
+  const rest = dup.test(base) ? base.replace(dup, "").trim() : base;
+  if (rest !== base && rest.length <= 3 && child?.label) {
+    const bodyName = friendlyLabel(child.label);
+    if (bodyName && bodyName.toLowerCase() !== base.toLowerCase()) return `${verb} ${bodyName}`;
+  }
+  return `${verb} ${rest || base}`;
+}
+
 /**
  * The actions a part is given where its program declares none: it is pushed
  * along if it rolls, tipped the way it falls soonest, bumped, dropped if compact
  * enough to pick up, and each joint is taken through its travel, with a loose base held steady.
  * Their forces come from its weight, so a
  * ring and a planter are pushed about as fast.
+ * Scenes driven by a `sim.js` script provide their own interactive controls instead of auto-generated trials.
  */
-export function workedOutTrials(scene: Pick<CompiledPhysicsScene, "bodies" | "joints" | "couplings" | "floorZ">): DeclaredTrial[] {
+export function workedOutTrials(scene: Pick<CompiledPhysicsScene, "bodies" | "joints" | "couplings" | "floorZ"> & { script?: CompiledPhysicsScene["script"] }): DeclaredTrial[] {
+  if (scene.script) return [];
   const made: DeclaredTrial[] = [];
   const add = (name: string, action: TrialAction, over: Partial<DeclaredTrial>) =>
     made.push({ id: `worked_${made.length + 1}`, name, action, target: null, forceN: null, dir: null, torqueNm: null, durationMs: 70, settleMs: 800, runMs: 2200, workedOut: true, expect: null, ...over });
@@ -331,18 +373,18 @@ export function workedOutTrials(scene: Pick<CompiledPhysicsScene, "bodies" | "jo
     const base = scene.bodies.find((b) => b.id === rootOf(scene, j.child));
     const steady = base && !base.fixed && base.id !== j.child ? { steady: base.id } : {};
     if (j.kind === "hinge" && !j.range) {
-      add(`Spin ${j.label}`, "spin", { ...steady, target: j.id, speed: 540, durationMs: 700, runMs: 2600, slider: { label: "How fast", min: 90, max: 1440 } });
+      add(jointActionName("Spin", j, moved), "spin", { ...steady, target: j.id, speed: 540, durationMs: 700, runMs: 2600, slider: { label: "How fast", min: 90, max: 1440 } });
       continue;
     }
     const [from, to] = j.range ?? [0, 20];
     const end = Math.abs(to) >= Math.abs(from) ? to : from;
     const slider = to <= 0 ? { label: "How far", min: -to, max: -from } : { label: "How far", min: from, max: to };
     if (j.kind === "slide") {
-      add(`Slide ${j.label}`, "drive", { ...steady, target: j.id, targetMm: end, maxForceN: round2(heavy * 3 + 2 + Math.abs(j.stiffness * end) / 1000), speed: Math.max(20, Math.abs(end)), slider });
+      add(jointActionName("Slide", j, moved), "drive", { ...steady, target: j.id, targetMm: end, maxForceN: round2(heavy * 3 + 2 + Math.abs(j.stiffness * end) / 1000), speed: Math.max(20, Math.abs(end)), slider });
       continue;
     }
     const arm = moved ? Math.hypot(moved.com[0] - j.anchor[0], moved.com[1] - j.anchor[1], moved.com[2] - j.anchor[2]) / 1000 : 0.02;
-    add(`Turn ${j.label}`, "drive", { ...steady, target: j.id, targetDeg: end, maxTorqueNm: round2(heavy * arm * 3 + 0.02 + Math.abs(j.stiffness * end * Math.PI) / 180), speed: Math.max(60, Math.abs(end)), slider });
+    add(jointActionName("Turn", j, moved), "drive", { ...steady, target: j.id, targetDeg: end, maxTorqueNm: round2(heavy * arm * 3 + 0.02 + Math.abs(j.stiffness * end * Math.PI) / 180), speed: Math.max(60, Math.abs(end)), slider });
   }
   return made;
 }

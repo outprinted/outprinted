@@ -1,3 +1,4 @@
+import type { MountedHost } from "../host";
 import type { Purchase } from "../print/bom/types";
 import type { ToolNeed } from "../print/bom/tools";
 
@@ -32,6 +33,8 @@ export interface MakingPiece {
   copies: number[][];
   /** How each copy stands by itself on the bench: row-major 3×4 from the assembled part's coordinates, its middle at 0, 0 and its lowest point at z = 0. */
   rests: number[][];
+  /** Stationary mounting surface (`have=True, fixed=True` desk/table/workbench/shelf): never gathered onto the mat or flipped. */
+  fixed?: true;
 }
 
 /** What is made in one go: a plate, a sheet, a block, a shot. "Make the lid". */
@@ -110,6 +113,10 @@ export interface PutStep {
   look?: Vec3;
   /** Which side of the assembly, or of the piece it is done to by itself, is up on the bench for it, its own direction; unset, as it was built (+z). */
   up?: Vec3;
+  /** A captive part laid in while its printed host is paused mid-print: the host solid and the print-bed height (mm) right below the roof that closes over it. */
+  pause?: { host: number; z: number };
+  /** Step takes place at the stationary mounted host (desk/table/shelf) rather than on the cutting mat. */
+  installed?: true;
 }
 
 export interface MakingPlan {
@@ -125,4 +132,8 @@ export interface MakingPlan {
   buy: MakingBuy[];
   groups: MakeGroup[];
   steps: PutStep[];
+  /** Stationary horizontal mounting surface extended seamlessly during installation chapters. */
+  host?: MountedHost;
+  /** Solid indices marked `gives_way = True` that visibly flex around obstacles during installation moves. */
+  flexible?: number[];
 }

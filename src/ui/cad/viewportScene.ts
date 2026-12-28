@@ -132,21 +132,139 @@ export function tickInside(s: State, now: number): boolean {
 
 const NONE: ReadonlySet<number> = new Set();
 
-/** Resolve `State.display` into per-body sets for `v`. */
+/** True when Editor's extended mounting surface replaces the compact cutaway solids on `v`. */
+export function editorHostReplaces(s: State, v: View): boolean {
+  return (
+    !!s.editorHost &&
+    (v === s.withHardware || (s.fitMapOn && v === s.fitMap?.view)) &&
+    !s.physics?.active &&
+    !s.simActive &&
+    !s.sim &&
+    !s.bedPose
+  );
+}
+
+/** Dispose any Editor extended mounting host visual attached to `s.scene`. */
+export function disposeEditorHost(s: State) {
+  if (!s.editorHost) return;
+  s.scene.remove(s.editorHost.visual.group);
+  s.editorHost.visual.dispose();
+  s.editorHost = null;
+}
+
+/** Sync visibility, section clipping, explode offset, cutaway hiding, and PartDisplay/Fit-map styles of Editor's extended mounting surface. */
+export function syncEditorHost(s: State) {
+  if (!s.editorHost) return;
+  // Keep underlying CAD cutaways hidden in exact lockstep with `editorHostReplaces` across Stress test, Print bed, Fit map, Explode, and X-ray transitions.
+  const wantHardware = !!s.withHardware && editorHostReplaces(s, s.withHardware);
+  if (s.editorHost.replaces !== wantHardware) {
+    s.editorHost.replaces = wantHardware;
+    if (s.withHardware) dress(s, s.withHardware);
+  }
+  const wantFit = !!s.fitMap && editorHostReplaces(s, s.fitMap.view);
+  if (s.editorHost.replacesFit !== wantFit) {
+    s.editorHost.replacesFit = wantFit;
+    if (s.fitMap) dress(s, s.fitMap.view);
+  }
+  const showingHardware = wantHardware && s.hardware && s.shown === s.withHardware;
+  const showingFit = wantFit && s.fitMapOn && s.shown === s.fitMap?.view;
+  let active = (showingHardware || showingFit) && !s.onStage;
+  const d = s.display;
+  const hostSolids = [...s.editorHost.solids];
+  if (active && d?.hiddenIds.size) {
+    const userHidden = bodyIndicesFor(d.parts.filter((p) => d.hiddenIds.has(p.id)));
+    if (hostSolids.every((idx) => userHidden.has(idx))) active = false;
+  }
+  s.editorHost.visual.group.visible = active;
+
+  // Follow the host solid's active GPU rigid translation (e.g. Explode or motion pose) so the extended tabletop never detaches from the assembly.
+  const firstHost = hostSolids[0];
+  const hostMove = firstHost !== undefined && s.shown ? s.shown.xform.matrices[firstHost] : null;
+  if (hostMove) {
+    s.editorHost.visual.group.position.set(hostMove[3] ?? 0, hostMove[7] ?? 0, hostMove[11] ?? 0);
+  } else {
+    s.editorHost.visual.group.position.set(0, 0, 0);
+  }
+
+  const mat = s.editorHost.visual.slabMesh.material as THREE.MeshStandardMaterial;
+  const baseMap = (mat.userData.baseMap as THREE.Texture | undefined) ?? null;
+  let highlight = false;
+  let ghost = showingFit;
+  let tint: string | undefined;
+  let dimmed = false;
+  if (d) {
+    const hiBodies = d.highlight ? bodyIndicesFor(d.parts.filter((p) => matchesPart(p, d.highlight))) : null;
+    highlight = !!hiBodies && hostSolids.some((idx) => hiBodies.has(idx));
+    if (!showingFit) {
+      const ghostBodies = d.ghostIds?.size ? bodyIndicesFor(d.parts.filter((p) => d.ghostIds!.has(p.id))) : null;
+      ghost = !highlight && !!ghostBodies && hostSolids.some((idx) => ghostBodies.has(idx));
+      if (!ghost && d.readinessColors?.size) {
+        for (const p of d.parts) {
+          const hex = d.readinessColors.get(p.id);
+          if (!hex) continue;
+          const pBodies = bodyIndicesFor([p]);
+          if (hostSolids.some((idx) => pBodies.has(idx))) {
+            tint = hex;
+            break;
+          }
+        }
+      }
+    }
+    dimmed = !showingFit && !!hiBodies && hiBodies.size > 0 && !highlight && !ghost;
+  }
+
+  const nextMap = ghost || tint ? null : baseMap;
+  const nextTransparent = ghost;
+  const nextSide = s.section.on ? THREE.DoubleSide : THREE.FrontSide;
+  let recompile = false;
+  if (mat.map !== nextMap) {
+    mat.map = nextMap;
+    recompile = true;
+  }
+  if (mat.transparent !== nextTransparent) {
+    mat.transparent = nextTransparent;
+    recompile = true;
+  }
+  if (mat.side !== nextSide) {
+    mat.side = nextSide;
+    recompile = true;
+  }
+  mat.opacity = ghost ? (showingFit ? 0.22 : 0.14) : 1;
+  mat.depthWrite = !ghost;
+  mat.color.set(ghost ? 0x6b7280 : tint ? tint : dimmed ? 0x6f7480 : 0xffffff);
+  if (highlight) {
+    mat.emissive.copy(token("--select", "#b08cff"));
+    mat.emissiveIntensity = 0.38;
+  } else {
+    mat.emissive.setHex(0x000000);
+    mat.emissiveIntensity = 0;
+  }
+  mat.clippingPlanes = s.section.on ? [s.section.clip] : [];
+  if (recompile) mat.needsUpdate = true;
+}
+
+/** Resolve `State.display` (plus Try it's or Editor's replaced host/flex solids) into per-body sets for `v`. */
 export function resolveVisuals(s: State, v: View): ResolvedVisuals | null {
+  const physHidden = s.physics?.active && s.physics.replacedSolids?.size ? s.physics.replacedSolids : null;
+  const hostHidden = editorHostReplaces(s, v) ? s.editorHost!.solids : null;
   const d: PartDisplay | null | undefined = s.display;
-  if (!d) return null;
+  if (!d && !physHidden && !hostHidden) return null;
   const isFitMap = s.fitMap?.view === v;
   // On its way back it is glass still, until none of it is left.
-  const hides = !isFitMap && (d.xray || s.inside.uniform.value > 0) ? hidesIn(s, v) : null;
-  const hasAny = d.hiddenIds.size > 0 || !!d.highlight || (!isFitMap && (!!d.readinessColors?.size || !!d.ghostIds?.size)) || !!hides;
+  const hides = d && !isFitMap && (d.xray || s.inside.uniform.value > 0) ? hidesIn(s, v) : null;
+  const hasAny =
+    !!physHidden ||
+    !!hostHidden ||
+    (!!d && (d.hiddenIds.size > 0 || !!d.highlight || (!isFitMap && (!!d.readinessColors?.size || !!d.ghostIds?.size)) || !!hides));
   if (!hasAny) return null;
-  const hidden = d.hiddenIds.size ? bodyIndicesFor(d.parts.filter((p) => d.hiddenIds.has(p.id))) : new Set<number>();
-  const highlight = d.highlight ? bodyIndicesFor(d.parts.filter((p) => matchesPart(p, d.highlight))) : new Set<number>();
-  const ghosts = !isFitMap && d.ghostIds?.size ? bodyIndicesFor(d.parts.filter((p) => d.ghostIds!.has(p.id))) : new Set<number>();
-  const glass = hides ? holding(hides, bodyIndicesFor(d.parts.filter((p) => p.kind !== "bought"))) : new Set<number>();
+  const hidden = d?.hiddenIds.size ? bodyIndicesFor(d.parts.filter((p) => d.hiddenIds.has(p.id))) : new Set<number>();
+  if (physHidden) for (const idx of physHidden) hidden.add(idx);
+  if (hostHidden) for (const idx of hostHidden) hidden.add(idx);
+  const highlight = d?.highlight ? bodyIndicesFor(d.parts.filter((p) => matchesPart(p, d.highlight))) : new Set<number>();
+  const ghosts = d && !isFitMap && d.ghostIds?.size ? bodyIndicesFor(d.parts.filter((p) => d.ghostIds!.has(p.id))) : new Set<number>();
+  const glass = d && hides ? holding(hides, bodyIndicesFor(d.parts.filter((p) => p.kind !== "bought"))) : new Set<number>();
   let colors: Map<number, string> | null = null;
-  if (!isFitMap && d.readinessColors?.size) {
+  if (d && !isFitMap && d.readinessColors?.size) {
     colors = new Map();
     for (const p of d.parts) {
       const hex = d.readinessColors.get(p.id);
@@ -507,6 +625,7 @@ export function buildView(s: State, geometry: THREE.BufferGeometry, groups: Face
 export function dropViews(s: State, keep?: View) {
   disposePhysicsScene(s);
   disposeSimRender(s);
+  disposeEditorHost(s);
   for (const v of s.views) if (v !== keep) dropView(s, v);
   s.shown = null;
   s.main = null;
@@ -520,6 +639,7 @@ export function dropViews(s: State, keep?: View) {
 
 /** Remove one view from the scene and dispose its resources. */
 export function dropView(s: State, v: View) {
+  if (s.editorHost && v === s.fitMap?.view) s.editorHost.replacesFit = false;
   if (v.mesh.customDepthMaterial) v.mesh.customDepthMaterial.dispose();
   for (const o of [v.mesh, v.edges]) {
     s.scene.remove(o);
@@ -596,6 +716,7 @@ export function showView(s: State, v: View) {
   v.mesh.visible = true;
   s.shown = v;
   syncEdges(s, v, resolveVisuals(s, v));
+  syncEditorHost(s);
   s.redraw();
 }
 
@@ -717,6 +838,7 @@ export function frame(s: State, mesh: THREE.Mesh, dir: [number, number, number])
   if (!g.boundingBox) g.computeBoundingBox();
   const box = g.boundingBox!;
   frameSphere(s, g.boundingSphere!, dir, (box.max.z - box.min.z) / 2);
+  if (s.fitted && (mesh === s.withHardware?.mesh || mesh === s.fitMap?.view.mesh)) s.fitted.hardware = true;
 }
 
 /** How much of the view what is framed by its corners takes, across and up: the rest is for what lies over the stage. */
@@ -848,6 +970,7 @@ export function refit(s: State) {
   if (!f || !untouched(s)) return;
   if (f.box) frameBox(s, f.box, f.dir);
   else frameSphere(s, f.sphere, f.dir, f.halfH);
+  if (s.fitted && f.hardware) s.fitted.hardware = true;
 }
 
 /** Paint drawing labels onto a canvas copy as shown on screen. */
@@ -904,6 +1027,7 @@ export function applySection(s: State, on: boolean) {
     for (const m of [v.edges.material].flat()) m.clippingPlanes = clip;
   }
   syncSimSection(s);
+  syncEditorHost(s);
   s.redraw();
 }
 

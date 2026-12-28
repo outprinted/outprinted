@@ -185,6 +185,7 @@ function seatGrid(s: State) {
 }
 
 function activeBaseView(s: State): View | null {
+  if (s.physics?.active) return (s.hardware && s.withHardware) || s.main;
   if (s.bedPose) return s.main;
   if (s.fitMapOn && s.fitMap) return s.fitMap.view;
   return (s.hardware && s.withHardware) || s.main;
@@ -433,20 +434,34 @@ function raycastTransformedEdges(s: State, ray: THREE.Raycaster, view: View, hid
   return hits;
 }
 
-/** Raycast intersections filtered by the active section clipping plane, hidden Parts Tree bodies, and GPU rigid transforms. */
+/** Raycast intersections filtered by the active section clipping plane, hidden Parts Tree bodies, opaque Editor mounting host, and GPU rigid transforms. */
 export function seen(s: State, ray: THREE.Raycaster, object: THREE.Object3D): THREE.Intersection[] {
   const hidden = s.shown ? resolveVisuals(s, s.shown)?.hidden : undefined;
-  if (s.shown?.xform.active) {
-    if (object === s.shown.mesh) return raycastTransformedMesh(s, ray, s.shown, hidden);
-    if (object === s.shown.edges) return raycastTransformedEdges(s, ray, s.shown, hidden);
+  let hits: THREE.Intersection[];
+  if (s.shown?.xform.active && (object === s.shown.mesh || object === s.shown.edges)) {
+    hits = object === s.shown.mesh ? raycastTransformedMesh(s, ray, s.shown, hidden) : raycastTransformedEdges(s, ray, s.shown, hidden);
+  } else {
+    hits = ray.intersectObject(object);
+    if (s.section.on) hits = hits.filter((h) => s.section.clip.distanceToPoint(h.point) >= 0);
+    if (s.shown && object === s.shown.mesh && hidden?.size) {
+      hits = hits.filter((h) => {
+        const f = h.faceIndex === undefined || h.faceIndex === null ? null : faceForTriangle(s.shown!.groups, h.faceIndex);
+        return !f || !hidden.has(f.body);
+      });
+    }
   }
-  let hits = ray.intersectObject(object);
-  if (s.section.on) hits = hits.filter((h) => s.section.clip.distanceToPoint(h.point) >= 0);
-  if (s.shown && object === s.shown.mesh && hidden?.size) {
-    hits = hits.filter((h) => {
-      const f = h.faceIndex === undefined || h.faceIndex === null ? null : faceForTriangle(s.shown!.groups, h.faceIndex);
-      return !f || !hidden.has(f.body);
-    });
+  // When Editor's solid extended desk is visible, occlude clicks/hovers on faces hidden behind the wood.
+  if (hits.length > 0 && s.editorHost?.visual.group.visible && s.shown && s.shown === s.withHardware && (object === s.shown.mesh || object === s.shown.edges)) {
+    const slab = s.editorHost.visual.slabMesh;
+    const mat = slab.material as THREE.MeshStandardMaterial;
+    if (!(mat.transparent && mat.opacity < 0.5)) {
+      let hostHits = ray.intersectObject(slab, false);
+      if (s.section.on) hostHits = hostHits.filter((h) => s.section.clip.distanceToPoint(h.point) >= 0);
+      if (hostHits.length > 0) {
+        const hostDist = hostHits[0]!.distance;
+        hits = hits.filter((h) => h.distance < hostDist - 0.1);
+      }
+    }
   }
   return hits;
 }

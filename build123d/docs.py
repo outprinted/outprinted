@@ -260,9 +260,10 @@ entries.extend(
             "builtin": True,
             "signature": "",
             "doc": (
-                "Set `rail.fixed = True` on a bought part, or a group of them, that stays put by design (a rail, a shaft, a wall it mounts on) "
+                "Set `rail.fixed = True` on a bought part, or a group of them, that stays put by design (a rail, a shaft, a wall or desk it mounts on) "
                 "as a pose or motion moves the printed piece it sits in, so the build does not say it is left behind. "
-                "The motion check still weighs it: what moves must clear it."
+                "The motion check still weighs it: what moves must clear it. A bought horizontal mounting surface (`desk`, `table`, `workbench`, `counter`, `shelf`) "
+                "marked `have=True, fixed=True` stays stationary in `Build it` (never gathered or flipped) and extends into a full room surface in `Try it` preserving its exact CAD bevel and thickness."
             ),
         },
         {
@@ -478,8 +479,8 @@ entries.extend(
                 "- `export const checks = [{ name, durationMs?, settleMs?, pose?, inputs?, schedule?, check(summary) }]` — headless verification cases run by `check_physics`.\n\n"
                 "Units (SI everywhere except `w.draw` mm radii): meters (m), kilograms (kg), radians (rad), newtons (N), newton-meters (N·m), seconds (s).\n\n"
                 "World `w` state & queries:\n"
-                "- `w.t` (sim time s), `w.dt` (tick step s), `w.tick` (integer tick), `w.rand()` (deterministic [0, 1)), `w.state` (mutable per-run object).\n"
-                "- `w.body(name)` -> `{ id, label, pos, quat, vel, angvel, up, forward, right, mass, worldPoint(localM), worldVec(localVec), localVec(worldVec) } | null` (matches id or label).\n"
+                "- `w.t` (sim time s), `w.dt` (tick step s), `w.tick` (integer tick), `w.rand()` (deterministic [0, 1)), `w.state` (mutable per-run object), `w.grabbed` (body id currently held by the user, or `null`).\n"
+                "- `w.body(name)` -> `{ id, label, pos, quat, vel, angvel, up, forward, right, mass, grabbed, worldPoint(localM), worldVec(localVec), localVec(worldVec) } | null` (matches id or label).\n"
                 "- `w.site(name)` -> `{ name, pos, mat } | null`.\n"
                 "- `w.joint(name)` -> `{ id, kind, q, qd, qDeg } | null` (`q` in rad for hinge, m for slide).\n"
                 "- `w.sensor(name)` -> `number | number[] | null`.\n"

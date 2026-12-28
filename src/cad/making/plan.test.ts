@@ -5,6 +5,7 @@ import { handleApi } from "../../routes/api/router";
 import { entryText } from "../../shared/unzip.testing";
 import { installed } from "../../testing/restart";
 import { py } from "../build123d/programs.testing";
+import { madeOf } from "../build123d/poses";
 import * as explode from "../explode";
 import { moved } from "../moves";
 import { assemblyGuideOf } from "../print/assembly/guide";
@@ -444,6 +445,175 @@ show(Compound(children=[base, lid]))`),
       const twoPiecePlan = (await makingPlanOf(s))!;
       expect(twoPiecePlan.groups.map((g) => g.process)).toEqual(["print"]);
       expect(twoPiecePlan.groups[0]!.makes).toHaveLength(2);
+    } finally {
+      await deleteDocument(id);
+    }
+  });
+
+  it("groups touching bought sub-meshes under an all-bought folder into one rigid assembly while keeping separate siblings apart", async () => {
+    const id = `making-compound-ref-${Date.now()}`;
+    const s = await getSession(id);
+    try {
+      await mutateCode(
+        s,
+        () =>
+          py(`low = (Align.CENTER, Align.CENTER, Align.MIN)
+dock = Box(120, 80, 10, align=low); dock.label = "Arc dock"
+visor = Pos(0, -15, 10) * Box(70, 20, 30, align=low); visor.label = "Visor"; visor.bought, visor.have = "after", True
+cams = Pos(0, -25.5, 22) * Box(30, 1, 8, align=low); cams.label = "Cameras"; cams.bought, cams.have = "after", True
+halo = Pos(0, 15, 18) * Box(70, 40, 14, align=low) - Pos(0, 10, 16) * Box(52, 30, 20, align=low)
+halo.label = "Halo"; halo.bought, halo.have = "after", True
+pack = Pos(0, 12, 10) * Box(14, 14, 16, align=low); pack.label = "Spare pack"; pack.bought, pack.have = "after", True
+headset = Compound(children=[visor, cams, halo, pack], label="Headset kit")
+build_step("Dock the headset and spare pack", headset)
+show(Compound(children=[dock, headset], label="dock_scene"))`),
+        "compound reference",
+      );
+      const plan = (await makingPlanOf(s))!;
+      const boughtPieces = plan.pieces.filter((p) => p.process === "buy").map((p) => [p.name, p.count, p.copies[0]!.length]);
+      expect(boughtPieces).toEqual(
+        expect.arrayContaining([
+          ["Headset kit", 1, 3],
+          ["Spare pack", 1, 1],
+        ]),
+      );
+      expect(boughtPieces).toHaveLength(2);
+      expect(plan.buy.map((b) => b.name).sort()).toEqual(["Headset kit", "Spare pack"]);
+      expect(plan.steps).toHaveLength(1);
+      expect(plan.steps[0]!.moves).toHaveLength(2);
+    } finally {
+      await deleteDocument(id);
+    }
+  });
+
+  it("animates a captive insert into its paused host with cutaway height when a build_step explicitly names it", async () => {
+    const id = `making-captive-step-${Date.now()}`;
+    const s = await getSession(id);
+    try {
+      await mutateCode(
+        s,
+        () =>
+          py(`low = (Align.CENTER, Align.CENTER, Align.MIN)
+body = Box(50, 40, 20, align=low) - Pos(0, 0, 7) * Cylinder(5.5, 6, align=low)
+body.label = "clamp body"
+nut = Pos(0, 0, 7.2) * Cylinder(5.0, 5.2, align=low)
+nut.label = "M6 hex nut, ISO 4032"
+nut.bought = True
+def printed():
+    body.location = Pos(0, 0, 20) * Rot(90, 0, 0) * body.location
+    nut.location = Pos(0, 0, 20) * Rot(90, 0, 0) * nut.location
+build_step("Drop in the captive M6 hex nut at the slicer pause", nut, note="Seat it flat.")
+show(Compound(children=[body, nut]))`),
+        "captive pause step",
+      );
+      const plan = (await makingPlanOf(s))!;
+      expect(plan.steps).toHaveLength(1);
+      const [step] = plan.steps;
+      expect(step!.takes).toEqual([{ id: "bought:M6 hex nut, ISO 4032", count: 1 }]);
+      expect(step!.up).toEqual([expect.closeTo(0, 6), expect.closeTo(1, 6), expect.closeTo(0, 6)]);
+      expect(step!.pause).toBeDefined();
+      expect(step!.pause!.host).toBe(0);
+      expect(step!.pause!.z).toBeCloseTo(24.95, 1);
+      expect(step!.moves[0]![0]!.from[1]).toBeGreaterThan(10);
+      expect(step!.moves[0]![0]!.tool).toBeUndefined();
+      expect(plan.tools).toEqual([]);
+    } finally {
+      await deleteDocument(id);
+    }
+  });
+
+  it("applies the captive pause cutaway only to the drop-in step, never to a later step clamping the finished assembly onto a desk", async () => {
+    const id = `making-captive-clamp-desk-${Date.now()}`;
+    const s = await getSession(id);
+    try {
+      await mutateCode(
+        s,
+        () =>
+          py(`low = (Align.CENTER, Align.CENTER, Align.MIN)
+clamp_body = Box(50, 40, 20, align=low) - Pos(0, 0, 7) * Cylinder(5.5, 6, align=low)
+clamp_body.label = "clamp body"
+nut = Pos(0, 0, 7.2) * Cylinder(5.0, 5.2, align=low)
+nut.label = "M6 hex nut, ISO 4032"
+nut.bought = True
+desk = hardware(Pos(-30, 0, 20) * Box(60, 40, 25, align=low), "25 mm desk edge", have=True, fixed=True)
+def printed():
+    clamp_body.location = Pos(0, 0, 20) * Rot(90, 0, 0) * clamp_body.location
+    nut.location = Pos(0, 0, 20) * Rot(90, 0, 0) * nut.location
+build_step("Drop in the captive M6 hex nut at the slicer pause", nut)
+build_step("Clamp onto the 25 mm desk edge", desk)
+show(Compound(children=[clamp_body, nut, desk]))`),
+        "captive nut + desk install",
+      );
+      const plan = (await makingPlanOf(s))!;
+      expect(plan.steps).toHaveLength(2);
+      expect(plan.steps[0]!.pause).toBeDefined();
+      expect(plan.steps[1]!.installed).toBe(true);
+      expect(plan.steps[1]!.pause).toBeUndefined();
+    } finally {
+      await deleteDocument(id);
+    }
+  });
+
+  it("keeps a fixed desk host stationary without flipping it, and marks only gives_way solids as flexible", async () => {
+    const id = `making-fixed-host-${Date.now()}`;
+    const s = await getSession(id);
+    try {
+      await mutateCode(
+        s,
+        () =>
+          py(`desk_face = Polygon((-60, 0), (0, 0), (20, 28), (-60, 28), align=None)
+desk_solid = extrude(Plane.XZ * desk_face, amount=35, both=True) - Pos(-10, 0, -0.5) * Cylinder(1.8, 9.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+desk = hardware(desk_solid, "Bamboo desk edge", have=True, fixed=True)
+mount = Pos(-20, 0, -6) * Box(70, 30, 6, align=(Align.MIN, Align.CENTER, Align.MIN))
+mount += Pos(18, 0, 0) * Box(4, 30, 16, align=(Align.MIN, Align.CENTER, Align.MIN))
+mount += Pos(46, 0, 0) * Box(4, 30, 16, align=(Align.MIN, Align.CENTER, Align.MIN))
+mount -= Pos(-10, 0, -7) * Cylinder(2.0, 8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+mount.label = "mount"
+screw_head = Pos(-10, 0, -6) * Cone(3.4, 1.75, 2.2, align=(Align.CENTER, Align.CENTER, Align.MIN))
+screw_shank = Pos(-10, 0, -3.8) * Cylinder(1.75, 11.8, align=(Align.CENTER, Align.CENTER, Align.MIN))
+screw = hardware(screw_head + screw_shank, "3.5 x 14 mm countersunk wood screw")
+band = Pos(34, 0, 4) * Box(20, 90, 6)
+band.label = "outer band"
+yoke_l = Pos(34, -45, -18) * Box(12, 8, 48)
+yoke_l.label = "left yoke"
+yoke_r = Pos(34, 45, -18) * Box(12, 8, 48)
+yoke_r.label = "right yoke"
+cup_l = Pos(26, -45, -40) * Cylinder(25, 20)
+cup_l.label = "left earcup"
+cup_r = Pos(26, 45, -40) * Cylinder(25, 20)
+cup_r.label = "right earcup"
+strap = Pos(34, 0, -12) * Box(24, 90, 3)
+strap.label = "elastic strap"
+strap.gives_way = True
+headset = hardware(Compound(children=[band, yoke_l, yoke_r, cup_l, cup_r, strap]), "Headset", have=True, one_piece=True)
+rigid_body([mount, desk, screw], fixed=True, exclude_collision=[screw], label="desk_mount")
+build_step("Fit the mount under the desk", mount, desk)
+build_step("Drive the wood screw up into the desk", screw, tool="screwdriver")
+build_step("Hang the headset", headset)
+show(Compound(children=[mount, desk, screw, headset]))`),
+        "fixed desk host + gives_way only",
+      );
+      const plan = (await makingPlanOf(s))!;
+      expect(plan.host).toBeDefined();
+      expect(plan.host!.kind).toBe("desk");
+      expect(plan.host!.zMax).toBeCloseTo(28, 1);
+      // Every installation step on the fixed desk stays upright (never flipped upside down onto the bench) and marks installed=true.
+      expect(plan.steps.every((st) => st.installed)).toBe(true);
+      expect(plan.steps.every((st) => !st.up)).toBe(true);
+      // The screw comes from below, so the camera look dips underneath the tabletop.
+      const screwStep = plan.steps.find((st) => st.title.includes("wood screw"))!;
+      expect(screwStep.look?.[2]).toBeLessThan(0);
+      // The hanging headset extends below the extended desk overhang, so it approaches outward from +X instead of dropping straight through the tabletop.
+      const hangStep = plan.steps.find((st) => st.title.includes("headset"))!;
+      expect(hangStep.moves[0]?.[0]?.aside?.[0]).toBeGreaterThan(50);
+      expect(hangStep.moves[0]?.[0]?.from[2]).toBeGreaterThan(20);
+      // Fixed desk host is omitted from shopping list (it is a stationary mounting surface, not a part to buy or gather).
+      expect(plan.buy.some((b) => /desk/i.test(b.name))).toBe(false);
+      // Only the gives_way elastic strap is flexible — never the rigid collision-excluded screw!
+      expect(plan.flexible).toBeDefined();
+      expect(plan.flexible!.length).toBe(1);
+      const flexName = madeOf(s.shown!)!.names?.[plan.flexible![0]!] ?? "";
+      expect(flexName).not.toMatch(/screw/i);
     } finally {
       await deleteDocument(id);
     }

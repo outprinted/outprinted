@@ -247,4 +247,99 @@ describe("Build it player and workshop lifecycle", () => {
       mesh.geometry.dispose();
     }
   });
+
+  it("lands paused manual stepping at each step's completed state, replays from start on Play, and steps back reliably", () => {
+    const { plan, mesh } = fixture();
+    const stage = stubStage(vi.fn<Stage["warm"]>(async () => {}));
+    const play = playOf(plan, mesh);
+    try {
+      play.attach(stage);
+      // Paused navigation on a print chapter lands on the completed piece on the machine bed in its printed() orientation.
+      play.goTo(0);
+      const ch0 = play.line.chapters[0]!;
+      expect(play.state.get().chapter).toBe(0);
+      expect(ch0.settled).toBeDefined();
+      expect(play.time()).toBeCloseTo(ch0.settled!, 4);
+      expect(play.line.at(play.time()).machine).toMatchObject({ group: "plate-1", done: 1, making: true });
+      // Stepping forward while paused lands at the last step's completed state before `built`.
+      play.next();
+      expect(play.state.get().chapter).toBe(1);
+      expect(play.state.get().built).toBe(false);
+      expect(play.time()).toBeCloseTo(play.line.built - 0.05, 4);
+      // Pressing Play from a paused settled step replays that chapter from its start.
+      play.play(true);
+      expect(play.time()).toBeCloseTo(play.line.chapters[1]!.start + 1e-4, 4);
+      play.play(false);
+      // Next from the last step enters Built; Back returns to the last step, then the previous step.
+      play.next();
+      expect(play.state.get().built).toBe(true);
+      play.back();
+      expect(play.state.get().built).toBe(false);
+      expect(play.state.get().chapter).toBe(1);
+      play.back();
+      expect(play.state.get().chapter).toBe(0);
+    } finally {
+      play.dispose();
+      mesh.geometry.dispose();
+    }
+  });
+
+  it("clamps user camera orbit above the workbench plane so dragging never clips underneath the cutting mat", () => {
+    const { plan, mesh } = fixture();
+    let currentEye: { from: [number, number, number]; to: [number, number, number] } = { from: [0, -150, -40], to: [0, 0, -5] };
+    const look = vi.fn((eye: { from: [number, number, number]; to: [number, number, number] }) => {
+      currentEye = eye;
+    });
+    const stage: Stage = {
+      ...stubStage(vi.fn<Stage["warm"]>(async () => {})),
+      eye: () => currentEye,
+      look,
+    };
+    const play = playOf(plan, mesh);
+    try {
+      play.attach(stage);
+      play.goTo(1);
+      play.turned();
+      look.mockClear();
+      play.tick(100);
+      expect(look).toHaveBeenCalledTimes(1);
+      expect(currentEye.to[2]).toBeGreaterThanOrEqual(0);
+      expect(currentEye.from[2]).toBeGreaterThanOrEqual(8);
+      const dist = Math.hypot(currentEye.from[0] - currentEye.to[0], currentEye.from[1] - currentEye.to[1], currentEye.from[2] - currentEye.to[2]);
+      expect((currentEye.from[2] - currentEye.to[2]) / dist).toBeGreaterThanOrEqual(Math.sin(0.08) - 1e-4);
+    } finally {
+      play.dispose();
+      mesh.geometry.dispose();
+    }
+  });
+
+  it("frames the target chapter immediately on goTo while playing instead of lingering on the previous chapter shot", () => {
+    const { plan, mesh } = fixture();
+    let looked: { from: [number, number, number]; to: [number, number, number] } | undefined;
+    const stage: Stage = {
+      ...stubStage(vi.fn<Stage["warm"]>(async () => {})),
+      look: vi.fn((eye) => {
+        looked = eye;
+      }),
+    };
+    const play = playOf(plan, mesh);
+    try {
+      play.attach(stage);
+      play.play(true);
+      // Jump straight to step 2 (chapter index 1): its entry frame must use step 2's shot directly rather than step 1's printer shot.
+      play.goTo(1);
+      play.tick(100);
+      expect(looked).toBeDefined();
+      const ch1Start = play.line.chapters[1]!.start + 1e-4;
+      const snapped = play.line.shotAt(ch1Start, true).shots;
+      const blended = play.line.shotAt(ch1Start, false).shots;
+      expect(snapped).toHaveLength(1);
+      expect(blended[0]!.share).toBeLessThan(0.01);
+      // Look target must sit near the block at origin (0, 0), not the printer off to the left.
+      expect(Math.abs(looked!.to[0])).toBeLessThan(30);
+    } finally {
+      play.dispose();
+      mesh.geometry.dispose();
+    }
+  });
 });

@@ -1550,4 +1550,46 @@ describe("shared security hardening for sim.js", () => {
     expect(freshReports[1]!.passed).toBe(true);
     expect(freshReports[1]!.peakScriptForceN).toBeCloseTo(3, 1);
   });
+
+  it("exposes live user grab state via w.grabbed and body.grabbed, and releases Hold when a script button fires", () => {
+    const sc = withScript(
+      scene([block("box", [40, 40, 20], [0, 0, 10], 100)]),
+      `
+      export function init(w) {
+        w.control.button("go", "Go");
+      }
+      export function step(w) {
+        const go = w.control.button("go", "Go");
+        const b = w.body("box");
+        w.show("grabbed", "Grabbed", b && b.grabbed ? 1 : 0, "");
+        w.show("world_grab", "WorldGrab", w.grabbed === "box" ? 1 : 0, "");
+        if (go) w.show("fired", "Fired", 1, "");
+      }
+      `,
+    );
+    const sim = createPhysicsSim(mj, sc, qjs);
+    try {
+      sim.reset(20);
+      sim.step(16);
+      expect(sim.snapshot().readings.find((r) => r.label === "Grabbed")?.value).toBe(0);
+
+      // Grabbing the body exposes w.grabbed === "box" and body.grabbed === true.
+      sim.holdBody("box");
+      sim.step(16);
+      const whileHeld = sim.snapshot();
+      expect(whileHeld.grabLine?.bodyId).toBe("box");
+      expect(whileHeld.readings.find((r) => r.label === "Grabbed")?.value).toBe(1);
+      expect(whileHeld.readings.find((r) => r.label === "WorldGrab")?.value).toBe(1);
+
+      // Firing a boolean script button immediately releases active Hold/grab (exclusive ownership).
+      sim.setScriptInput("go", true);
+      sim.step(16);
+      const afterBtn = sim.snapshot();
+      expect(afterBtn.grabLine).toBeNull();
+      expect(afterBtn.readings.find((r) => r.label === "Grabbed")?.value).toBe(0);
+      expect(afterBtn.readings.find((r) => r.label === "WorldGrab")?.value).toBe(0);
+    } finally {
+      sim.close();
+    }
+  });
 });

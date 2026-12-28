@@ -1,7 +1,8 @@
 import { listed } from "@platform/shared/fmt.ts";
+import { memo, perProcess } from "@platform/shared/process.ts";
 import { z } from "zod";
 import type { Timed } from "../engine/build/jobs";
-import { keptOnce } from "../engine/build/outputs";
+import { keptOnce, readMade } from "../engine/build/outputs";
 import type { Build, BuildState } from "../engine/build/state";
 import type { Reading } from "../engine/params/params";
 import type { BuildReport, CheckItem, Diagnostic, DocumentView } from "../shared/types";
@@ -12,7 +13,9 @@ import { madeOf } from "./build123d/poses";
 import { hardwareSetting, hardwareView, isAssembly, laidPieces, saidSolids, treeViewFields } from "./build123d/tree";
 import { buildChecks, buildLine } from "./checks";
 import { explodeView, overlapFault, piecesInside, printLayout } from "./explode";
+import { detectMountedHost, type MountedHost } from "./host";
 import { after } from "./jobs";
+import { readMesh } from "./mesh/meshbin";
 import { objects } from "./mesh/names";
 import { exactMesh, pieceNames } from "./ops";
 import { BOUGHT_NOTES } from "./print/bom/declared";
@@ -77,6 +80,27 @@ export const buildMesh = (b: Build): Promise<string> => keptOnce(meshName(b.outp
 /** The build's mesh including bought hardware solids (1:1 with physics solid indices), rebuilt if missing. */
 export const buildAllMesh = (b: Build): Promise<string> => keptOnce(meshName(`${b.output}-all`), () => exactMesh(objects(b.output, true)));
 
+const hostCache = perProcess("mounted-host", () => memo<string, Promise<MountedHost | null>>({ most: 16 }));
+
+/** Cached stationary horizontal mounting host (`have=True, fixed=True` desk/table/workbench/shelf) for `shown`, if any. */
+export const mountedHostOf = (shown: Build): Promise<MountedHost | null> => {
+  const made = madeOf(shown);
+  if (!made?.fixed?.length || !made.bought) return Promise.resolve(null);
+  return hostCache.get(shown.output, async (drop) => {
+    try {
+      const bytes = await readMade(await buildAllMesh(shown));
+      if (!bytes) {
+        drop();
+        return null;
+      }
+      return detectMountedHost(readMesh(bytes).mesh, made);
+    } catch (err) {
+      drop();
+      throw err;
+    }
+  });
+};
+
 /** Box jobs run side by side after a build exits: measure, viewport mesh, and what its poses leave behind, where one may. */
 export const afterBuild = (key: string, build: string, as: PrintedAs, kept?: Readonly<Record<string, unknown>>) => {
   const left = leftAsk(kept);
@@ -136,6 +160,15 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
   const made = doc.shown ? madeOf(doc.shown) : undefined;
   const fallbackNames = doc.shown && made && !made.names ? await pieceNames(objects(doc.shown.output, !!made.bought)).catch(() => undefined) : undefined;
   const parts = partsOf(made, fallbackNames);
+  if (doc.shown && made?.fixed?.length && made.bought && parts.length) {
+    const host = await mountedHostOf(doc.shown).catch(() => null);
+    if (host?.solids.length) {
+      const hostSolids = new Set(host.solids);
+      for (const p of parts) {
+        if (p.bodies.length > 0 && p.bodies.every((b) => hostSolids.has(b))) p.host = true;
+      }
+    }
+  }
   const fields: Omit<CadView, keyof DocumentView> = {
     ...(doc.shown ? { motion: (await identityOf(doc, doc.shown)).motion, mesh: meshName(doc.shown.output) } : {}),
     programMotion: (await identityOf(doc)).motion,

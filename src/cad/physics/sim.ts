@@ -750,7 +750,7 @@ export interface PhysicsSim {
   rest(poseId?: string | null): PhysicsSnapshot;
   step(ticks: number): PhysicsSnapshot;
   snapshot(): PhysicsSnapshot;
-  grab(bodyId: string, worldPointMm: Vec3): boolean;
+  grab(bodyId: string, worldPointMm: Vec3, opts?: { dangle?: boolean }): boolean;
   holdBody(bodyId: string, liftMm?: number): boolean;
   grabMode(): GrabMode | null;
   moveGrab(worldTargetMm: Vec3): void;
@@ -860,7 +860,7 @@ export function createPhysicsSim(
   let lastMotorStalled = false;
   let peakContactForceN = 0;
   let resetCount = 0;
-  let substepJointTrack: { jb: JointBinding; min: number; max: number } | null = null;
+  let substepJointTracks: Array<{ jb: JointBinding; min: number; max: number }> = [];
   /** The body a trial measures the speed of, tick by tick, and the fastest it went, m/s. */
   let speedTrack: { mjBody: number; peak: number; turned: number; gone: () => boolean } | null = null;
   let servoState: ActiveServo | null = null;
@@ -914,9 +914,10 @@ export function createPhysicsSim(
 
   const [mjMeshType, BOX, CAPSULE, CYLINDER] = [mj.mjtGeom.mjGEOM_MESH, mj.mjtGeom.mjGEOM_BOX, mj.mjtGeom.mjGEOM_CAPSULE, mj.mjtGeom.mjGEOM_CYLINDER].map((t) => t.value);
 
-  /** Resolve a pose reference unambiguously: `"cad"` -> CAD rest, exact `id` match first, case-insensitive name second. */
+  /** Resolve a pose reference unambiguously: `null`/`undefined`/`"cad"` -> CAD rest, exact `id` match first, case-insensitive name second; empty/whitespace strings are rejected. */
   function resolvePose(ref: string | null | undefined): { id: string; pose: DeclaredSpawnPose | null; found: boolean } {
-    if (!ref || ref === "cad") return { id: "cad", pose: null, found: true };
+    if (ref === null || ref === undefined || ref === "cad") return { id: "cad", pose: null, found: true };
+    if (ref.trim().length === 0) return { id: "cad", pose: null, found: false };
     const byId = scene.spawnPoses.find((p) => p.id === ref);
     if (byId) return { id: byId.id, pose: byId, found: true };
     const low = ref.toLowerCase();
@@ -1367,7 +1368,7 @@ export function createPhysicsSim(
   };
   const { at: laidAt, turn: laidTurn } = scene.laid;
   const [laidU, laidV] = [0, 90].map((deg): Vec3 => [Math.cos((laidTurn + deg) * DEG_TO_RAD), Math.sin((laidTurn + deg) * DEG_TO_RAD), 0]) as [Vec3, Vec3];
-  const topEdges = place?.top && ([place.top.x0, place.top.x1, place.top.y0, place.top.y1].map((mm) => mm * MM) as [number, number, number, number]);
+  const topEdges = scene.host ? null : place?.top && ([place.top.x0, place.top.x1, place.top.y0, place.top.y1].map((mm) => mm * MM) as [number, number, number, number]);
   const inMetres = (p: Vec3): Vec3 => [p[0] * MM, p[1] * MM, p[2] * MM];
   /** The top of the place, as the plane whose bit is `plane` stands for it. */
   const topFlat = (plane: number, room: readonly number[] | null): Flat[] => (topEdges ? [{ plane, slab: MEETS.slab, at: inMetres(movedPoint(room, laidAt)), u: turned(room, laidU), v: turned(room, laidV), n: turned(room, [0, 0, 1]), edges: topEdges }] : []);
@@ -2003,10 +2004,10 @@ export function createPhysicsSim(
           if (d.time < prevTime + subDt * 0.25) {
             resetCount++;
           }
-          if (substepJointTrack) {
-            const jv = readJointValue(substepJointTrack.jb);
-            if (jv < substepJointTrack.min) substepJointTrack.min = jv;
-            if (jv > substepJointTrack.max) substepJointTrack.max = jv;
+          for (const trk of substepJointTracks) {
+            const jv = readJointValue(trk.jb);
+            if (jv < trk.min) trk.min = jv;
+            if (jv > trk.max) trk.max = jv;
           }
         }
       } finally {
@@ -2204,6 +2205,7 @@ export function createPhysicsSim(
       right: [r01, r11, r21],
       up: [r02, r12, r22],
       mass: model.body_mass[mjBody] ?? 0,
+      grabbed: grabState?.bodyId === id,
     };
   }
 
@@ -2229,6 +2231,7 @@ export function createPhysicsSim(
           defaultGravity: [...scene.gravity],
           defaultWind: [...initialWind],
           time: () => d.time,
+          grabbedBodyId: () => grabState?.bodyId ?? null,
           resolveBody: resolveScriptBody,
           readBody: readScriptBody,
           bodyComM: (mjBody) => [d.xipos[mjBody * 3]!, d.xipos[mjBody * 3 + 1]!, d.xipos[mjBody * 3 + 2]!],
@@ -2993,10 +2996,13 @@ export function createPhysicsSim(
     return { mode: "articulated", joint: jb };
   }
 
-  /** A person takes the part, whatever was being done to it: that is let go of. */
-  const grab = (bodyId: string, roomPointMm: Vec3): boolean => {
+  /** A person takes the part, whatever was being done to it: that is let go of. Default drag keeps orientation steady unless `dangle` is requested. */
+  const grab = (bodyId: string, roomPointMm: Vec3, opts?: { dangle?: boolean }): boolean => {
     grabState = gripAt(bodyId, movedPoint(fromRoom(), roomPointMm));
-    if (grabState && acting) cancelAction();
+    if (grabState) {
+      if (grabState.mode === "free6dof") grabState.orientLocked = !opts?.dangle;
+      if (acting) cancelAction();
+    }
     return !!grabState;
   };
 
@@ -3673,8 +3679,12 @@ export function createPhysicsSim(
   }
 
   function act(tr: DeclaredTrial): string | null {
-    const pose = resolvePose(tr.spawnPose ?? "cad");
+    if (scene.validationErrors?.length) return scene.validationErrors[0]!;
+    const pose = resolvePose(tr.spawnPose ?? defaultPoseId);
     if (!pose.found) return `Unknown spawn pose "${tr.spawnPose}"`;
+    if (pose.pose?.invalidTargets?.length) {
+      return `Spawn pose "${pose.pose.name}" has invalid targets: ${pose.pose.invalidTargets.join(", ")}`;
+    }
     const bound = bindTrial(tr);
     if (bound.problems.length) return bound.problems[0]!;
     const seen = seenAt();
@@ -3719,7 +3729,7 @@ export function createPhysicsSim(
       for (const err of scene.validationErrors) notes.push(err);
     }
 
-    const poseResolved = resolvePose(tr.spawnPose ?? "cad");
+    const poseResolved = resolvePose(tr.spawnPose ?? defaultPoseId);
     if (!poseResolved.found) {
       invalidReason = true;
       notes.push(`Unknown spawn pose "${tr.spawnPose}"`);
@@ -3879,8 +3889,20 @@ export function createPhysicsSim(
     let turnedDeg = 0;
     let peakLeanDeg = 0;
     let motorStalled = false;
-    const jInit = targetJoint ? readJointValue(targetJoint) : null;
-    substepJointTrack = targetJoint && jInit !== null ? { jb: targetJoint, min: jInit, max: jInit } : null;
+    const targetTrack = targetJoint
+      ? (() => {
+          const jInit = readJointValue(targetJoint);
+          return { jb: targetJoint, min: jInit, max: jInit };
+        })()
+      : null;
+    const observedTrack =
+      observedJoint && observedJoint !== targetJoint
+        ? (() => {
+            const jInit = readJointValue(observedJoint);
+            return { jb: observedJoint, min: jInit, max: jInit };
+          })()
+        : null;
+    substepJointTracks = [...(targetTrack ? [targetTrack] : []), ...(observedTrack ? [observedTrack] : [])];
 
     // Sample joint extrema inside EVERY MuJoCo substep so sub-millisecond transient stop peaks never hide!
     const chunk = 10;
@@ -3917,21 +3939,23 @@ export function createPhysicsSim(
     }
     const drawn = bodyMeta.get(mjToId.get(base) ?? "");
     if (alongMm > 5 && drawn) notes.push(`"${drawn.label}" comes along, ${alongMm.toFixed(0)} mm: pass steady= to hold it in place`);
-    const jMin = substepJointTrack ? substepJointTrack.min : null;
-    const jMax = substepJointTrack ? substepJointTrack.max : null;
-    substepJointTrack = null;
+    const jMin = targetTrack ? targetTrack.min : null;
+    const jMax = targetTrack ? targetTrack.max : null;
+    const trackedJoints = substepJointTracks;
+    substepJointTracks = [];
     const peakSpeedMps = speedTrack?.peak ?? 0;
     const turned = speedTrack?.turned ?? 0;
     speedTrack = null;
 
-    // Unconditionally verify physical stop integrity on any limited observed joint (even without min_travel!).
-    if (targetJoint?.decl.range && jMin !== null && jMax !== null) {
-      const [rLo, rHi] = targetJoint.decl.range;
-      const stopTol = targetJoint.decl.kind === "hinge" ? 3.5 : 0.4;
-      if (jMax > rHi + stopTol || jMin < rLo - stopTol) {
+    // Unconditionally verify physical stop integrity on every tracked limited joint (even without min_travel!).
+    for (const trk of trackedJoints) {
+      if (!trk.jb.decl.range) continue;
+      const [rLo, rHi] = trk.jb.decl.range;
+      const stopTol = trk.jb.decl.kind === "hinge" ? 3.5 : 0.4;
+      if (trk.max > rHi + stopTol || trk.min < rLo - stopTol) {
         invalidReason = true;
         notes.push(
-          `Joint breached declared stop [${rLo}, ${rHi}] (substep peak [${jMin.toFixed(2)}, ${jMax.toFixed(2)}])`,
+          `Joint "${trk.jb.decl.label}" breached declared stop [${rLo}, ${rHi}] (substep peak [${trk.min.toFixed(2)}, ${trk.max.toFixed(2)}])`,
         );
       }
     }
@@ -4152,6 +4176,8 @@ export function createPhysicsSim(
 
   function setScriptInput(id: string, value: number | boolean) {
     if (!scriptRuntime) return;
+    // Exclusive control ownership: firing a scripted action button releases any active manual Hold/drag.
+    if (typeof value === "boolean" && value) grabState = null;
     scriptRuntime.setInput(id, value);
     restTicks = 0;
   }

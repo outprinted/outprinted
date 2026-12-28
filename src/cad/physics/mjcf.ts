@@ -1,3 +1,4 @@
+import type { MountedHost } from "../host";
 import type {
   CollisionHull,
   CollisionPrimitive,
@@ -428,14 +429,50 @@ function slabShapes({ x0, x1, y0, y1, z, thick, r }: Slab): CollisionPrimitive[]
   return [flat(w, d - r), flat(w - r, d), ...[-1, 1].flatMap((i) => [-1, 1].map((j): CollisionPrimitive => ({ kind: "cylinder", pos: [x + i * (w - r), y + j * (d - r), z - thick / 2], radius: r, halfHeight: thick / 2 })))];
 }
 
+/** Inline MuJoCo convex-hull mesh asset for one extruded wing of a mounted host (`cutProfile` across `[s0, s1]`). */
+function serializeHostWingAsset(name: string, host: MountedHost, s0: number, s1: number): string {
+  const verts: string[] = [];
+  for (const sVal of [s0, s1]) {
+    for (const [d, z] of host.cutProfile) {
+      const p: Vec3 = host.dAxis === 0 ? [d, sVal, z] : [sVal, d, z];
+      verts.push(fmtVec(p, MM));
+    }
+  }
+  return `    <mesh name="${escapeAttr(name)}" vertex="${verts.join(" ")}"/>`;
+}
+
 /** The body `WORLD_ROOM`: at rest its frame is the scene's own. */
-function serializeRoom({ setting, laid, wall, floorZ }: Pick<CompiledPhysicsScene, "setting" | "laid" | "wall" | "floorZ">): string {
+function serializeRoom(
+  { setting, laid, wall, floorZ, host }: Pick<CompiledPhysicsScene, "setting" | "laid" | "wall" | "floorZ" | "host">,
+  hostWingNames: readonly string[],
+): string {
   const lines: string[] = [];
   const add = (name: string, geom: string, meets: number) => lines.push(`      ${geom.replace("/>", ` contype="${meets}" conaffinity="0" group="1"/>`).replace("<geom", `<geom name="room/${name}"`)}`);
   const plane = (pos: Vec3, toward: Vec3) => `<geom type="plane" pos="${fmtVec(pos, MM)}" zaxis="${fmtVec(toward)}" size="2 2 0.01"/>`;
   const has = furnish(setting, laid.room);
   if (wall) add("wall", plane(wall.at, wall.toward), MEETS.things);
   add("table", plane([0, 0, floorZ], [0, 0, 1]), MEETS.table);
+  if (host) {
+    // Extended mounting host collision: left/right exact beveled wings + flush rear slab behind the CAD cutaway.
+    for (const wingName of hostWingNames) {
+      add(wingName, `<geom type="mesh" mesh="${escapeAttr(wingName)}"/>`, MEETS.things);
+    }
+    const sCenter = 0.5 * (host.sMin + host.sMax);
+    const dBackRear = host.dBack - host.frontSign * 0.25;
+    const rearDepth = Math.abs(host.dFar - dBackRear);
+    if (rearDepth > 1) {
+      const dMid = 0.5 * (host.dFar + dBackRear);
+      const zMid = 0.5 * (host.zMin + host.zMax);
+      const zHalf = Math.max(0.5, 0.5 * (host.zMax - host.zMin));
+      const rear: CollisionPrimitive = {
+        kind: "box",
+        pos: host.dAxis === 0 ? [dMid, sCenter, zMid] : [sCenter, dMid, zMid],
+        size: host.dAxis === 0 ? [rearDepth / 2, host.widthMm / 2, zHalf] : [host.widthMm / 2, rearDepth / 2, zHalf],
+      };
+      add("host/rear", serializePrimitiveGeom("", rear, [0, 0, 0], null).replace(' name=""', ""), MEETS.things);
+    }
+    add("below", plane([0, 0, host.zMax - host.floorDropMm], [0, 0, 1]), MEETS.things);
+  }
   if (has) {
     const turned = axisAngleToQuat([0, 0, 1], laid.turn * DEG);
     const { half, y } = has.walls;
@@ -448,7 +485,7 @@ function serializeRoom({ setting, laid, wall, floorZ }: Pick<CompiledPhysicsScen
       const as: CollisionPrimitive = shape.kind === "sphere" ? { ...shape, pos } : { ...shape, pos, quat: quatMul(stands, shape.quat ?? [1, 0, 0, 0]) };
       add(name, serializePrimitiveGeom("", as, [0, 0, 0], null).replace(' name=""', ""), meets);
     };
-    if (has.top) {
+    if (has.top && !host) {
       add("below", plane([0, 0, laid.at[2] + has.floor], [0, 0, 1]), MEETS.things);
       slabShapes(has.top).forEach((shape, i) => put(`${has.called}/${i}`, shape, MEETS.slab));
     }
@@ -488,6 +525,7 @@ export function compileMjcf(
     | "setting"
     | "laid"
     | "wall"
+    | "host"
   >,
 ): MjcfCompiled {
   const bodyMap = new Map<string, CompiledBody>();
@@ -544,6 +582,21 @@ export function compileMjcf(
       }
     } else if (p.mesh) {
       assets.push(serializeHullMeshAsset({ name: `${p.id}_h0`, ...p.mesh }, [0, 0, 0]));
+    }
+  }
+  const hostWingNames: string[] = [];
+  if (scene.host && scene.host.cutProfile.length >= 3) {
+    const h = scene.host;
+    const sCenter = 0.5 * (h.sMin + h.sMax);
+    const sLow = sCenter - h.widthMm / 2;
+    const sHigh = sCenter + h.widthMm / 2;
+    if (h.sMin - 0.25 - sLow > 1) {
+      hostWingNames.push("host_wing_l");
+      assets.push(serializeHostWingAsset("host_wing_l", h, sLow, h.sMin - 0.25));
+    }
+    if (sHigh - (h.sMax + 0.25) > 1) {
+      hostWingNames.push("host_wing_r");
+      assets.push(serializeHostWingAsset("host_wing_r", h, h.sMax + 0.25, sHigh));
     }
   }
 
@@ -765,7 +818,7 @@ export function compileMjcf(
   }
   const parked = `mocap="true" pos="0 0 ${fmt(scene.floorZ * MM - 1)}"`;
   const boxed = (name: string, size: string, meets: number) => `    <body name="${name}" ${parked}><geom type="box" size="${size}" contype="${meets}" conaffinity="0" group="1"/></body>`;
-  parts.push("  <worldbody>", ...worldLines, boxed(SURFACE_RIM, `0.005 2 ${RIM_HALF}`, MEETS.things), boxed(SURFACE_BOARD, "2 2 0.05", MEETS.board), serializeRoom(scene), "  </worldbody>");
+  parts.push("  <worldbody>", ...worldLines, boxed(SURFACE_RIM, `0.005 2 ${RIM_HALF}`, MEETS.things), boxed(SURFACE_BOARD, "2 2 0.05", MEETS.board), serializeRoom(scene, hostWingNames), "  </worldbody>");
   if (tendonLines.length > 0) {
     parts.push("  <tendon>", ...tendonLines, "  </tendon>");
   }

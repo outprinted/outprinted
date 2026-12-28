@@ -81,6 +81,33 @@ const BESIDE = 2;
 /** Whether two things stand together, by the boxes round their solids. */
 export const beside = (a: readonly Solid[], b: readonly Solid[]): boolean => a.some((s) => b.some((o) => gapSquared(s, o) <= BESIDE ** 2));
 
+/**
+ * Whether two solids actually come within `limit` mm of each other by their
+ * triangle runs rather than only their outer bounding boxes (e.g. a battery
+ * sitting in the open space inside a U-shaped halo ring is not touching it).
+ */
+export function nearSolids(a: Solid, b: Solid, limit = BESIDE): boolean {
+  const maxSq = limit * limit;
+  if (gapSquared(a, b) > maxSq) return false;
+  const ra = runsOf(a.tris), rb = runsOf(b.tris);
+  const ta = a.tris, tb = b.tris;
+  const triBox = (t: Float32Array, o: number): Pick<Solid, "min" | "max"> => ({
+    min: [Math.min(t[o]!, t[o + 3]!, t[o + 6]!), Math.min(t[o + 1]!, t[o + 4]!, t[o + 7]!), Math.min(t[o + 2]!, t[o + 5]!, t[o + 8]!)],
+    max: [Math.max(t[o]!, t[o + 3]!, t[o + 6]!), Math.max(t[o + 1]!, t[o + 4]!, t[o + 7]!), Math.max(t[o + 2]!, t[o + 5]!, t[o + 8]!)],
+  });
+  for (const x of ra) {
+    for (const y of rb) {
+      if (gapSquared(x, y) > maxSq) continue;
+      for (let i = x.from; i < x.to; i += 9) {
+        const ba = triBox(ta, i);
+        if (gapSquared(ba, y) > maxSq) continue;
+        for (let j = y.from; j < y.to; j += 9) if (gapSquared(ba, triBox(tb, j)) <= maxSq) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Things in the sets they stand in, each `near` another of its own and to none of the rest. */
 export function setsOf<T>(of: readonly T[], near: (a: T, b: T) => boolean): T[][] {
   const left = new Set(of);
@@ -138,17 +165,30 @@ function within({ tris, min, max }: Solid, at: Vec3): boolean {
   return metAlong(tris, at, unit([0.5773, 0.6211, 0.5301])).filter((far) => far > 0).length % 2 === 1;
 }
 
-/** Whether a six-sided nut is kept from turning by what is round it: turned a twelfth, two of its corners or more would be in that. In a round recess, or on a flat face, none would. */
+/** Whether a six-sided nut or hex head is kept from turning by what is round it: turned a twelfth at its widest cross-section, two of its corners or more would be in that. In a round recess, or on a flat face, none would. */
 export function keptFromTurning(nut: Solid, round: readonly Solid[]): boolean {
   if (!nut.axis) return false;
   const { along, at } = nut.axis;
   let corner: Vec3 = [0, 0, 0];
+  let maxR = 0;
   for (let i = 0; i < nut.tris.length; i += 3) {
     const d: Vec3 = [nut.tris[i]! - at[0], nut.tris[i + 1]! - at[1], nut.tris[i + 2]! - at[2]];
     const off = dot(d, along), out: Vec3 = [d[0] - off * along[0], d[1] - off * along[1], d[2] - off * along[2]];
-    if (Math.hypot(...out) > Math.hypot(...corner)) corner = out;
+    const r = Math.hypot(...out);
+    if (r > maxR) [corner, maxR] = [out, r];
   }
-  const side = across(along, corner), [lo, hi] = spanOf([nut], along), half = (lo + hi) / 2 - dot(at, along);
+  if (maxR < 1e-6) return false;
+  // Measure at the middle of the hex head/body (where vertices reach the widest radius), not the middle of a long bolt shank.
+  let [lo, hi] = [Infinity, -Infinity];
+  for (let i = 0; i < nut.tris.length; i += 3) {
+    const d: Vec3 = [nut.tris[i]! - at[0], nut.tris[i + 1]! - at[1], nut.tris[i + 2]! - at[2]];
+    const off = dot(d, along), r = Math.hypot(d[0] - off * along[0], d[1] - off * along[1], d[2] - off * along[2]);
+    if (r >= 0.95 * maxR) {
+      if (off < lo) lo = off;
+      if (off > hi) hi = off;
+    }
+  }
+  const side = across(along, corner), half = Number.isFinite(lo) ? (lo + hi) / 2 : (spanOf([nut], along)[0] + spanOf([nut], along)[1]) / 2 - dot(at, along);
   const turned = [1, 3, 5, 7, 9, 11].map((k) => {
     const [c, s] = [0.99 * Math.cos((k * Math.PI) / 6), 0.99 * Math.sin((k * Math.PI) / 6)];
     return at.map((v, i) => v + half * along[i]! + c * corner[i]! + s * side[i]!) as Vec3;

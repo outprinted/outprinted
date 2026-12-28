@@ -41,9 +41,12 @@ const failedGuides = perProcess("assembly-guide-failures", () => memo<string, st
 const letterOf = (n: number): string => (n < 26 ? "" : letterOf(Math.floor(n / 26) - 1)) + String.fromCharCode(65 + (n % 26));
 
 /** The guide in words, and what is drawn of it. */
-function laidOut({ assembly, parts, solids }: Things): { items: Item[]; steps: Array<Omit<GuideStep, "svg">>; draws: Drawn } {
+function laidOut({ assembly, parts, solids, host }: Things): { items: Item[]; steps: Array<Omit<GuideStep, "svg">>; draws: Drawn } {
+  const fixedHostSolids = new Set<number>(host?.solids ?? []);
+  const isFixedHost = (u: Unit) => fixedHostSolids.size > 0 && u.solids.length > 0 && u.solids.every((s) => fixedHostSolids.has(s));
   const kit = new Map<string, Item>();
   for (const u of assembly.units) {
+    if (isFixedHost(u)) continue;
     for (const id of u.ids) {
       const had = kit.get(id);
       const part = parts.find((p) => p.id === id)!;
@@ -57,17 +60,21 @@ function laidOut({ assembly, parts, solids }: Things): { items: Item[]; steps: A
   const ticks = ticksOf(assembly.steps);
   const steps: Array<Omit<GuideStep, "svg">> = [], drawn: Drawn["steps"] = [];
   assembly.steps.forEach((step, k) => {
-    const items = step.moves.length ? itemsOf(step) : [];
+    const stepItems = itemsOf(step).filter(({ id }) => kit.has(id));
+    const items = step.moves.length ? stepItems : [];
     // An insert goes into its piece by itself, drawn alone: what stands on the bench meanwhile is no part of the step, unless something goes into that too.
     const alone = step.moves.flatMap((m) => assembly.units.find((u) => m.into !== undefined && u.solids.includes(m.into))?.solids ?? []);
     const placed = step.moves.filter((m) => m.into === undefined).flatMap((m) => m.solids);
-    const prior = new Set([...alone, ...(alone.length && !placed.length ? [] : there)]);
-    const onto = new Set(step.onto?.flatMap((u) => u.solids));
-    const going = step.moves.length ? step.moves.map((m, i) => ({ letter: letter(step.units[i]!), solids: m.solids.filter((s) => !step.units.some((u, j) => j !== i && u.solids.includes(s))), pull: pulled(m.from, standoff(all) * 1.35) })) : step.units.map((u) => ({ letter: letter(u), solids: u.solids, pull: [0, 0, 0] }));
+    const prior = new Set([...alone, ...(alone.length && !placed.length ? [] : there), ...(step.installed ? fixedHostSolids : [])]);
+    const ontoUnits = (step.onto ?? []).filter((u) => !isFixedHost(u));
+    const onto = new Set(ontoUnits.flatMap((u) => u.solids));
+    const going = step.moves.length
+      ? step.moves.flatMap((m, i) => (isFixedHost(step.units[i]!) ? [] : [{ letter: letter(step.units[i]!), solids: m.solids.filter((s) => !step.units.some((u, j) => j !== i && u.solids.includes(s))), pull: pulled(m.from, standoff(all) * 1.35) }]))
+      : step.units.filter((u) => !isFixedHost(u)).map((u) => ({ letter: letter(u), solids: u.solids, pull: [0, 0, 0] }));
     const fresh = new Set(going.flatMap((g) => g.solids));
-    drawn.push({ prior: [...prior].filter((i) => !onto.has(i) && !fresh.has(i)), parts: [...(step.onto ?? []).map((u) => ({ letter: letter(u), solids: u.solids, pull: [0, 0, 0] })), ...going], below: (step.up?.[2] ?? 1) < 0 });
+    drawn.push({ prior: [...prior].filter((i) => !onto.has(i) && !fresh.has(i)), parts: [...ontoUnits.map((u) => ({ letter: letter(u), solids: u.solids, pull: [0, 0, 0] })), ...going], below: (step.up?.[2] ?? 1) < 0 });
     steps.push({ number: k + 1, title: step.title, note: step.body, items: items.map(({ id, kind, name, count }) => ({ letter: kit.get(id)!.letter, name, kind, count })), tick: ticks[k]! });
-    for (const { id } of itemsOf(step)) kit.get(id)!.steps.push(k + 1);
+    for (const { id } of stepItems) kit.get(id)!.steps.push(k + 1);
     there.push(...(step.moves.length ? placed : fresh));
   });
   const items = [...kit.values()];

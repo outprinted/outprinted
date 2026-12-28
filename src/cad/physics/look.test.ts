@@ -4,6 +4,7 @@ import { cannotRender } from "../../engine/build/runner";
 import { storeFiles } from "../../store/project";
 import { installed } from "../../testing/restart";
 import { CHECK_PHYSICS } from "../checks/physics";
+import { compilePhysicsScene } from "./compile";
 import { lookAtPhysics } from "./look";
 
 await installed();
@@ -100,6 +101,10 @@ show(body)
 `;
       const report = await mutateCode(doc, () => code, "hover craft", { filesId });
       expect(report.ok, report.error).toBe(true);
+      const compiled = await compilePhysicsScene(doc);
+      // Scripted simulations do not append auto-generated rigid-body trials unless the author declares them.
+      expect(compiled.script?.name).toBe("sim.js");
+      expect(compiled.trials).toEqual([]);
 
       const at0 = await lookAtPhysics(doc, { atMs: 0, inputs: { hover: true, alt: 0.4 } });
       const at1200 = await lookAtPhysics(doc, { atMs: 1200, inputs: { hover: true, alt: 0.4 } });
@@ -142,6 +147,7 @@ show(body)
       const missingRes = await CHECK_PHYSICS.run(fakeDoc, { trial: "Nonexistent check" });
       expect(missingRes.exit).not.toBe(0);
       const missingText = missingRes.lines.join("\n");
+      expect(missingText).toContain("declared trials: none");
       expect(missingText).toContain("script checks:");
       expect(missingText).toContain("Hover stability");
       expect(missingText).toContain("Unreachable altitude");

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { store } from "@platform/ui/store.ts";
 import type { MakingPlan } from "../../../cad/making/types";
 import { FINISHES } from "../../../cad/mesh/triangles";
+import { buildHostVisual } from "../hostMesh";
 import { matrixOf } from "../matrix";
 import type { BuildMesh } from "../mesh";
 import type { Stage } from "../onStage";
@@ -9,7 +10,7 @@ import { spread, type Work } from "../spread";
 import { sound } from "../tabs/sound";
 import { makeBench } from "./bench";
 import { type Eye, eyeBetween, eyeFor } from "./camera";
-import { boxed, type Station, timelineOf, type Timeline, type V3 } from "./director";
+import { boxed, type Chapter, type Shot, type Station, timelineOf, type Timeline, type V3 } from "./director";
 import { type Light, makeLight, STRIPS } from "./light";
 import { makeMachine, makePrinter } from "./machines";
 import { bodiesOf, colorOf, type Drawn, loadOf } from "./shapes";
@@ -64,6 +65,8 @@ interface Changing {
   white: { value: number };
   /** The layers of a print: how high each is, mm, and how much of them shows. */
   layers: { value: THREE.Vector2 };
+  /** Print-bed height (mm) above which a paused host body is cut away; >= 1e8 disables clipping. */
+  cut: { value: number };
 }
 
 /** A body's material: its own color or finish, lit white and laid in layers as the picture says. `lies` is how it lay on the plate it was printed on. All of a kind share one program. */
@@ -75,11 +78,12 @@ function materialOf(body: Drawn, lies: readonly number[] | undefined): THREE.Mes
   }) as THREE.MeshStandardMaterial & Changing;
   m.white = { value: 0 };
   m.layers = { value: new THREE.Vector2(1, 0) };
+  m.cut = { value: 1e9 };
   const plate = { value: new THREE.Vector4(...(lies ? [lies[8]!, lies[9]!, lies[10]!, lies[11]!] : [0, 0, 1, 0])) };
   m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { uWhite: m.white, uLayers: m.layers, uPlate: plate });
+    Object.assign(shader.uniforms, { uWhite: m.white, uLayers: m.layers, uPlate: plate, uCut: m.cut });
     shader.vertexShader = `uniform vec4 uPlate;\nvarying float vHigh;\nvarying vec3 vOffPlate;\n${shader.vertexShader}`.replace("#include <begin_vertex>", "#include <begin_vertex>\nvHigh = dot(uPlate, vec4(position, 1.0));\nvOffPlate = normalMatrix * uPlate.xyz;");
-    shader.fragmentShader = `uniform float uWhite;\nuniform vec2 uLayers;\nvarying float vHigh;\nvarying vec3 vOffPlate;\n${shader.fragmentShader}`
+    shader.fragmentShader = `uniform float uWhite;\nuniform vec2 uLayers;\nuniform float uCut;\nvarying float vHigh;\nvarying vec3 vOffPlate;\n${shader.fragmentShader}`
       // Each layer is rounded over into the next, as the machine drew it (beads.ts).
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
 float layerAt = fract(vHigh / uLayers.x) - 0.5;
@@ -87,9 +91,21 @@ float layerOver = smoothstep(0.26, 0.5, abs(layerAt)) * uLayers.y * (1.0 - pow2(
 normal = normalize(normal + vOffPlate * sign(layerAt) * layerOver);
 diffuseColor.rgb *= 1.0 - 0.5 * layerOver;`)
       .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>${STRIPS}`)
-      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.94), uWhite);")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+if (uCut < 1e8) {
+  if (vHigh > uCut) discard;
+  float cutRim = 1.0 - smoothstep(0.0, 1.15, uCut - vHigh);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.72, 0.22), cutRim * 0.85);
+  if (!gl_FrontFacing) diffuseColor.rgb *= 0.78;
+}
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.94), uWhite);`)
       .replace("#include <metalnessmap_fragment>", "#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - uWhite;")
-      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(uWhite * 0.22);");
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+if (uCut < 1e8) {
+  float cutRim = 1.0 - smoothstep(0.0, 1.15, uCut - vHigh);
+  totalEmissiveRadiance += vec3(0.95, 0.58, 0.14) * cutRim * 0.55;
+}
+totalEmissiveRadiance += vec3(uWhite * 0.22);`);
   };
   m.customProgramCacheKey = () => "making-white";
   return m;
@@ -185,6 +201,9 @@ const BACK_MS = 800;
 const KEPT = 3;
 /** What is looked at while the first machine is made: the bench, with nothing on it yet. */
 const BARE = { turn: 24, rise: 30 };
+/** Lowest orbit elevation above the benchtop plane, radians (`maxPolarAngle = Math.PI / 2 - 0.08`), and minimum eye height above the mat, mm. */
+const MIN_ELEVATION = 0.08;
+const MIN_EYE_Z = 8;
 
 /** Structural key for what `playOf` consumes: omits live slice figures (`minutes`, `grams`, and `before` text) so a finished slice keeps playback going. */
 export const playKey = (plan: MakingPlan): string =>
@@ -268,6 +287,13 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
     bench = makeBench([w * line.benchScale, d * line.benchScale]);
   }
   scene.add(bench.object);
+  const benchFading = new Fading(bench.object);
+  const hostVisual = plan.host ? buildHostVisual(plan.host, { includeLegs: false }) : null;
+  if (hostVisual) {
+    hostVisual.group.visible = false;
+    scene.add(hostVisual.group);
+  }
+  const hostFading = hostVisual ? new Fading(hostVisual.group) : null;
 
   const lies = new Map(plan.groups.flatMap((g) => (g.lies ?? []).map((l) => [l.solid, l.move])));
   const meshes = bodies.map((b) => {
@@ -281,10 +307,16 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
   const shades = meshes.map((m) => new Shade([m]));
 
   let light: Light | undefined;
-  /** What the shadows are spread over: the mat, and the machine beside it while there is one, no wider than it has to be for them to be sharp. */
+  /** What the shadows are spread over: the mat, the stationary host during installation, and the machine beside it while there is one. */
   const lit = new THREE.Box3();
-  const lightOver = (group: string | undefined) => {
-    const over = new THREE.Box3(new THREE.Vector3(-bench.mat[0], -bench.mat[1], 0), new THREE.Vector3(bench.mat[0], bench.mat[1], bench.mat[0] * 0.4));
+  const lightOver = (group: string | undefined, installed = false) => {
+    const over =
+      installed && plan.host
+        ? new THREE.Box3(
+            new THREE.Vector3(-420, -420, Math.max(-420, plan.host.zMax - plan.host.floorDropMm)),
+            new THREE.Vector3(420, 420, plan.host.zMax + 260),
+          )
+        : new THREE.Box3(new THREE.Vector3(-bench.mat[0], -bench.mat[1], 0), new THREE.Vector3(bench.mat[0], bench.mat[1], bench.mat[0] * 0.4));
     const work = group ? stations.get(group)?.work : undefined;
     if (work) over.union(new THREE.Box3(new THREE.Vector3(...work.min), new THREE.Vector3(...work.max)));
     if (over.equals(lit)) return;
@@ -312,21 +344,79 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
   /** Puts the picture at `t` on the stage. */
   const draw = (t: number) => {
     const picture = line.at(t), at = line.machineAt(t), made = at === undefined ? undefined : machines.get(at);
+    const installedNow = !!picture.installed && !!hostVisual;
+    benchFading.to(installedNow ? 0 : 1);
+    hostFading?.to(installedNow ? 1 : 0);
+    // Compute live world boxes of stationary printed parts so any flexible sub-solid (`gives_way = True`) visibly bends clear around obstacles.
+    const printedBoxes: Array<{ min: V3; max: V3 }> = [];
+    if (bodies.some((b) => b.flex)) {
+      picture.bodies.forEach((pb, idx) => {
+        if (pb.shown > 0.2 && !bodies[idx]!.bought && !bodies[idx]!.flex) {
+          printedBoxes.push(boxed(bodies[idx]!.points, pb.pose));
+        }
+      });
+    }
     picture.bodies.forEach((b, i) => {
       const m = meshes[i]!;
       m.visible = b.shown > 0.002;
       if (!m.visible) return;
       bodies[i]!.band?.open(b.open ?? 0);
+      const flex = bodies[i]!.flex;
+      if (flex) {
+        // When a body carrying a flexible band moves past a rigid obstacle (e.g. X2HR hammock clearing the J-hook),
+        // bow the band's center continuously forward past the obstacle front face with zero hard cutoffs or sudden snaps.
+        let deflect: V3 = [0, 0, 0];
+        if (printedBoxes.length > 0 && installedNow && plan.host) {
+          const dAxis = plan.host.dAxis;
+          const frontSign = plan.host.frontSign;
+          const [rx0, ry0, rz0, rx1, ry1, rz1] = flex.restBox;
+          const fCorners: V3[] = [
+            [rx0, ry0, rz0], [rx1, ry0, rz0], [rx0, ry1, rz0], [rx1, ry1, rz0],
+            [rx0, ry0, rz1], [rx1, ry0, rz1], [rx0, ry1, rz1], [rx1, ry1, rz1],
+          ];
+          const fb = boxed(fCorners, b.pose);
+          let needOut = 0;
+          const restTopZ = rz1;
+          for (const ob of printedBoxes) {
+            // Smooth C1 vertical envelope strictly above the collision-free CAD rest top (`restTopZ + 0.5`),
+            // so deflection is exactly 0 mm at seated rest (and intro/built views) while smoothly clearing the obstacle above.
+            const zLo = Math.max(ob.min[2] - 0.5, restTopZ + 0.5);
+            const zHi = Math.max(ob.min[2] + 4.5, restTopZ + 6.5);
+            const rampLo = THREE.MathUtils.smoothstep(fb.max[2], zLo, zHi);
+            const rampHi = 1 - THREE.MathUtils.smoothstep(fb.min[2], ob.max[2] - 2.0, ob.max[2] + 8.0);
+            const env = rampLo * rampHi;
+            if (env <= 1e-4) continue;
+            const obsFront = frontSign > 0 ? ob.max[dAxis]! : ob.min[dAxis]!;
+            const flexBack = frontSign > 0 ? fb.min[dAxis]! : fb.max[dAxis]!;
+            const clearanceNeeded = frontSign > 0 ? obsFront - flexBack + 8.0 : flexBack - obsFront + 8.0;
+            if (clearanceNeeded > 0) {
+              needOut = Math.max(needOut, Math.min(50, clearanceNeeded * env));
+            }
+          }
+          if (needOut > 0.05) {
+            deflect = dAxis === 0 ? [frontSign * needOut, 0, -0.25 * needOut] : [0, frontSign * needOut, -0.25 * needOut];
+          }
+        }
+        flex.setDeflect(deflect);
+      }
       matrixOf(b.pose, m.matrix);
       m.matrixWorldNeedsUpdate = true;
       m.material.white.value = b.white;
       m.material.layers.value.set(made?.machine.layer ?? 1, made?.machine.layer ? (b.layers ?? 0) : 0);
+      const cutZ = b.cut ?? 1e9;
+      m.material.cut.value = cutZ;
+      const side = cutZ < 1e8 ? THREE.DoubleSide : THREE.FrontSide;
+      if (m.material.side !== side) {
+        m.material.side = side;
+        m.material.needsUpdate = true;
+      }
+      m.castShadow = cutZ >= 1e8;
       const glass = bodies[i]!.look?.alpha ?? 1;
       const transparent = b.shown * glass < 1;
       if (m.material.transparent !== transparent) m.material.needsUpdate = true;
       m.material.transparent = transparent;
       m.material.opacity = b.shown * glass;
-      shades[i]!.to(b.shown);
+      shades[i]!.to(cutZ < 1e8 ? 0 : b.shown);
     });
     const shownMachine = picture.machine && machines.get(picture.machine.group);
     for (const [id, { stand }] of machines) if (!shownMachine || id !== picture.machine!.group) stand.visible = false;
@@ -339,7 +429,7 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
       fading.to(picture.machine.shown);
       machine.made.visible = picture.machine.making;
     }
-    lightOver(shownMachine ? picture.machine!.group : undefined);
+    lightOver(shownMachine ? picture.machine!.group : undefined, installedNow);
     const held = picture.tool;
     const use = held && toolOf(held.kind, held.sizeMm);
     for (const { stand } of tools.values()) if (stand !== use?.stand) stand.visible = false;
@@ -352,6 +442,10 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
   };
 
   let time = 0, clock: number | undefined, drawn = Number.NaN;
+  /** Paused manual stepping landed at the chapter's completed state; pressing Play replays the chapter from its start. */
+  let atEnd = false;
+  /** Shot `cut` jumped to directly via `goTo`: skips blending from the prior chapter's shot until playback advances to the next shot. */
+  let jumpedCut: number | undefined;
   /** The person has the camera, till the next step. */
   let theirs = false;
   let back: { from: Eye; since: number } | undefined;
@@ -429,17 +523,56 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
   };
   const seek = (t: number) => {
     if (disposed) return;
+    atEnd = false;
+    jumpedCut = undefined;
     time = Math.min(line.end, Math.max(0, t));
     clock = undefined;
     say();
     stage?.redraw();
+  };
+  /** The completed state of a chapter for paused manual stepping (`before` stays visible before its fade-out; `make` stays on its machine bed in its printed/cut orientation). */
+  const settled = (c: Chapter): number => {
+    if (c.kind === "before") return c.start + 1e-4;
+    if (c.settled !== undefined) return c.settled;
+    const end = Math.min(c.end, line.built);
+    return Math.max(c.start + 1e-4, end - 0.05);
+  };
+  /** Keeps user-orbited camera above the cutting mat on bench steps, and allows dipping cleanly underneath a stationary mounted host during installation. */
+  const clampOrbit = () => {
+    if (!stage || !theirs) return;
+    const installedNow = !!(line.at(time).installed && plan.host);
+    const { from, to } = stage.eye();
+    if (installedNow && plan.host) {
+      const floorLimit = plan.host.zMax - plan.host.floorDropMm + 40;
+      if (from[2] >= floorLimit) return;
+      stage.look({ from: [from[0], from[1], floorLimit], to }, FOV);
+      return;
+    }
+    const tz = Math.max(0, to[2]);
+    const dx = from[0] - to[0], dy = from[1] - to[1], dz = from[2] - tz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1e-4) return;
+    const minDz = Math.max(dist * Math.sin(MIN_ELEVATION), MIN_EYE_Z - tz);
+    if (to[2] >= 0 && dz >= minDz) return;
+    const clampedDz = Math.min(dist, minDz);
+    const horiz = Math.sqrt(Math.max(0, dist * dist - clampedDz * clampedDz));
+    const prevHoriz = Math.hypot(dx, dy);
+    const [ux, uy] = prevHoriz > 1e-6 ? [dx / prevHoriz, dy / prevHoriz] : [0, -1];
+    stage.look({ from: [to[0] + ux * horiz, to[1] + uy * horiz, tz + clampedDz], to: [to[0], to[1], tz] }, FOV);
   };
   const box = new THREE.Box3(new THREE.Vector3(-bench.mat[0], -bench.mat[1], 0), new THREE.Vector3(bench.mat[0], bench.mat[1], 60));
   const aim = (now: number): boolean => {
     if (!stage || theirs) return false;
     const { width, height } = stage.size();
     if (!width || !height) return false;
-    const shots = bare ? [{ shot: { box: { min: box.min.toArray(), max: box.max.toArray() }, ...BARE }, share: 1 }] : line.shotAt(time).shots;
+    let shots: Array<{ shot: Shot; share: number }>;
+    if (bare) {
+      shots = [{ shot: { box: { min: box.min.toArray(), max: box.max.toArray() }, ...BARE }, share: 1 }];
+    } else {
+      const current = line.shotAt(time, false);
+      if (jumpedCut !== undefined && current.cut !== jumpedCut) jumpedCut = undefined;
+      shots = jumpedCut !== undefined ? line.shotAt(time, true).shots : current.shots;
+    }
     // What the dock covers at the stage's foot, and a little air above.
     const eye = eyeFor(shots, { aspect: width / height, fov: FOV, foot: Math.min(0.36, 150 / height), head: 0.05 });
     if (!back) {
@@ -466,7 +599,11 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
     seek,
     play(on) {
       if (disposed) return;
-      if (on && time >= line.end - 1e-3) time = 0;
+      if (on) {
+        if (time >= line.end - 1e-3) time = 0;
+        else if (atEnd) time = line.chapterAt(time).start + 1e-4;
+        atEnd = false;
+      }
       clock = undefined;
       say({ playing: on });
       stage?.redraw();
@@ -476,16 +613,28 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
       const to = line.chapters[Math.min(line.chapters.length - 1, Math.max(0, chapter))];
       if (!to) return;
       if (theirs) handBack();
-      seek(to.start + 1e-4);
+      if (state.get().playing) {
+        seek(to.start + 1e-4);
+        jumpedCut = line.shotAt(time, false).cut;
+      } else {
+        seek(settled(to));
+        atEnd = to.kind !== "before";
+      }
     },
     next() {
-      const to = state.get().chapter + 1;
+      if (disposed) return;
+      const { chapter, built } = state.get();
+      if (built) return;
+      const to = chapter + 1;
       if (to < line.chapters.length) this.goTo(to);
       else seek(line.built);
     },
     back() {
-      const at = state.get().chapter;
-      this.goTo(time - line.chapters[at]!.start > 1.2 ? at : at - 1);
+      if (disposed) return;
+      const { chapter, playing, built } = state.get();
+      if (built) return this.goTo(line.chapters.length - 1);
+      if (playing && time - line.chapters[chapter]!.start > 1.2) return this.goTo(chapter);
+      if (chapter > 0) this.goTo(chapter - 1);
     },
     attach(to) {
       if (disposed) return;
@@ -519,18 +668,21 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
       if (!ready()) {
         // The picture waits where it was, and the line with it: `prepare` has it drawn once the machine is there.
         clock = undefined;
+        clampOrbit();
         if (!Number.isNaN(drawn)) return false;
         bare = true;
         return aim(now);
       }
       if (bare) {
         bare = false;
-        if (stage) back = { from: stage.eye(), since: now };
+        // Snap directly to the first real shot instead of gliding slowly away from an empty placeholder mat.
+        back = undefined;
       }
       if (drawn !== time) {
         drawn = time;
         draw(time);
       }
+      clampOrbit();
       const gliding = aim(now);
       return state.get().playing || gliding;
     },
@@ -559,6 +711,9 @@ export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
         m.material.dispose();
       }
       for (const shade of shades) shade.dispose();
+      benchFading.dispose();
+      hostFading?.dispose();
+      hostVisual?.dispose();
       bench.dispose();
       light?.dispose();
       light = undefined;

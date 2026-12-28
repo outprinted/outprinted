@@ -3,11 +3,13 @@ import { CircleGeometry, Color, DoubleSide, Group, Mesh, MeshBasicMaterial, Ring
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Eye, Label, Stroke } from "../../cad/drawings";
 import type { Spot } from "../../shared/types";
+import type { MountedHost } from "../../cad/host";
 import type { Look } from "../../cad/mesh/triangles";
 import type { Moments } from "../../cad/moves";
 import type { ExplodeMap } from "../../cad/pieces";
 import { sectionClip, type Frame, type SectionPlane } from "../../cad/section";
 import type { FitMapStats, MotionRange, PartEntry } from "../../cad/shared";
+import type { HostVisual } from "./hostMesh";
 import { InkLayer, onInk, type Pen, type ShownLabel } from "./ink";
 import type { Place } from "./Handles";
 import type { Inside } from "./inside";
@@ -234,6 +236,8 @@ export interface State {
   main: View | null;
   hardware: boolean;
   withHardware: View | null;
+  /** Extended mounting surface replacing a fixed desk/table/shelf cutaway in Editor hardware/explode/fit-map views. */
+  editorHost: { host: MountedHost; solids: ReadonlySet<number>; visual: HostVisual; replaces: boolean; replacesFit: boolean } | null;
   fitMapOn: boolean;
   fitMap: { view: View; stats: FitMapStats } | null;
   bedPose: boolean;
@@ -248,7 +252,7 @@ export interface State {
   recolor: { from: string; colors: Recolor } | null;
   framed: string | null;
   /** What the view was fitted to, and where it stood then: by the corners of `box` where it has one, by its sphere otherwise. */
-  fitted: { sphere: THREE.Sphere; halfH: number; box?: THREE.Box3; dir: [number, number, number]; at: THREE.Vector3; target: THREE.Vector3 } | null;
+  fitted: { sphere: THREE.Sphere; halfH: number; box?: THREE.Box3; hardware?: boolean; dir: [number, number, number]; at: THREE.Vector3; target: THREE.Vector3 } | null;
   /** How much of the stage's top and foot something lies over, px, which a box that is framed keeps clear of. */
   covered: [top: number, foot: number];
   grid: THREE.Mesh;
@@ -268,6 +272,8 @@ export interface State {
   /** How far what holds others has gone to glass (inside.ts). */
   inside: Inside;
   sim: SimVisualState | null;
+  /** True while Stress test tab is active (both pre-solve setup and post-solve heatmap). */
+  simActive: boolean;
 }
 
 /** The tools' colors, drawn as they are: never tone-mapped with the part (`toneMapped: false`). */

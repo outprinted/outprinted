@@ -1,9 +1,10 @@
+import type { MountedHost } from "../host";
 import { ANY_DRIVER, inferTools, type ToolNeed } from "../print/bom/tools";
 import type { Bought, PartSpecs } from "../print/bom/types";
 import type { Vec3 } from "../shapes";
 import { isStraight, STRAIGHT_TOOLS, usualSize } from "./held";
 import { kindOf, listed } from "./names";
-import { asideFrom, beside, boxOf, CLEAR, dot, gapSquared, heldClear, holds, keptFromTurning, type Loop, loopOf, offAndAside, roomAlong, roomFor, scaled, setsOf, type Shade, shadeOf, shut, type Solid, spanOf, standoff, stiffOf, STRAIGHT, unit, type WayIn, wayIn, waysOf } from "./shape";
+import { asideFrom, beside, blocked, boxOf, CLEAR, dot, gapSquared, heldClear, holds, keptFromTurning, type Loop, loopOf, offAndAside, roomAlong, roomFor, scaled, setsOf, type Shade, shadeOf, shut, type Solid, spanOf, standoff, stiffOf, STRAIGHT, unit, type WayIn, wayIn, waysOf } from "./shape";
 import type { DeclaredMaking, PutMove, ToolKind } from "./types";
 
 /**
@@ -40,6 +41,7 @@ interface Step {
   driven: Unit[];
   look?: Vec3;
   up?: Vec3;
+  installed?: true;
 }
 
 export interface Assembly {
@@ -56,6 +58,14 @@ export interface AssemblyOf {
   /** How far the program pulls each solid apart (`exploded()`), by its place. */
   apart?: Record<number, Vec3>;
   declared?: DeclaredMaking["steps"];
+  /** Sealed-in bought solids explicitly placed by a declared pause step: their enclosing printed host and its print-bed +Z direction in assembled coordinates. */
+  captive?: ReadonlyMap<number, { host: number; up: Vec3 }>;
+  /** Solids marked flexible (`gives_way = True`) that deform out of the way during insertion/removal. */
+  flexible?: ReadonlySet<number>;
+  /** Solids belonging to a stationary mounted host (desk/table/shelf) that never moves or flips. */
+  fixedHosts?: ReadonlySet<number>;
+  /** Stationary horizontal host metadata (used to prevent vertical drops through the extended tabletop and frame under-desk views). */
+  host?: MountedHost;
 }
 
 /** A bought part as it goes in: ahead of the parts it is under being joined (`prep`), then by `rank`. */
@@ -163,19 +173,27 @@ const breathe = () => new Promise<void>((next) => setImmediate(next));
 const SHUT = 0.15;
 
 /** The steps a part is put together by. */
-export async function assemblyOf({ units, solids, apart = {}, declared = [] }: AssemblyOf): Promise<Assembly> {
+export async function assemblyOf({ units, solids, apart = {}, declared = [], captive = new Map(), flexible = new Set(), fixedHosts = new Set(), host }: AssemblyOf): Promise<Assembly> {
+  const hostOutward = host?.outward;
+  const isHost = (u: Unit) => fixedHosts.size > 0 && u.solids.every((i) => fixedHosts.has(i));
   const of = (u: Unit) => u.solids.map((i) => solids[i]!);
+  const rigidOf = (u: Unit) => {
+    if (!flexible.size) return of(u);
+    const keep = u.solids.filter((i) => !flexible.has(i));
+    return (keep.length ? keep : u.solids).map((i) => solids[i]!);
+  };
   const bulk = (u: Unit) => boxOf(of(u)).size.reduce((n, v) => n * Math.max(v, 0.1), 1);
   const printed = units.filter((u) => u.kind === "printed"), bought = units.filter((u) => u.kind === "bought");
   const fitting = new Map(units.map((u) => [u, u.kind === "bought" ? fittingOf(u) : undefined]));
   const prep = (u: Unit) => !!fitting.get(u)?.prep;
-  /** What is bought and driven home by a tool, if by any: no nut its pocket keeps from turning, which no wrench has to. */
-  const driven = new Set(bought.filter((u) => !(/\bnut\b/i.test(`${u.name} ${u.specs?.kind ?? ""}`) && of(u).some((nut) => keptFromTurning(nut, printed.flatMap(of))))));
+  const captiveOf = (u: Unit) => u.solids.map((i) => captive.get(i)).find((c) => c !== undefined);
+  /** What is bought and driven home by a tool, if by any: no captive pause insert, nor a hex nut or hex head its pocket keeps from turning, which no wrench has to. */
+  const driven = new Set(bought.filter((u) => !captiveOf(u) && !((/\bnut\b/i.test(`${u.name} ${u.specs?.kind ?? ""}`) || toolFor(u)?.kind === "wrench") && of(u).some((nut) => keptFromTurning(nut, printed.flatMap(of))))));
   /** What each is driven by where it goes in, once that is known; till then by what it asks for. */
   const using = new Map<Unit, Used>();
   const toolOf = (u: Unit) => (driven.has(u) ? (using.get(u) ?? toolFor(u)) : undefined);
-  /** It goes on as it is turned: a screw, and a nut nothing keeps from turning, clockwise as whoever drives it sees it. */
-  const threaded = (u: Unit) => !!fitting.get(u)?.screwed || (fitting.get(u)?.fastens === 2 && driven.has(u));
+  /** It goes on as it is turned: a screw driven by a tool (not a hex bolt pressed into a captive hex socket), and a nut nothing keeps from turning, clockwise as whoever drives it sees it. */
+  const threaded = (u: Unit) => (!!fitting.get(u)?.screwed && driven.has(u)) || (fitting.get(u)?.fastens === 2 && driven.has(u));
   const gap = (u: Unit, p: Unit) => Math.min(...of(u).flatMap((a) => of(p).map((b) => gapSquared(a, b))));
   /** The units the program's steps name, each by the first of them that does. */
   const claimed = new Map<Unit, number>();
@@ -189,18 +207,18 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
   const sets = joined ? [units] : apartSets;
   const setOf = (u: Unit) => sets.find((s) => s.includes(u))!;
   /** What is fitted to nothing, and nothing to it. */
-  const loose = sets.flatMap((s) => (s.length === 1 && !claimed.has(s[0]!) && (s[0]!.kind === "printed" || units.length === 1) ? s : []));
+  const loose = sets.flatMap((s) => (s.length === 1 && !claimed.has(s[0]!) && !isHost(s[0]!) && (s[0]!.kind === "printed" || units.length === 1) ? s : []));
   // The largest piece of a set that no step of the program's puts in is what its others go onto, one the part stands on before one held up in the air; where every one is put in, the first step's own is.
   const ground = Math.min(...printed.map((u) => boxOf(of(u)).min[2]));
   const lowest = Math.min(...units.map((u) => boxOf(of(u)).min[2]));
   const bearing = (u: Unit) => bulk(u) * (boxOf(of(u)).min[2] < ground + 1 ? 4 : 1);
-  const bases = sets.flatMap((s) => s.filter((u) => u.kind === "printed" && !claimed.has(u) && !loose.includes(u)).sort((a, b) => bearing(b) - bearing(a)).slice(0, 1));
+  const bases = sets.flatMap((s) => s.filter((u) => u.kind === "printed" && !claimed.has(u) && !loose.includes(u) && !isHost(u)).sort((a, b) => bearing(b) - bearing(a)).slice(0, 1));
   // What sits deepest first, of those as much liked, by the lowest of each kind.
   const deep = new Map<string, number>();
   for (const u of bought) deep.set(u.name, Math.min(deep.get(u.name) ?? Infinity, Math.round(boxOf(of(u)).min[2])));
   const inOrder = [...bought].sort((a, b) => Number(prep(b)) - Number(prep(a)) || fitting.get(a)!.rank - fitting.get(b)!.rank || deep.get(a.name)! - deep.get(b.name)! || a.name.localeCompare(b.name));
   const all = [...bases, ...printed.filter((u) => !bases.includes(u)), ...inOrder];
-  const rest = all.filter((u) => !bases.includes(u) && !claimed.has(u) && !loose.includes(u));
+  const rest = all.filter((u) => !bases.includes(u) && !claimed.has(u) && !loose.includes(u) && !isHost(u));
 
   /** How many others lead from `from` to each unit that anything leads to, each standing together with the next, by way of `by` alone. */
   const stepsFrom = (from: readonly Unit[], by: ReadonlySet<Unit> = new Set(units)): Map<Unit, number> => {
@@ -216,26 +234,35 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
     const off = touches.get(u)!.filter((v) => there.includes(v)).map((v) => { const by = apart[v.solids[0]!] ?? [0, 0, 0]; return own.map((c, k) => c - by[k]!) as Vec3; });
     return [...off.sort((a, b) => Math.hypot(...a) - Math.hypot(...b)), own].filter((d) => Math.hypot(...d) > 1).map(unit);
   };
-  const stiff = new Map(units.map((u) => [u, stiffOf(of(u))]));
+  const stiff = new Map(units.map((u) => [u, stiffOf(rigidOf(u))]));
   const shades = new Map<string, Shade>();
   /** What is in a unit's way out along `way`, or in the way of what of it is stiff: each way weighed once, however often it is asked. */
   const shadeOn = (u: Unit, way: Vec3, over: "foot" | "top", all: boolean): Shade => {
     const key = `${units.indexOf(u)} ${over} ${all} ${way.map((v) => (Math.abs(v) < 5e-5 ? 0 : v).toFixed(4)).join()}`;
-    return shades.get(key) ?? shades.set(key, shadeOf(all ? of(u) : stiff.get(u)!, units.map((v) => (v === u ? [] : of(v))), way, over)).get(key)!;
+    return shades.get(key) ?? shades.set(key, shadeOf(all ? rigidOf(u) : stiff.get(u)!, units.map((v) => (v === u ? [] : rigidOf(v))), way, over)).get(key)!;
   };
   /**
    * How much of a unit's way out is shut by what of the others is `there`:
    * the share of it that would run into them, or of any of them that would
    * be run into, whichever is more. A rod through a deck is a small share of
-   * the deck, and holds all of it. The wires a part trails bend out of its
-   * way, but not from under a cover: `all` of it counts as long as what
-   * covers it can go first.
+   * the deck, and holds all of it. For multi-solid rigid assemblies (e.g. headphones
+   * with large earcups and a small engaging headband), also check each rigid sub-solid
+   * so an obstructed engagement feature cannot be diluted out by large clear lobes.
    */
   const shutTo = (u: Unit, way: Vec3, there: (v: Unit) => boolean, over: "foot" | "top" = "foot", all = true): number => {
     const shade = shadeOn(u, way, over, all), those = units.flatMap((v, k) => (v !== u && there(v) ? [k] : [])), own = shut(shade, those);
     if (over === "top") return own;
     const back = scaled(way, -1), me = units.indexOf(u);
-    return those.reduce((most, k) => (shade.by(k) ? Math.max(most, shut(shadeOn(units[k]!, back, over, false), [me])) : most), own);
+    let worst = those.reduce((most, k) => (shade.by(k) ? Math.max(most, shut(shadeOn(units[k]!, back, over, false), [me])) : most), own);
+    const parts = all ? rigidOf(u) : stiff.get(u)!;
+    if (parts.length > 1 && those.length > 0 && worst <= SHUT) {
+      const obstacles = those.flatMap((k) => rigidOf(units[k]!));
+      for (const part of parts) {
+        worst = Math.max(worst, blocked([part], obstacles, way));
+        if (worst > SHUT) break;
+      }
+    }
+    return worst;
   };
   const asides = new Map<string, Way>();
   /** The way a unit goes in past `there`. What goes along its own axis alone, and has room to come off that way and none to go on, goes aside from there: a nut in a pocket. */
@@ -378,6 +405,8 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
   }
 
   const steps: Step[] = [];
+  /** True once a step mounts the part onto a stationary host (desk/table/shelf); subsequent steps stay upright at the host. */
+  let isInstalled = false;
   /** What is in its place as a step starts, and what sits in another while that lies apart. */
   const there: Unit[] = [...bases];
   const into = new Map<Unit, Unit>();
@@ -406,6 +435,16 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
     let liked: Vec3[] = [];
     let worst = 0;
     for (const u of units) {
+      const cap = captiveOf(u);
+      if (cap) {
+        const w = unit(cap.up);
+        const own = [u, ...carried(u)].flatMap((v) => v.solids);
+        const hostSolid = solids[cap.host] ? [solids[cap.host]!] : there.flatMap(of);
+        const from = scaled(w, Math.max(standoff(hostSolid), spanOf(hostSolid, w)[1] - spanOf(own.map((i) => solids[i]!), w)[0] + 6));
+        moves.push({ solids: own, from });
+        there.push(u, ...carried(u));
+        continue;
+      }
       // An insert goes into the piece it sits in while that still lies apart, where nothing covers its hole.
       const mine = isPrep ? hostOf(u) : undefined;
       const seat = !mine ? seatOf(u) : there.includes(mine) ? undefined : mine;
@@ -416,7 +455,22 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
       const closes = loop(u), is = new Set(around);
       // A tie comes to the side of what it goes round that is open, the top where it can, and closes there.
       const straight: Way = closes ? { way: STRAIGHT.filter((w) => Math.abs(dot(w, closes.along)) < 0.75).map((w) => unit(w.map((v, k) => v - dot(w, closes.along) * closes.along[k]!))).map((way) => ({ way, shut: shutTo(u, way, (v) => is.has(v), "top") - (way[2] > 0.6 ? 2 * SHUT : 0) })).sort((a, b) => a.shut - b.shut)[0]!.way, blocked: 0 } : await way(u, around, liked);
-      const round = straight.round ?? (straight.blocked > SHUT && !fitting.get(u)?.axial && !said?.tool && !toolOf(u) ? offAndAside(of(u), around.flatMap(of)) : undefined);
+      let round = straight.round ?? (straight.blocked > SHUT && !fitting.get(u)?.axial && !said?.tool && !toolOf(u) ? offAndAside(rigidOf(u), around.flatMap(rigidOf)) : undefined);
+      let explicitAside: Vec3 | undefined;
+      if (isInstalled && host && !round && !closes && !fitting.get(u)?.axial && !said?.tool && !toolOf(u) && straight.way[2] > 0.5) {
+        // A piece that hangs partly under an extended desk/table (like headphone earcups extending under the bevel)
+        // cannot drop straight through the tabletop: approach horizontally from outside the front edge, then lower onto the hook.
+        const uBox = boxOf(of(u));
+        const underEdge = host.frontSign > 0 ? uBox.min[host.dAxis]! < host.dFront + 2 : uBox.max[host.dAxis]! > host.dFront - 2;
+        if (underEdge && uBox.min[2] < host.zMax - 2) {
+          const nonHostSolids = around.filter((v) => !isHost(v)).flatMap(of);
+          const nonHostTop = nonHostSolids.length ? Math.max(...nonHostSolids.map((s) => s.max[2])) : host.zMax;
+          const lipClear = Math.max(24, Math.min(36, nonHostTop - host.zMin + 6));
+          const clearOut = Math.max(85, (host.frontSign > 0 ? host.dFront - uBox.min[host.dAxis]! : uBox.max[host.dAxis]! - host.dFront) + 28);
+          round = { off: [0, 0, lipClear], aside: host.outward };
+          explicitAside = scaled(host.outward, clearOut);
+        }
+      }
       const w = round ? unit(round.off) : straight.way;
       worst = Math.max(worst, round ? 0 : straight.blocked);
       liked = [w, ...liked].slice(0, 3);
@@ -441,7 +495,7 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
       moves.push({
         solids: own,
         from,
-        ...(round ? { aside: clearOf(round.aside) } : {}),
+        ...(round ? { aside: explicitAside ?? clearOf(round.aside) } : {}),
         ...(lying ? { into: lying.solids[0]! } : {}),
         ...(closes ? { round: { at: closes.at, along: closes.along } } : {}),
         ...(threaded(u) && axis ? { turns: Math.max(3, Math.min(8, Math.round((top - low) / 2))) } : {}),
@@ -457,11 +511,11 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
     const halves = said ? [() => true] : first && moves.some(behind) ? [(m: PutMove) => !behind(m), behind] : moves.some(under) && moves.some(over) ? [(m: PutMove) => !under(m), under] : [() => true];
     halves.forEach((half, k) => {
       const mine = moves.flatMap((m, i) => (half(m) ? [i] : []));
-      tell(mine.map((i) => units[i]!), mine.map((i) => moves[i]!), { hosts, clear: worst <= SHUT, turned: k > 0, next: k + 1 < halves.length ? [] : next, said });
+      tell(mine.map((i) => units[i]!), mine.map((i) => moves[i]!), { hosts, clear: worst <= SHUT, turned: k > 0, next: k + 1 < halves.length ? [] : next, said, installed: isInstalled });
     });
   };
   /** Says how some units go in, by the way each of them does, as the next step. */
-  const tell = (units: readonly Unit[], moves: readonly PutMove[], { hosts, clear, turned, next, said }: { hosts: ReadonlySet<Unit>; clear: boolean; turned: boolean; next: readonly Unit[]; said: DeclaredMaking["steps"][number] | undefined }): void => {
+  const tell = (units: readonly Unit[], moves: readonly PutMove[], { hosts, clear, turned, next, said, installed }: { hosts: ReadonlySet<Unit>; clear: boolean; turned: boolean; next: readonly Unit[]; said: DeclaredMaking["steps"][number] | undefined; installed?: boolean }): void => {
     const kind = fitting.get(units[0]!), isPrep = units.every(prep);
     // One side after the other, so the person, and the camera, go round the part once.
     const sides: Vec3[] = [];
@@ -477,8 +531,16 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
     const order = moves.map((m, k) => ({ k, side: side(m) })).sort((a, b) => run[a.k]! - run[b.k]! || a.side - b.side).map((o) => o.k);
     const mean = unit(moves.reduce((n, m) => n.map((v, k) => v + comes(m)[k]!) as Vec3, [0, 0, 0] as Vec3));
     const apartHost = moves.some((m) => m.into !== undefined);
-    // Worked on from above wherever it can be: turned over for what goes in from below, and a loose piece stood with its holes up.
-    const up: Vec3 | undefined = !moves.length ? undefined : mean[2] < -0.6 ? [0, 0, -1] : apartHost && mean[2] < 0.6 && Math.hypot(...mean) > 0.5 ? mean : undefined;
+    const captiveUp = units.map(captiveOf).find((c) => c !== undefined)?.up;
+    // Worked on from above wherever it can be; stationary installed hosts (desks/tables/shelves) are never flipped upside down.
+    const up: Vec3 | undefined = !moves.length ? undefined : captiveUp ? unit(captiveUp) : installed ? undefined : mean[2] < -0.6 ? [0, 0, -1] : apartHost && mean[2] < 0.6 && Math.hypot(...mean) > 0.5 ? mean : undefined;
+    // On an installed step where parts or screws rise from below, dip the camera slightly beneath the host edge looking up.
+    const autoUnderLook: Vec3 | undefined =
+      installed && !said?.look && mean[2] < -0.45 && hostOutward
+        ? unit([hostOutward[0] * 0.86 - hostOutward[1] * 0.42, hostOutward[1] * 0.86 + hostOutward[0] * 0.42, -0.34])
+        : installed && !said?.look && hostOutward
+          ? unit([hostOutward[0] * 0.82 - hostOutward[1] * 0.52, hostOutward[1] * 0.82 + hostOutward[0] * 0.52, 0.24])
+          : undefined;
     const met = isPrep || moves.every((m) => m.into !== undefined) ? [] : bases.filter((b) => units.some((u) => setOf(u) === setOf(b)) && !steps.some((s) => s.onto?.includes(b)));
     const onto = met.length ? met : undefined;
     const what = listed(units.map((u) => u.name));
@@ -503,6 +565,7 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
       ...(said ? [said.note] : [from, kind?.fastens === 2 && units.every(threaded) ? `Start ${several ? "each one" : "it"} by hand, then tighten it.` : kind ? kind.note : `Line ${several ? "them" : "it"} up and push ${several ? "them" : "it"} home.`, !kind && next[0] && fitting.get(next[0])?.screwed ? "The screws that hold it come next." : ""]),
       tools.length ? `Use ${tools.join(" and ")}.` : "",
     ];
+    const resolvedLook = said?.look ?? autoUnderLook;
     steps.push({
       title: said?.title ?? title,
       body: body.filter(Boolean).join(" "),
@@ -511,15 +574,51 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
       moves: order.map((k) => moves[k]!),
       ...(said?.tool ? { tool: said.tool } : {}),
       driven: instead ? [] : units.filter((u) => driven.has(u)),
-      ...(said?.look ? { look: said.look } : {}),
-      // The side the program says is up, unless what goes in comes from under that.
-      ...(said?.up && dot(mean, unit(said.up)) > -0.5 ? { up: said.up } : up ? { up } : {}),
+      ...(resolvedLook ? { look: resolvedLook } : {}),
+      // The side the program says is up, unless what goes in comes from under that (never inverted on stationary hosts).
+      ...(installed ? {} : said?.up && dot(mean, unit(said.up)) > -0.5 ? { up: said.up } : up ? { up } : {}),
+      ...(installed ? { installed: true as const } : {}),
     });
   };
   for (const family of early) await put(family);
   for (const [k, said] of declared.entries()) {
     const first = (u: Unit) => Math.min(...u.solids.map((i) => said.solids.indexOf(i)).filter((i) => i >= 0));
     const going = all.filter((u) => claimed.get(u) === k).sort((a, b) => first(a) - first(b));
+    const hostUnits = going.filter(isHost);
+    const nonHostGoing = going.filter((u) => !isHost(u));
+    // A stationary mounted host never moves onto the part: either the named parts rise onto the host, or the already-built assembly slides onto it.
+    if (hostUnits.length > 0) {
+      isInstalled = true;
+      for (const hu of hostUnits) if (!there.includes(hu)) there.push(hu);
+      if (nonHostGoing.length > 0) {
+        const screws = nonHostGoing.filter((u) => fitting.get(u)?.screwed);
+        for (const family of last.filter((f) => f[0]!.kind === "printed" && f.some((p) => screws.some((u) => gap(u, p) === 0)))) {
+          last.splice(last.indexOf(family), 1);
+          await put(family, nonHostGoing);
+        }
+        await put(nonHostGoing, [], said);
+      } else {
+        // Declared step named only the stationary host (e.g. "Clamp onto the 25 mm desk edge"): bring the built assembly onto the host.
+        const built = there.filter((u) => !isHost(u));
+        const hostSolids = hostUnits.flatMap(of);
+        const builtSolids = built.flatMap(of);
+        const approach = hostOutward ?? [1, 0, 0];
+        const clearDist = Math.max(standoff(hostSolids), spanOf(hostSolids, approach)[1] - spanOf(builtSolids, approach)[0] + 18);
+        const from = scaled(approach, clearDist);
+        const look = said.look ?? (hostOutward ? unit([hostOutward[0] * 0.82 - hostOutward[1] * 0.52, hostOutward[1] * 0.82 + hostOutward[0] * 0.52, 0.24]) : undefined);
+        steps.push({
+          title: said.title,
+          body: [said.note ?? "", said.tool ? `Use ${TOOL_SAID[said.tool]}.` : ""].filter(Boolean).join(" "),
+          units: built.length ? built : hostUnits,
+          driven: [],
+          moves: built.length ? [{ solids: built.flatMap((u) => u.solids), from }] : [],
+          ...(said.tool ? { tool: said.tool } : {}),
+          ...(look ? { look } : {}),
+          installed: true,
+        });
+      }
+      continue;
+    }
     // A screw holds what it goes through, so that is there first, whether or not the program says when.
     const screws = going.filter((u) => fitting.get(u)?.screwed);
     for (const family of last.filter((f) => f[0]!.kind === "printed" && f.some((p) => screws.some((u) => gap(u, p) === 0)))) {
@@ -528,7 +627,7 @@ export async function assemblyOf({ units, solids, apart = {}, declared = [] }: A
     }
     if (going.length) await put(going, [], said);
     // All of what it names is in place already: a step of what is done to it there.
-    else steps.push({ title: said.title, body: [said.note ?? "", said.tool ? `Use ${TOOL_SAID[said.tool]}.` : ""].filter(Boolean).join(" "), units: all.filter((u) => u.solids.some((i) => said.solids.includes(i))), driven: [], moves: [], ...(said.tool ? { tool: said.tool } : {}), ...(said.look ? { look: said.look } : {}), ...(said.up ? { up: said.up } : {}) });
+    else steps.push({ title: said.title, body: [said.note ?? "", said.tool ? `Use ${TOOL_SAID[said.tool]}.` : ""].filter(Boolean).join(" "), units: all.filter((u) => u.solids.some((i) => said.solids.includes(i))), driven: [], moves: [], ...(said.tool ? { tool: said.tool } : {}), ...(said.look ? { look: said.look } : {}), ...(said.up && !isInstalled ? { up: said.up } : {}), ...(isInstalled ? { installed: true as const } : {}) });
   }
   for (const [k, family] of last.entries()) await put(family, last[k + 1]);
   if (loose.length) steps.push({ title: `Check ${listed(loose.map((u) => u.name))} over`, body: `${loose.every((u) => u.unprinted) ? "Smooth any sharp edges" : "Take off any supports and loose threads"}, then try ${loose.length > 1 ? "each one" : "it"} where it goes.`, units: loose, driven: [], moves: [] });

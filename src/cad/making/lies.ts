@@ -153,13 +153,14 @@ const TIPS = 3;
 export function resting(solids: readonly Solid[], of: readonly number[], { bought, made }: { bought: boolean; made?: readonly number[] }): number[] {
   const steady = ({ size }: { size: Vec3 }) => size[2] <= TIPS * Math.min(size[0], size[1]);
   const { axis } = largestOf(solids, of);
-  if (bought && axis) {
+  // Only single-solid axial hardware (screws, rods, nuts, inserts) aligns to its cylinder axis; multi-solid bought assemblies rest upright or flat.
+  if (bought && of.length === 1 && axis) {
     const on = stood(solids, of, turnTo(axis.along, square(axis.along)));
     // On its side it points away, so a row of them reads as a row; its head is told by which end is up in the part.
     return on.size[2] > 1.2 * Math.max(on.size[0], on.size[1]) ? stood(solids, of, compose([1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0], turnTo(axis.along[2] < -1e-6 ? scaled(axis.along, -1) : axis.along, square(axis.along)))).move : on.move;
   }
   const asBuilt = stood(solids, of, IDENTITY);
-  if (!bought && steady(asBuilt)) return asBuilt.move;
+  if ((!bought || of.length > 1) && steady(asBuilt)) return asBuilt.move;
   const asMade = made && stood(solids, of, made);
   if (asMade && steady(asMade)) return asMade.move;
   const lying = flat(solids, of);

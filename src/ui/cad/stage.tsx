@@ -390,8 +390,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   /** The Hardware switch: the part shown with its bought parts drawn (CAD's explode.ts hardwareView), only for a program that draws any. */
   const [hardware, setHardware] = useState(false);
   const [hardwareState, setHardwareState] = useState<HardwareState>(null);
-  // A mechanism is tried with the screws and bearings it runs on.
-  const hardwareOn = (hardware || tab === "try") && !!view?.panel.hardware;
+  // Hardware belongs to Editor (when switched on) and Try it (always); Stress test operates strictly on printed solids.
+  const hardwareOn = (tab === "try" || (editing && hardware)) && !!view?.panel.hardware;
   // A project's assembly is of the things its parts fit as much as of what is printed: its reference parts show from the start.
   const assemblyWithHardware = !!view?.members && !!view?.panel.hardware;
   useEffect(() => {
@@ -642,6 +642,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             onEpoch={setEpoch}
             onPosed={onPosed}
             hardware={hardwareOn}
+            frameHardware={editing}
             onHardware={setHardwareState}
             finishes={finishes}
             display={display}

@@ -11,7 +11,7 @@ import { captureScreenshot, captureView, recordOrbitClip } from "./viewportCaptu
 import { createDerivedController, type DerivedController } from "./viewportDerived";
 import { clearMarks, hoverMeasureEdge, pickBody, pickFace, pickMeasure, rayAt, showDepth, startDrawGesture } from "./viewportDraw";
 import { applyDisplay, applyFinishes, applyOrtho, attachOnStage, eyeOf, flyToEye, focusPartInView, mountViewport, showSpotAt, syncDrawings } from "./viewportEngine";
-import { applySection, applySectionPlane, frame, frameBox, frameInk, lookedFrom, readSectionState, refit } from "./viewportScene";
+import { applySection, applySectionPlane, frame, frameBox, frameInk, lookedFrom, readSectionState, refit, syncEditorHost } from "./viewportScene";
 import {
   activeCamera,
   CLICK_SLOP_PX,
@@ -65,6 +65,8 @@ interface Props {
   onEpoch: (build: string | null) => void;
   onPosed: (posed: boolean, left?: LeftPose) => void;
   hardware: boolean;
+  /** Whether toggling `hardware` should auto-frame the Editor camera (false while Try it loads hardware for physics). */
+  frameHardware?: boolean;
   onHardware: (state: HardwareState) => void;
   finishes: boolean;
   display?: PartDisplay | null;
@@ -100,7 +102,7 @@ interface Props {
  * only renders when camera, scene, overlays, or canvas change.
  */
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab, onSimPick, simPickBody },
+  { sessionId, mesh, motions, onPick, selectedFaceIds, mode, onMeasure, onEpoch, onPosed, hardware, frameHardware = true, onHardware, finishes, display, onStage, drawings, draw, numbered, onHoverBody, onBodyContextMenu, source, allowZoom = true, physicsGrab, onSimPick, simPickBody },
   ref,
 ) {
   const sessionIdRef = useRef(sessionId);
@@ -115,6 +117,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   onPosedRef.current = onPosed;
   const hardwareRef = useRef(hardware);
   hardwareRef.current = hardware;
+  const frameHardwareRef = useRef(frameHardware);
+  frameHardwareRef.current = frameHardware;
   const onHardwareRef = useRef(onHardware);
   onHardwareRef.current = onHardware;
   const selectedRef = useRef(selectedFaceIds);
@@ -190,6 +194,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       onEpoch: (build) => onEpochRef.current(build),
       onPosed: (posed, left) => onPosedRef.current(posed, left),
       onHardware: (st) => onHardwareRef.current(st),
+      shouldFrameHardware: () => frameHardwareRef.current,
     });
   }
   const derived = derivedRef.current;
@@ -356,7 +361,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   };
 
   const setSimRender: ViewportHandle["setSimRender"] = (input: SimRenderInput | null) => {
-    if (state.current) syncSimRender(state.current, input);
+    if (state.current) {
+      state.current.simActive = !!input?.active;
+      syncSimRender(state.current, input);
+      syncEditorHost(state.current);
+    }
   };
 
   const pickSurface: ViewportHandle["pickSurface"] = (clientX, clientY, bodyFilter) => {

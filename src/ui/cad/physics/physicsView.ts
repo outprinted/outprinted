@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { computeFlexWeights, deformFlexPositions, type FlexBandSpec } from "../../../cad/flex";
+import { FINISHES } from "../../../cad/mesh/triangles";
 import { IDENTITY } from "../../../cad/moves";
 import { eulerDegToQuat } from "../../../cad/physics/inertia";
 import type { Laid } from "../../../cad/physics/layout";
@@ -18,7 +20,7 @@ import { faceForTriangle } from "../mesh";
 import { spread, type Work } from "../spread";
 import { rayAt } from "../viewportDraw";
 import { seen, showPart } from "../viewportPose";
-import { frameBox, injectBodyXform, lookedFrom, syncOrthoCamera } from "../viewportScene";
+import { dress, frameBox, injectBodyXform, lookedFrom, syncOrthoCamera } from "../viewportScene";
 import { activeCamera, CAMERA_FOV, type State, type View, worldPerPixel } from "../viewportState";
 import { warm } from "../warm";
 import {
@@ -113,6 +115,12 @@ export interface PhysicsVisualState {
   lastGrabLine: GrabLine | null;
   solidToBody: Map<number, CompiledBody>;
   meshToProp: Map<THREE.Object3D, DeclaredProp>;
+  /** CAD solid indices hidden in the shared CAD mesh while replaced by extended host or live flexing meshes. */
+  replacedSolids: Set<number>;
+  /** Dynamic pinned-end flexing band meshes updated every frame from live MuJoCo slide joints. */
+  flexMeshes: FlexMeshEntry[];
+  /** Latest joint values by joint id so late-loaded hardware flex meshes immediately adopt live deflection. */
+  lastJointValues: Map<string, number>;
   /** The solver's own time, s. */
   clock: number;
   /** Where a surface that leans or shakes is now; null where none does. */
@@ -128,6 +136,135 @@ export interface PhysicsVisualState {
   moving?: Moving;
   /** The view as it was before something was put elsewhere, over it. */
   fading?: Fading | null;
+  /** Set once the user manually orbits, pans, or zooms; cleared on Reset view or Restart. */
+  userMovedCamera?: boolean;
+  /** Listener cleanup for `controls` "start" events. */
+  unwatchControls?: (() => void) | null;
+  /** Smooth auto-framing state when dynamic bodies or telemetry labels move near viewport edges. */
+  autoFrame?: PhysicsAutoFrame | null;
+}
+
+interface FlexMeshEntry {
+  spec: FlexBandSpec;
+  parentSolid: number;
+  mesh: THREE.Mesh;
+  restPositions: Float32Array;
+  weights: Float32Array;
+  lastJVal: number;
+}
+
+function buildFlexMesh(baseView: View, scene: CompiledPhysicsScene, spec: FlexBandSpec): FlexMeshEntry | null {
+  const srcGeom = baseView.mesh.geometry;
+  const posAttr = srcGeom.getAttribute("position") as THREE.BufferAttribute | undefined;
+  const colAttr = srcGeom.getAttribute("color") as THREE.BufferAttribute | undefined;
+  const idxAttr = srcGeom.getIndex();
+  if (!posAttr || !idxAttr) return null;
+  const parentBody = scene.bodies.find((b) => b.id === spec.parentBodyId);
+  const parentSolid = parentBody?.solids[0];
+  if (parentSolid === undefined) return null;
+  const matched = baseView.groups.filter((g) => g.body === spec.solid);
+  const total = matched.reduce((n, g) => n + g.count, 0);
+  if (total < 3) return null;
+  const srcPos = posAttr.array as Float32Array;
+  const srcCol = colAttr ? (colAttr.array as Float32Array) : null;
+  const srcIdx = idxAttr.array;
+  const remap = new Int32Array(posAttr.count).fill(-1);
+  const unique: number[] = [];
+  const outIdx = new Uint32Array(total);
+  let write = 0;
+  for (const g of matched) {
+    for (let i = g.start, end = g.start + g.count; i < end; i++) {
+      const oldV = srcIdx[i]!;
+      let nv = remap[oldV]!;
+      if (nv < 0) {
+        nv = unique.length;
+        remap[oldV] = nv;
+        unique.push(oldV);
+      }
+      outIdx[write++] = nv;
+    }
+  }
+  const restPositions = new Float32Array(unique.length * 3);
+  const livePositions = new Float32Array(unique.length * 3);
+  const colors = srcCol ? new Float32Array(unique.length * 3) : null;
+  for (let i = 0; i < unique.length; i++) {
+    const ov = unique[i]!;
+    restPositions[i * 3] = livePositions[i * 3] = srcPos[ov * 3]!;
+    restPositions[i * 3 + 1] = livePositions[i * 3 + 1] = srcPos[ov * 3 + 1]!;
+    restPositions[i * 3 + 2] = livePositions[i * 3 + 2] = srcPos[ov * 3 + 2]!;
+    if (colors && srcCol) {
+      colors[i * 3] = srcCol[ov * 3]!;
+      colors[i * 3 + 1] = srcCol[ov * 3 + 1]!;
+      colors[i * 3 + 2] = srcCol[ov * 3 + 2]!;
+    }
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(livePositions, 3));
+  if (colors) geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geom.setIndex(new THREE.BufferAttribute(outIdx, 1));
+  geom.computeVertexNormals();
+  const look = baseView.looks?.[spec.solid];
+  const fin = look?.finish ? FINISHES[look.finish] : undefined;
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: !!colors,
+    color: colors ? 0xffffff : 0x3a404a,
+    roughness: fin?.roughness ?? 0.72,
+    metalness: fin?.metalness ?? 0.04,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.name = `physics-flex-${spec.bodyId}`;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.frustumCulled = false;
+  const weights = computeFlexWeights(restPositions, spec.center, spec.spanAxis, spec.halfSpan, spec.plateauFrac);
+  return { spec, parentSolid, mesh, restPositions, weights, lastJVal: NaN };
+}
+
+function applyFlexMeshPose(flex: FlexMeshEntry, jVal: number, parentM: readonly number[]) {
+  if (!(Math.abs(jVal - flex.lastJVal) < 0.02)) {
+    flex.lastJVal = jVal;
+    const ax = flex.spec.slideAxis;
+    const posAttr = flex.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    deformFlexPositions(flex.restPositions, flex.weights, [ax[0] * jVal, ax[1] * jVal, ax[2] * jVal], posAttr.array as Float32Array);
+    posAttr.needsUpdate = true;
+    flex.mesh.geometry.computeVertexNormals();
+    flex.mesh.geometry.computeBoundingSphere();
+  }
+  applyRowMajor3x4(flex.mesh, parentM);
+}
+
+/** Build any declared flex-band meshes missing from the active physics scene (e.g. when `/mesh?hardware=1` arrives after Try it mounts). */
+export function syncPhysicsFlexMeshes(s: State): boolean {
+  const p = s.physics;
+  if (!p?.active || !p.scene.flexBands?.length) return false;
+  const baseView = (s.hardware && s.withHardware) || s.main;
+  if (!baseView) return false;
+  let added = false;
+  for (const spec of p.scene.flexBands) {
+    if (p.flexMeshes.some((f) => f.spec.bodyId === spec.bodyId && f.spec.solid === spec.solid)) continue;
+    const entry = buildFlexMesh(baseView, p.scene, spec);
+    if (!entry) continue;
+    p.rootGroup.add(entry.mesh);
+    p.flexMeshes.push(entry);
+    p.replacedSolids.add(spec.solid);
+    applyFlexMeshPose(entry, p.lastJointValues?.get(spec.jointId) ?? 0, p.moves[entry.parentSolid] ?? IDENTITY);
+    added = true;
+  }
+  return added;
+}
+
+interface PhysicsAutoFrame {
+  /** Initial padded static scene bounds at rest. */
+  baseBox: THREE.Box3;
+  /** Monotonically grown envelope of moved dynamic bodies and their overlay telemetry. */
+  liveEnvelope: THREE.Box3;
+  /** Union of `baseBox` and `liveEnvelope` currently targeted by the camera. */
+  framedBox: THREE.Box3;
+  goalTarget: THREE.Vector3;
+  goalPosition: THREE.Vector3;
+  active: boolean;
+  lastAt: number;
 }
 
 interface OverlayMatEntry<M> {
@@ -291,6 +428,10 @@ function computePhysicsBounds(s: State, scene: CompiledPhysicsScene, moves: Read
       const sb = solidBoxes.get(sIdx);
       if (sb) bb.union(sb);
     }
+    if (bb.isEmpty() && b.boxMm) {
+      bb.set(new THREE.Vector3(b.boxMm[0], b.boxMm[1], b.boxMm[2]), new THREE.Vector3(b.boxMm[3], b.boxMm[4], b.boxMm[5]));
+      box.union(bb);
+    }
     if (!bb.isEmpty()) {
       bodyBoxes.set(b.id, bb);
       const liveM = b.solids.length > 0 ? moves[b.solids[0]!] : null;
@@ -369,8 +510,11 @@ const LATE = 4000;
 export async function mountPhysicsScene(s: State, scene: CompiledPhysicsScene, penetrations: readonly InitialPenetration[], showCollisions: boolean, weighed: boolean, signal: AbortSignal) {
   const drawing = await import("./setting/setting");
   const p = await spread(making(s, drawing, scene, penetrations, showCollisions, weighed), () => true, signal);
+  // Pick up hardware that arrived while `making()` was still yielding before `s.physics` became active.
+  syncPhysicsFlexMeshes(s);
+  if (p.replacedSolids.size > 0 || s.editorHost) for (const v of s.views) dress(s, v);
   showPart(s);
-  if (!weighed) framePhysicsScene(s, p.setting ? standingIn(p.setting, p.laid.room) : undefined);
+  if (!weighed) framePhysicsScene(s, p.setting ? standingIn(p.setting, p.laid.room, !!scene.host) : undefined);
   standOn(s, p);
   const ready = p.contact.warm(s.renderer, signal).then(() => warm(s.renderer, s.scene, activeCamera(s), undefined, signal));
   // Not ready is no reason not to draw it: the view would stand still for good.
@@ -579,8 +723,26 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
     for (const sIdx of b.solids) solidToBody.set(sIdx, b);
   }
 
+  const replacedSolids = new Set<number>();
+  if (scene.host && scene.setting !== "studio") {
+    for (const sIdx of scene.host.solids) replacedSolids.add(sIdx);
+  }
+
+  // Build dedicated dynamic CPU-deformed meshes for pinned-end flexing bands (`gives_way = True` + slide joint).
+  const flexMeshes: FlexMeshEntry[] = [];
+  const baseView = (s.hardware && s.withHardware) || s.main;
+  if (baseView && scene.flexBands?.length) {
+    for (const spec of scene.flexBands) {
+      const entry = buildFlexMesh(baseView, scene, spec);
+      if (!entry) continue;
+      rootGroup.add(entry.mesh);
+      flexMeshes.push(entry);
+      replacedSolids.add(spec.solid);
+    }
+  }
+
   // The last of what takes long, and with what only the graphics card holds: nothing stops the rest of the way.
-  const setting = kept ?? (yield* drawing.makeSetting(s.renderer, scene.setting, laid));
+  const setting = kept ?? (yield* drawing.makeSetting(s.renderer, scene.setting, laid, scene.host));
   const was = s.physics?.was ?? seenBefore(s);
   if (setting) rootGroup.add(setting.object);
   if (s.physics) clearPhysicsScene(s, s.physics, !!kept);
@@ -597,7 +759,7 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
   } else rootGroup.add(sun.object, ...studio);
 
   s.scene.add(rootGroup);
-  return (s.physics = {
+  const state: PhysicsVisualState = {
     active: true,
     coming: true,
     scene,
@@ -635,6 +797,9 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
     lastGrabLine: null,
     solidToBody,
     meshToProp,
+    replacedSolids,
+    flexMeshes,
+    lastJointValues: new Map(),
     leans: null,
     clock: 0,
     drawing,
@@ -642,7 +807,16 @@ function* making(s: State, drawing: Drawing, scene: CompiledPhysicsScene, penetr
     sun,
     laid,
     along: studio,
-  });
+    userMovedCamera: false,
+    unwatchControls: null,
+    autoFrame: null,
+  };
+  const onUserCameraMove = () => {
+    if (s.physics === state) state.userMovedCamera = true;
+  };
+  s.controls?.addEventListener("start", onUserCameraMove);
+  state.unwatchControls = () => s.controls?.removeEventListener("start", onUserCameraMove);
+  return (s.physics = state);
 }
 
 const seenBefore = (s: State): Before => ({
@@ -695,10 +869,13 @@ const FARTHEST = 30000;
 /** How far off a place can be looked at from, mm: from inside the room. */
 const BACK_OFF = 2600;
 
-/** From where a place is first looked at: standing before it a little to the right, and higher over what is flat. */
-function standingIn({ turn }: SettingView, { hx, hy, tall }: { hx: number; hy: number; tall: number }): [number, number, number] {
+/** From where a place is first looked at: standing before it a little to the right, or a close 3/4 side view across an under-desk mounted host's extraction path. */
+function standingIn({ turn }: SettingView, { hx, hy, tall }: { hx: number; hy: number; tall: number }, hasHost = false): [number, number, number] {
   const flat = Math.min(1, Math.max(0, 1 - tall / Math.max(hx, hy)));
-  const from = new THREE.Vector3(0.42, -1, 0.3 + flat * 0.2).applyAxisAngle(new THREE.Vector3(0, 0, 1), (turn * Math.PI) / 180);
+  const from = (hasHost ? new THREE.Vector3(-1.18, -0.82, 0.18) : new THREE.Vector3(0.42, -1, 0.3 + flat * 0.2)).applyAxisAngle(
+    new THREE.Vector3(0, 0, 1),
+    (turn * Math.PI) / 180,
+  );
   return [from.x, from.y, from.z];
 }
 
@@ -718,21 +895,294 @@ function expandBoxByCorners(target: THREE.Box3, src: THREE.Box3, mapCorner: (v: 
   }
 }
 
+/** NDC edge threshold past which moving dynamic bodies or telemetry labels trigger smooth auto-framing. */
+const AUTO_FRAME_NDC = 0.72;
+/** Target viewport fill when auto-expanding so moved bodies and pills stay comfortably inside the trigger margin. */
+const AUTO_FRAME_FILLED = 0.68;
+/** Ignore dynamic bodies or overlays far outside the scene (mm), matching shadow bounds. */
+const AUTO_FRAME_MAX_RANGE_MM = 6000;
+/** Smooth exponential lerp time constant for auto-framing camera adjustments, ms. */
+const AUTO_FRAME_TAU_MS = 180;
+
+function padPhysicsBounds(box: THREE.Box3, inSetting: boolean): THREE.Box3 {
+  const size = box.getSize(new THREE.Vector3());
+  const most = Math.max(size.x, size.y, size.z);
+  if (inSetting) {
+    // Room about it for the place to be seen, more of it over the part than under; and a small part is seen among things of their own size, not alone.
+    box.expandByScalar(Math.max(most * 0.24, (130 - most) * 0.38));
+    box.max.z += most * 0.16 + 14;
+  } else {
+    box.expandByScalar(Math.max(8, most * 0.09));
+  }
+  return box;
+}
+
+function createAutoFrame(baseBox: THREE.Box3, now: number): PhysicsAutoFrame {
+  return {
+    baseBox: baseBox.clone(),
+    liveEnvelope: new THREE.Box3(),
+    framedBox: baseBox.clone(),
+    goalTarget: new THREE.Vector3(),
+    goalPosition: new THREE.Vector3(),
+    active: false,
+    lastAt: now,
+  };
+}
+
 /** Frame all visible CAD bodies (live poses + exact rotated spawn poses) and live props cleanly. */
 export function framePhysicsScene(s: State, from?: [number, number, number]) {
   const p = s.physics;
   if (!p?.active) return;
+  p.userMovedCamera = false;
   const box = computePhysicsBounds(s, p.scene, p.moves, p.propMeshes);
   if (box.isEmpty()) return;
-  const size = box.getSize(new THREE.Vector3());
-  const most = Math.max(size.x, size.y, size.z);
   s.camera.fov = p.setting ? PLACE_FOV : CAMERA_FOV;
-  if (p.setting) {
-    // Room about it for the place to be seen, more of it over the part than under; and a small part is seen among things of their own size, not alone.
-    box.expandByScalar(Math.max(most * 0.24, (130 - most) * 0.38));
-    box.max.z += most * 0.16 + 14;
-  } else box.expandByScalar(Math.max(8, most * 0.09));
+  padPhysicsBounds(box, !!p.setting);
   frameBox(s, box, from ?? lookedFrom(s));
+  p.autoFrame = createAutoFrame(box, performance.now());
+}
+
+const _afRight = new THREE.Vector3();
+const _afUp = new THREE.Vector3();
+const _afToward = new THREE.Vector3();
+const _afCorner = new THREE.Vector3();
+const _afNdc = new THREE.Vector3();
+const _afSphere = new THREE.Sphere();
+const _afEye = new THREE.Matrix4();
+const _afArrowBox = new THREE.Box3();
+
+/** Compute target & camera position along the current view ray that frames `box` with `AUTO_FRAME_FILLED` and HUD clearance. */
+function autoFrameGoal(s: State, p: PhysicsVisualState, box: THREE.Box3, outTarget: THREE.Vector3, outPosition: THREE.Vector3) {
+  const cam = s.camera;
+  _afToward.copy(cam.position).sub(s.controls.target);
+  const curDist = _afToward.length();
+  if (curDist < 1e-6) _afToward.set(0.6, -0.75, 0.55);
+  _afToward.normalize();
+  _afEye.lookAt(_afToward, new THREE.Vector3(), cam.up);
+  _afEye.extractBasis(_afRight, _afUp, new THREE.Vector3());
+  const upRad = (cam.fov * Math.PI) / 180;
+  const aspect = Number.isFinite(cam.aspect) && cam.aspect > 0 ? cam.aspect : 1.5;
+  const acrossRad = 2 * Math.atan(Math.tan(upRad / 2) * aspect);
+  const heightPx = Math.max(1, s.renderer.domElement.clientHeight);
+  const covered = s.covered ?? [0, 0];
+  const over = Math.min(0.3, covered[0] / heightPx);
+  const under = Math.min(0.3, covered[1] / heightPx);
+  box.getBoundingSphere(_afSphere);
+  let distance = curDist;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        _afCorner.set(x, y, z).sub(_afSphere.center);
+        const need =
+          _afCorner.dot(_afToward) +
+          Math.max(
+            Math.abs(_afCorner.dot(_afRight)) / Math.tan(acrossRad / 2),
+            Math.abs(_afCorner.dot(_afUp)) / Math.tan(upRad / 2) / Math.max(0.25, 1 - over - under),
+          ) /
+            AUTO_FRAME_FILLED;
+        if (need > distance) distance = need;
+      }
+    }
+  }
+  if (p.setting) distance = Math.min(distance, BACK_OFF * 0.95);
+  outTarget.copy(_afSphere.center).addScaledVector(_afUp, (over - under) * distance * Math.tan(upRad / 2));
+  outPosition.copy(outTarget).addScaledVector(_afToward, distance);
+}
+
+/** Minimum dynamic body displacement from rest (mm) before overlay labels/edges can trigger auto-framing. */
+const AUTO_FRAME_MOVE_MM = 80;
+
+/**
+ * Gently expand and pan the camera when moving dynamic bodies or telemetry labels approach the viewport edge,
+ * keeping stationary scenes completely untouched and yielding immediately if the user manually orbits.
+ */
+function updatePhysicsAutoFrame(s: State, p: PhysicsVisualState, viewportHeightPx: number, now: number): boolean {
+  if (p.userMovedCamera || p.moving?.sent || p.lastGrabLine || s.flight || s.ortho) return false;
+  if (!s.camera || !s.controls || !s.renderer?.domElement) return false;
+  const widthPx = s.renderer.domElement.clientWidth;
+  const heightPx = viewportHeightPx || s.renderer.domElement.clientHeight;
+  if (widthPx <= 0 || heightPx <= 0) return false;
+
+  if (!p.autoFrame) {
+    const restBox = computePhysicsBounds(s, p.scene, [], p.propMeshes);
+    if (restBox.isEmpty()) return false;
+    padPhysicsBounds(restBox, !!p.setting);
+    p.autoFrame = createAutoFrame(restBox, now);
+  }
+  const af = p.autoFrame;
+  const cam = s.camera;
+  cam.updateMatrixWorld();
+
+  const baseCenter = af.baseBox.getCenter(new THREE.Vector3());
+  const inRange = (x: number, y: number, z: number) =>
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(z) &&
+    Math.hypot(x - baseCenter.x, y - baseCenter.y) < AUTO_FRAME_MAX_RANGE_MM &&
+    z > p.floorZ - 1000 &&
+    z < baseCenter.z + AUTO_FRAME_MAX_RANGE_MM;
+
+  const liveBox = new THREE.Box3();
+  const checkPoints: THREE.Vector3[] = [];
+  let hasMovedBody = false;
+
+  const addBodyBox = (box: THREE.Box3, movedEnough: boolean) => {
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new THREE.Vector3());
+    if (!inRange(c.x, c.y, c.z)) return;
+    if (movedEnough || !af.baseBox.containsBox(box)) hasMovedBody = true;
+    liveBox.union(box);
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          checkPoints.push(new THREE.Vector3(x, y, z));
+        }
+      }
+    }
+  };
+
+  for (const b of p.scene.bodies) {
+    if (b.fixed) continue;
+    const bb = new THREE.Box3();
+    const m = b.solids.length > 0 ? p.moves[b.solids[0]!] : null;
+    if (b.boxMm) {
+      const local = new THREE.Box3(
+        new THREE.Vector3(b.boxMm[0], b.boxMm[1], b.boxMm[2]),
+        new THREE.Vector3(b.boxMm[3], b.boxMm[4], b.boxMm[5]),
+      );
+      if (m) {
+        expandBoxByCorners(bb, local, (pt) => {
+          const { x, y, z } = pt;
+          pt.set(
+            m[0]! * x + m[1]! * y + m[2]! * z + m[3]!,
+            m[4]! * x + m[5]! * y + m[6]! * z + m[7]!,
+            m[8]! * x + m[9]! * y + m[10]! * z + m[11]!,
+          );
+        });
+      } else {
+        bb.copy(local);
+      }
+    } else if (s.shown) {
+      for (const sIdx of b.solids) {
+        const wb = s.shown.xform.worldBoxes[sIdx];
+        if (wb) {
+          bb.expandByPoint(new THREE.Vector3(wb[0], wb[1], wb[2]));
+          bb.expandByPoint(new THREE.Vector3(wb[3], wb[4], wb[5]));
+        }
+      }
+    }
+    const com = liveBodyCom(p, b);
+    if (bb.isEmpty()) {
+      bb.setFromCenterAndSize(new THREE.Vector3(com[0], com[1], com[2]), new THREE.Vector3(40, 40, 40));
+    }
+    const displaced = Math.hypot(com[0] - b.com[0], com[1] - b.com[1], com[2] - b.com[2]);
+    addBodyBox(bb, displaced > AUTO_FRAME_MOVE_MM);
+  }
+
+  for (const prop of p.scene.props) {
+    if (prop.fixed) continue;
+    const liveMesh = p.propMeshes.get(prop.id);
+    const pb = new THREE.Box3();
+    let displaced = 0;
+    if (liveMesh) {
+      const px = liveMesh.matrix.elements[12]!;
+      const py = liveMesh.matrix.elements[13]!;
+      const pz = liveMesh.matrix.elements[14]!;
+      displaced = Math.hypot(px - prop.pos[0], py - prop.pos[1], pz - prop.pos[2]);
+      if (prop.kind === "mesh" && prop.boxMm) {
+        const local = new THREE.Box3(
+          new THREE.Vector3(prop.boxMm[0], prop.boxMm[1], prop.boxMm[2]),
+          new THREE.Vector3(prop.boxMm[3], prop.boxMm[4], prop.boxMm[5]),
+        );
+        expandBoxByCorners(pb, local, (pt) => pt.applyMatrix4(liveMesh.matrix));
+      } else {
+        const r =
+          prop.kind === "box" || prop.kind === "mesh"
+            ? Math.hypot(prop.size[0] ?? 10, prop.size[1] ?? 10, prop.size[2] ?? 10)
+            : Math.hypot(prop.size[0] ?? 5, prop.size[1] ?? 0);
+        pb.set(new THREE.Vector3(px - r, py - r, pz - r), new THREE.Vector3(px + r, py + r, pz + r));
+      }
+    }
+    addBodyBox(pb, displaced > AUTO_FRAME_MOVE_MM);
+  }
+
+  if (hasMovedBody && p.overlayLabels.length > 0) {
+    _afRight.setFromMatrixColumn(cam.matrixWorld, 0).normalize();
+    _afUp.setFromMatrixColumn(cam.matrixWorld, 1).normalize();
+    for (const sprite of p.overlayLabels) {
+      const pos = sprite.position;
+      if (!inRange(pos.x, pos.y, pos.z)) continue;
+      // Include the full frosted pill width/height in camera space so wide pills like `ALT 0.65m | 6.9N` never clip at edges.
+      const halfW = Math.max(20, sprite.scale.x * 0.58);
+      const halfH = Math.max(12, sprite.scale.y * 0.65);
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          const corner = pos.clone().addScaledVector(_afRight, sx * halfW).addScaledVector(_afUp, sy * halfH);
+          liveBox.expandByPoint(corner);
+          checkPoints.push(corner);
+        }
+      }
+    }
+  }
+
+  if (hasMovedBody && p.overlayGroup.children.length > 0) {
+    for (const child of p.overlayGroup.children) {
+      if (!(child instanceof THREE.Group)) continue;
+      _afArrowBox.setFromObject(child);
+      if (_afArrowBox.isEmpty()) continue;
+      const c = _afArrowBox.getCenter(new THREE.Vector3());
+      if (inRange(c.x, c.y, c.z)) liveBox.union(_afArrowBox);
+    }
+  }
+
+  if (hasMovedBody && !liveBox.isEmpty()) {
+    const covered = s.covered ?? [0, 0];
+    const topLimit = Math.min(AUTO_FRAME_NDC, 1 - (2 * covered[0]) / heightPx - 0.12);
+    const botLimit = Math.max(-AUTO_FRAME_NDC, -1 + (2 * covered[1]) / heightPx + 0.12);
+    let clipped = false;
+    for (const pt of checkPoints) {
+      _afNdc.copy(pt).project(cam);
+      if (Math.abs(_afNdc.x) > AUTO_FRAME_NDC || _afNdc.y > topLimit || _afNdc.y < botLimit || _afNdc.z > 1 || _afNdc.z < -1) {
+        clipped = true;
+        break;
+      }
+    }
+    if (clipped || (af.active && !af.liveEnvelope.containsBox(liveBox))) {
+      af.liveEnvelope.union(liveBox);
+      af.framedBox.copy(af.baseBox).union(af.liveEnvelope);
+      autoFrameGoal(s, p, af.framedBox, af.goalTarget, af.goalPosition);
+      af.active = true;
+    }
+  }
+
+  const dt = Math.min(250, Math.max(0, now - af.lastAt));
+  af.lastAt = now;
+  if (!af.active) return false;
+
+  const remT = s.controls.target.distanceTo(af.goalTarget);
+  const remP = cam.position.distanceTo(af.goalPosition);
+  if (remT < 0.5 && remP < 0.5) {
+    s.controls.target.copy(af.goalTarget);
+    cam.position.copy(af.goalPosition);
+    cam.lookAt(s.controls.target);
+    return false;
+  }
+
+  const alpha = dt > 0 ? 1 - Math.exp(-dt / AUTO_FRAME_TAU_MS) : 0.15;
+  s.controls.target.lerp(af.goalTarget, alpha);
+  cam.position.lerp(af.goalPosition, alpha);
+  cam.lookAt(s.controls.target);
+  const dist = cam.position.distanceTo(s.controls.target);
+  if (!p.setting && cam.far < dist * 20) {
+    cam.far = dist * 20;
+    cam.updateProjectionMatrix();
+  }
+  if (s.fitted) {
+    s.fitted.at.copy(cam.position);
+    s.fitted.target.copy(s.controls.target);
+    s.fitted.box?.copy(af.framedBox);
+  }
+  return true;
 }
 
 /** Keep the eye in the place: over the surface, inside the room, and its view as deep as the backdrop is far. */
@@ -821,7 +1271,10 @@ function updatePhysicsDropGuide(s: State, p: PhysicsVisualState, line: GrabLine 
         return grp && !heldSolids.has(grp.body);
       })
     : undefined;
-  const others = [...p.propMeshes].filter(([id]) => id !== line.bodyId).map(([, mesh]) => mesh);
+  const others = [
+    ...[...p.propMeshes].filter(([id]) => id !== line.bodyId).map(([, mesh]) => mesh),
+    ...(p.setting?.hostMesh ? [p.setting.hostMesh] : []),
+  ];
   const onThing = _downRay.intersectObjects(others, false)[0];
   const met = onThing && (!onPart || onThing.distance < onPart.distance) ? onThing : onPart;
   const hitSurface: Vec3 | null = met ? met.point.toArray() : null;
@@ -862,6 +1315,14 @@ export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot, drawn: () => 
     if (cNode) applyRowMajor3x4(cNode, m);
   });
 
+  // Update pinned-end flexing band meshes to match live MuJoCo slide deflection while staying anchored to their parent.
+  const joints = (p.lastJointValues ??= new Map());
+  joints.clear();
+  for (const j of snap.joints) joints.set(j.id, j.value);
+  for (const flex of p.flexMeshes ?? []) {
+    applyFlexMeshPose(flex, joints.get(flex.spec.jointId) ?? 0, snap.solidMoves[flex.parentSolid] ?? IDENTITY);
+  }
+
   p.stale = true;
   showPart(s);
   updateGrabLineAndGizmo(s, p, snap.grabLine);
@@ -869,6 +1330,12 @@ export function applyPhysicsFrame(s: State, snap: PhysicsSnapshot, drawn: () => 
   updateRestPoseGhost(s, p, snap.grabLine);
   updatePhysicsOverlay(s, p, snap.overlay);
   showMoving(s, snap);
+  if (snap.placed) {
+    const shouldReframe = !!p.autoFrame?.active && !p.userMovedCamera;
+    p.userMovedCamera = false;
+    if (shouldReframe) framePhysicsScene(s);
+    else p.autoFrame = null;
+  }
   s.redraw();
 }
 
@@ -942,6 +1409,61 @@ function getOverlaySpriteMat(assets: OverlayAssets, slot: number, tex: THREE.Can
   return mat;
 }
 
+/** Parse `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or `rgb(...)` / `rgba(...)` into sRGB 0..255 channels. */
+function parseRgbChannels(raw: string): [number, number, number] | null {
+  const s = raw.trim().toLowerCase();
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])[0-9a-f]?$/.exec(s);
+  if (hex3) {
+    return [Number.parseInt(hex3[1]! + hex3[1]!, 16), Number.parseInt(hex3[2]! + hex3[2]!, 16), Number.parseInt(hex3[3]! + hex3[3]!, 16)];
+  }
+  const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/.exec(s);
+  if (hex6) {
+    return [Number.parseInt(hex6[1]!, 16), Number.parseInt(hex6[2]!, 16), Number.parseInt(hex6[3]!, 16)];
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)\s*[,\s]\s*([\d.]+)(%?)(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/.exec(s);
+  if (rgb) {
+    const ch = (v: string, pct: string) => Math.max(0, Math.min(255, pct ? (Number(v) / 100) * 255 : Number(v)));
+    const out: [number, number, number] = [ch(rgb[1]!, rgb[2]!), ch(rgb[3]!, rgb[4]!), ch(rgb[5]!, rgb[6]!)];
+    if (out.every(Number.isFinite)) return out;
+  }
+  return null;
+}
+
+/** Auto-contrast frosted pill colors for a 3D overlay text sprite so dark colors like `#0f172a` stay legible over any backdrop. */
+function overlayLabelPillStyle(rawColor: string, ctx: CanvasRenderingContext2D): { fill: string; border: string; text: string } {
+  const darkPill = (text: string) => ({
+    fill: "rgba(15, 23, 42, 0.88)",
+    border: "rgba(248, 250, 252, 0.22)",
+    text,
+  });
+  const lightPill = (text: string) => ({
+    fill: "rgba(248, 250, 252, 0.94)",
+    border: "rgba(15, 23, 42, 0.22)",
+    text,
+  });
+  const trimmed = rawColor.trim();
+  if (!trimmed) return darkPill("#f8fafc");
+  let rgb = parseRgbChannels(trimmed);
+  let resolved = trimmed;
+  if (!rgb) {
+    // Probe CSS named/hsl colors via the 2D canvas parser without logging WebGL/Three warnings on invalid strings.
+    const sentinel = trimmed.toLowerCase() === "#010203" ? "#040506" : "#010203";
+    ctx.fillStyle = sentinel;
+    ctx.fillStyle = trimmed;
+    const normalized = typeof ctx.fillStyle === "string" ? ctx.fillStyle : "";
+    if (normalized.toLowerCase() === sentinel) return darkPill("#f8fafc");
+    rgb = parseRgbChannels(normalized);
+    if (!rgb) return darkPill("#f8fafc");
+    resolved = normalized;
+  }
+  const linear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
+  return lum < 0.19 ? lightPill(resolved) : darkPill(resolved);
+}
+
 function getOverlayLabelEntry(
   cache: Map<string, OverlayLabelCacheEntry>,
   text: string,
@@ -957,6 +1479,7 @@ function getOverlayLabelEntry(
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
+  const pill = overlayLabelPillStyle(color, ctx);
   const font = "600 28px system-ui, -apple-system, sans-serif";
   ctx.font = font;
   const padX = 16;
@@ -979,12 +1502,12 @@ function getOverlayLabelEntry(
   ctx.lineTo(1, 1 + r);
   ctx.arcTo(1, 1, 1 + r, 1, r);
   ctx.closePath();
-  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+  ctx.fillStyle = pill.fill;
   ctx.fill();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = pill.border;
+  ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.fillStyle = color;
+  ctx.fillStyle = pill.text;
   ctx.fillText(text, w / 2, h / 2 + 1);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1045,7 +1568,8 @@ function addOverlayLabelSprite(p: PhysicsVisualState, posMm: THREE.Vector3, text
   const mat = getOverlaySpriteMat(p.overlayAssets, p.overlayLabels.length, entry.tex);
   const sprite = new THREE.Sprite(mat);
   sprite.position.copy(posMm);
-  sprite.renderOrder = 12;
+  // Render above the full-screen selection Outline pass (renderOrder 30) so hover strokes never slice across label pills.
+  sprite.renderOrder = 40;
   sprite.userData.aspect = entry.aspect;
   p.overlayGroup.add(sprite);
   p.overlayLabels.push(sprite);
@@ -1431,6 +1955,8 @@ export function tickPhysics(s: State, viewportHeightPx: number, now: number): bo
   if (p.gizmoRig.gizmoGroup.visible) scalePhysicsGizmo(p.gizmoRig, s, viewportHeightPx);
   if (p.overlayLabels.length > 0) scaleOverlayLabels(s, p, viewportHeightPx);
   const goes = !!p.moving && follow(s, p.moving);
+  const framed = updatePhysicsAutoFrame(s, p, viewportHeightPx, now);
+  if (framed && p.overlayLabels.length > 0) scaleOverlayLabels(s, p, viewportHeightPx);
   if (p.setting) keepIn(s, p);
   activeCamera(s).updateMatrixWorld();
   standOn(s, p);
@@ -1442,7 +1968,7 @@ export function tickPhysics(s: State, viewportHeightPx: number, now: number): bo
   p.outline.draw(s.renderer, activeCamera(s));
   p.drawn?.();
   p.drawn = null;
-  return fade(p, now) || goes;
+  return fade(p, now) || goes || framed;
 }
 
 /** A body's own shape as it is drawn, at rest. */
@@ -1499,6 +2025,8 @@ export function setPhysicsCollisionsVisible(s: State, visible: boolean) {
 /** Take what Try it drew out of the scene, but for the place where that is `kept` for what is mounted next. */
 function clearPhysicsScene(s: State, p: PhysicsVisualState, kept = false) {
   comeBack(s);
+  p.unwatchControls?.();
+  p.unwatchControls = null;
   if (!p.setting) p.sun.dispose();
   else if (!kept) p.setting.dispose();
   p.contact.dispose();
@@ -1533,6 +2061,7 @@ export function disposePhysicsScene(s: State) {
   syncOrthoCamera(s);
   s.controls.update();
   s.fitted = fitted;
+  if (p.replacedSolids.size > 0 || s.editorHost) for (const v of s.views) dress(s, v);
   showPart(s);
   s.redraw();
 }
@@ -1628,6 +2157,21 @@ export function buildSmartDragPlane(
           },
         };
       }
+    }
+  }
+
+  // For parts mounted on a horizontal host (desk/table/workbench/shelf), lock direct left-drag to the host's vertical
+  // extraction plane (containing `host.outward` and +Z) whenever the view is not head-on to the edge, so dragging up and
+  // outward moves naturally off and back onto the mount instead of sliding sideways along the desk edge.
+  if (p?.scene.host) {
+    const sAxis = p.scene.host.sAxis;
+    const camSpan = sAxis === 1 ? camDir.y : camDir.x;
+    if (Math.abs(camSpan) >= 0.35) {
+      const sign = camSpan >= 0 ? -1 : 1;
+      const normal = sAxis === 1 ? new THREE.Vector3(0, sign, 0) : new THREE.Vector3(sign, 0, 0);
+      return {
+        plane: new THREE.Plane().setFromNormalAndCoplanarPoint(normal, worldPoint),
+      };
     }
   }
 
@@ -1813,15 +2357,23 @@ export function pickPhysicsTarget(s: State, clientX: number, clientY: number, fo
   let bestLabel = "";
   let bestPoint: THREE.Vector3 | null = null;
 
+  // 0. Check extended stationary host occlusion so clicking on the bamboo desk never picks a part hidden behind it.
+  let hostBlockDist = Infinity;
+  if (p.setting?.hostMesh) {
+    const hostHit = ray.intersectObject(p.setting.hostMesh, false)[0];
+    if (hostHit) hostBlockDist = hostHit.distance;
+  }
+
   // 1. Check transformed CAD mesh bodies: prefer opaque dynamic faces over translucent foreground shells
   // (e.g. clicking the solid headband visible through a translucent reference earcup picks the headband, not the shell!).
   if (s.shown) {
     const hits = seen(s, ray, s.shown.mesh);
     let translucentFallback: { rb: CompiledBody; point: THREE.Vector3; distance: number } | null = null;
     for (const h of hits) {
+      if (h.distance >= hostBlockDist) break;
       if (h.faceIndex === undefined || h.faceIndex === null) continue;
       const grp = faceForTriangle(s.shown.groups, h.faceIndex);
-      if (!grp) continue;
+      if (!grp || p.replacedSolids?.has(grp.body)) continue;
       const alpha = s.shown.looks?.[grp.body]?.alpha ?? 1;
       const rb = p.solidToBody.get(grp.body);
       if (!rb || rb.fixed) {
@@ -1848,10 +2400,27 @@ export function pickPhysicsTarget(s: State, clientX: number, clientY: number, fo
     }
   }
 
+  // 1b. Check dynamic flexing band meshes: clicking a flexing strap picks its parent free rigid body.
+  if (p.flexMeshes?.length) {
+    const flexHits = ray.intersectObjects(p.flexMeshes.map((f) => f.mesh), false);
+    for (const h of flexHits) {
+      if (h.distance >= Math.min(bestDist, hostBlockDist)) break;
+      const entry = p.flexMeshes.find((f) => f.mesh === h.object);
+      const parentRb = entry && p.scene.bodies.find((b) => b.id === entry.spec.parentBodyId);
+      if (parentRb && !parentRb.fixed) {
+        bestDist = h.distance;
+        bestId = parentRb.id;
+        bestLabel = parentRb.label;
+        bestPoint = h.point.clone();
+        break;
+      }
+    }
+  }
+
   // 2. Check dynamic prop meshes.
   const propHits = ray.intersectObjects([...p.propMeshes.values()], false);
   for (const h of propHits) {
-    if (h.distance >= bestDist) break;
+    if (h.distance >= Math.min(bestDist, hostBlockDist)) break;
     const prop = p.meshToProp.get(h.object);
     if (prop && !prop.fixed) {
       bestDist = h.distance;

@@ -1,6 +1,8 @@
 import * as THREE from "three";
+import type { MountedHost } from "../../../../cad/host";
 import type { Laid } from "../../../../cad/physics/layout";
 import type { DeclaredProp, SettingKind } from "../../../../cad/physics/types";
+import { buildHostVisual } from "../../hostMesh";
 import type { Work } from "../../spread";
 import { disposeAll, Kit } from "./kit";
 import { type Place, PLACES } from "./places";
@@ -11,6 +13,8 @@ import { THINGS } from "./things";
 export interface SettingView {
   /** In the scene's coordinates: the things, the backdrop, the sun. */
   object: THREE.Group;
+  /** Extended stationary mounting surface mesh (used for drop-plumb raycasts when a fixed host is present). */
+  hostMesh?: THREE.Mesh;
   sun: Sun;
   /** What the place's own light looks like from the part, which everything in the scene is lit by, and how strongly. */
   around: THREE.Texture;
@@ -61,33 +65,37 @@ function lightOf(renderer: THREE.WebGLRenderer, { air, panes }: Place): THREE.We
 }
 
 /** The place `kind` names, drawn where `laid` says; null for the studio, which is the view's own floor. */
-export function* makeSetting(renderer: THREE.WebGLRenderer, kind: SettingKind, { at, turn, room }: Laid): Work<SettingView | null> {
+export function* makeSetting(renderer: THREE.WebGLRenderer, kind: SettingKind, { at, turn, room }: Laid, host?: MountedHost): Work<SettingView | null> {
   if (kind === "studio") return null;
   const object = new THREE.Group();
   const things = new THREE.Group();
   things.position.set(...at);
   things.rotation.z = (turn * Math.PI) / 180;
   const kit = new Kit();
-  const place = yield* PLACES[kind](kit, room);
+  const place = yield* PLACES[kind](kit, room, host);
   yield;
   const round = dome(place.round, FAR);
   round.position.z = room.tall + 160;
   round.renderOrder = -10;
   things.add(kit.build(), round);
+  const hostVisual = host ? buildHostVisual(host) : null;
+  if (hostVisual) object.add(hostVisual.group);
   const sun = new Sun(place.sun, at, turn);
   object.add(things, sun.object);
   yield;
-  things.updateMatrixWorld();
-  things.traverse((o) => o instanceof THREE.Mesh && o.castShadow && sun.coverShape(o.geometry, o.matrixWorld));
+  object.updateMatrixWorld(true);
+  object.traverse((o) => o instanceof THREE.Mesh && o.castShadow && sun.coverShape(o.geometry, o.matrixWorld));
   yield;
   const around = lightOf(renderer, place);
   return {
     object,
+    ...(hostVisual ? { hostMesh: hostVisual.slabMesh } : {}),
     sun,
     around: around.texture,
     fill: place.fill,
     turn,
     dispose: () => {
+      hostVisual?.dispose();
       disposeAll(object);
       sun.dispose();
       around.dispose();

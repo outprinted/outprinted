@@ -1,3 +1,4 @@
+import type { MountedHost } from "../host";
 import type { Moments } from "../moves";
 import type { MotionRange, PartEntry } from "../shared";
 
@@ -67,4 +68,6 @@ export interface Studies {
   parts: PartEntry[];
   /** The motions its studies have it stand by, with where they move its solids: what the page puts it in that state with (moves.ts `posedBy`). */
   motions: Array<MotionRange & { moments: Moments }>;
+  /** Stationary horizontal mounting host (`have=True, fixed=True` desk/table/workbench/shelf), when present. */
+  host?: MountedHost;
 }

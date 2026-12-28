@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { MountedHost } from "../../../../cad/host";
 import { FURNITURE, PLANK, type Slab, SUN_ON_SHELF, type Window } from "../../../../cad/physics/furniture";
 import type { Room } from "../../../../cad/physics/layout";
 import type { SettingKind } from "../../../../cad/physics/types";
@@ -203,14 +204,25 @@ const top = (kit: Kit, { x0, x1, y0, y1, z, thick, r }: Slab, { rough = 0.55, ..
 /** How finely a board is drawn: a small part is looked at from near. */
 const grainFor = (size: number) => (size < 110 ? 380 : 720);
 
-function* desk(kit: Kit, room: Room): Work<Place> {
+function* desk(kit: Kit, room: Room, host?: MountedHost): Work<Place> {
   const { size } = room;
   const { top: slab, walls, things } = FURNITURE.desk(room);
-  const oak = yield* wood(grainFor(size), { light: "#d6bb98", dark: "#a98660", grain: 0.95, seed: 7 });
-  top(kit, slab, { map: oak, still: true });
+  if (!host) {
+    const oak = yield* wood(grainFor(size), { light: "#d6bb98", dark: "#a98660", grain: 0.95, seed: 7 });
+    top(kit, slab, { map: oak, still: true });
+  } else {
+    const floorZ = -host.floorDropMm;
+    kit.add(sheet(2 * walls.half, walls.y + REACH), { color: "#9c7e5d", rough: 0.85, still: true }, { y: (walls.y - REACH) / 2, z: floorZ });
+  }
   const hole = things.window;
   yield;
-  wall(kit, walls, { h: 2300, from: -300, paint: { color: "#cbd2be", rough: 0.9 }, hole });
+  wall(kit, walls, {
+    h: host ? 2300 + host.floorDropMm : 2300,
+    from: host ? -host.floorDropMm : -300,
+    paint: { color: "#cbd2be", rough: 0.9 },
+    hole,
+    ...(host ? { foot: { high: 90, color: "#efe8db" } } : {}),
+  });
   yield;
   sash(kit, hole);
   for (const [s, wide] of [[-1, 190], [1, 170]] as const)
@@ -373,18 +385,21 @@ function cushion(kit: Kit, side: number, color: string) {
   kit.add(made, { color, rough: 0.95 });
 }
 
-function* table(kit: Kit, room: Room): Work<Place> {
+function* table(kit: Kit, room: Room, host?: MountedHost): Work<Place> {
   const { hx, hy, size } = room;
   const { top: slab, boards: [mat], walls, floor: down, things } = FURNITURE.table(room);
-  const walnut = yield* wood(grainFor(size), { light: "#9c7355", dark: "#634432", grain: 1, seed: 31 });
-  top(kit, slab, { map: walnut, rough: 0.4, coat: 0.25 });
+  const floorZ = host ? -host.floorDropMm : down;
+  if (!host) {
+    const walnut = yield* wood(grainFor(size), { light: "#9c7355", dark: "#634432", grain: 1, seed: 31 });
+    top(kit, slab, { map: walnut, rough: 0.4, coat: 0.25 });
+    for (const x of [-hx - 430, hx + 430]) for (const y of [-hy - 490, slab.y1 - 130]) kit.add(turned([[0, floorZ], [13, floorZ, 2], [24, -34], [0, -34]]), { map: walnut, rough: 0.45 }, { x, y });
+  }
   const wallY = walls.y;
-  for (const x of [-hx - 430, hx + 430]) for (const y of [-hy - 490, slab.y1 - 130]) kit.add(turned([[0, down], [13, down, 2], [24, -34], [0, -34]]), { map: walnut, rough: 0.45 }, { x, y });
-  kit.add(sheet(2 * walls.half, wallY + REACH), { color: "#a07a56", rough: 0.8, still: true }, { y: (wallY - REACH) / 2, z: down });
+  kit.add(sheet(2 * walls.half, wallY + REACH), { color: "#a07a56", rough: 0.8, still: true }, { y: (wallY - REACH) / 2, z: floorZ });
   const rug = yield* mottled(400, { light: "#e9dfcc", dark: "#cdbfa6", grain: 5, weave: true });
-  kit.add(inMm(sheet(mat!.x1 - mat!.x0, mat!.y1 - mat!.y0)), { map: rug, rough: 1, still: true }, { x: (mat!.x0 + mat!.x1) / 2, y: (mat!.y0 + mat!.y1) / 2, z: mat!.z });
+  kit.add(inMm(sheet(mat!.x1 - mat!.x0, mat!.y1 - mat!.y0)), { map: rug, rough: 1, still: true }, { x: (mat!.x0 + mat!.x1) / 2, y: (mat!.y0 + mat!.y1) / 2, z: floorZ + 6 });
   yield;
-  wall(kit, walls, { h: 3000, from: down, paint: { color: "#d9c5ae", rough: 0.95 }, foot: { high: 90, color: "#efe8db" } });
+  wall(kit, walls, { h: 3000, from: floorZ, paint: { color: "#d9c5ae", rough: 0.95 }, foot: { high: 90, color: "#efe8db" } });
   // The sofa: its foot, its seat in two, its back in two, its arms.
   const cloth = { map: yield* mottled(220, { light: "#8fa79f", dark: "#74908a", grain: 2.6, weave: true, seed: 13 }), rough: 0.97 };
   yield;
@@ -514,13 +529,18 @@ const HUNG: ReadonlyArray<readonly [wide: number, draw: (kit: Kit) => void]> = [
   ],
 ];
 
-function* workbench(kit: Kit, room: Room): Work<Place> {
+function* workbench(kit: Kit, room: Room, host?: MountedHost): Work<Place> {
   const { hx, hy, size } = room;
   const { top: slab, walls, things } = FURNITURE.workbench(room);
   const y = slab.y1;
-  const maple = yield* wood(grainFor(size), { light: "#d8bc95", dark: "#a5825c", board: grainFor(size) / 5, gap: 0.8, varied: 0.34, grain: 1.05, seed: 41 });
-  top(kit, slab, { map: maple, rough: 0.62, still: true });
-  for (let i = -6; i <= 6; i++) if (Math.abs(i * 150) > hx + 30) kit.add(new THREE.CircleGeometry(9.5, 26), { color: "#2a1c11", rough: 1, still: true }, { x: i * 150, y: hy * 0.5 + 70, z: 0.12 });
+  if (!host) {
+    const maple = yield* wood(grainFor(size), { light: "#d8bc95", dark: "#a5825c", board: grainFor(size) / 5, gap: 0.8, varied: 0.34, grain: 1.05, seed: 41 });
+    top(kit, slab, { map: maple, rough: 0.62, still: true });
+    for (let i = -6; i <= 6; i++) if (Math.abs(i * 150) > hx + 30) kit.add(new THREE.CircleGeometry(9.5, 26), { color: "#2a1c11", rough: 1, still: true }, { x: i * 150, y: hy * 0.5 + 70, z: 0.12 });
+  } else {
+    const floorZ = -host.floorDropMm;
+    kit.add(sheet(2 * walls.half, walls.y + REACH), { color: "#7f7970", rough: 0.9, still: true }, { y: (walls.y - REACH) / 2, z: floorZ });
+  }
   // The board the tools hang on: holes at 25 mm.
   const pegs = textureOf(
     canvasOf(256, 256, (pen, w) => {
@@ -870,7 +890,7 @@ function bracket(kit: Kit, long: number) {
   for (const z of [-60, -160]) kit.add(turned([[0, 0], [6.5, 0], [5.2, 2, 1], [0, 3]], 24), STEEL, { y: -thick, z, tip: 90 });
 }
 
-function* shelf(kit: Kit, room: Room): Work<Place> {
+function* shelf(kit: Kit, room: Room, host?: MountedHost): Work<Place> {
   const { hx, run, near, size } = room;
   const { top: slab, boards, walls, floor, things } = FURNITURE.shelf(room);
   const [left, right] = [-hx - run[0] - near, hx + run[1] + near];
@@ -878,9 +898,12 @@ function* shelf(kit: Kit, room: Room): Work<Place> {
   const ash = yield* wood(grainFor(size), { light: "#c5a27c", dark: "#8f6b4b", grain: 1, seed: 91 });
   yield;
   wall(kit, walls, { h: 3800, from: floor, paint: { color: "#a9bdb6", rough: 0.95 } });
-  for (const { x0, x1, z, thick, r } of [slab, ...boards]) {
+  for (const { x0, x1, z, thick, r } of [...(host ? [] : [slab]), ...boards]) {
     kit.add(box(x1 - x0, y - front, thick, r), { map: ash, rough: 0.5, coat: 0.15 }, { y: (y + front) / 2, z: z - thick / 2 - 0.05 });
     for (const x of [left - 330, right + 330]) kit.at({ x, y, z: z - thick }, (k) => bracket(k, y - front - 36));
+  }
+  if (host) {
+    for (const x of [left - 330, right + 330]) kit.at({ x, y, z: -(host.zMax - host.zMin) }, (k) => bracket(k, host.depthMm - 36));
   }
   yield;
   kit.at(things.books.at, (k) => {
@@ -930,4 +953,4 @@ function* shelf(kit: Kit, room: Room): Work<Place> {
   return { air: ["#f8f6ee", "#d3dcd7", "#ab8660"], round: roomRound({ wall: "#a9bdb6", ceiling: "#eef0ea", floor: "#a88460" }), sun: { from: SUN_ON_SHELF, color: "#fff0de", strength: 2.35 }, fill: 0.92, panes: SOFT_PANES };
 }
 
-export const PLACES: Record<Exclude<SettingKind, "studio">, (kit: Kit, room: Room) => Work<Place>> = { desk, kitchen, table, workbench, garden, playroom, wall: onWall, shelf };
+export const PLACES: Record<Exclude<SettingKind, "studio">, (kit: Kit, room: Room, host?: MountedHost) => Work<Place>> = { desk, kitchen, table, workbench, garden, playroom, wall: onWall, shelf };

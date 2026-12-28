@@ -5,6 +5,8 @@ import type { Build } from "../../engine/build/state";
 import { readMade } from "../../engine/build/outputs";
 import { partsOf } from "../build123d/parts";
 import { layoutOf, type Made, madeOf, posesOf, supportsIn } from "../build123d/poses";
+import { detectMountedHost, type MountedHost } from "../host";
+import { readMesh } from "../mesh/meshbin";
 import { pieceNames } from "../ops";
 import { objects } from "../mesh/names";
 import { assembleTickKey } from "../print/assembly/types";
@@ -22,7 +24,7 @@ import type { PartEntry } from "../shared";
 import type { Vec3 } from "../shapes";
 import { lyingFlat, platesOf, resting, sealedIn, sizeLying } from "./lies";
 import { headed, kindOf, listed, named, ownNames } from "./names";
-import { beside, boxOf, setsOf, type Solid, solidsOf } from "./shape";
+import { beside, blocked, boxOf, CLEAR, gapSquared, nearSolids, setsOf, type Solid, solidsOf, STRAIGHT, unit } from "./shape";
 import { asNutDriver, type Assembly, assemblyOf, KINDS, type Unit } from "./steps";
 import type { MakeGroup, MakingBuy, MakingPiece, MakingPlan, Process, PutStep, ToolKind } from "./types";
 
@@ -32,6 +34,14 @@ export interface Things {
   solids: Solid[];
   parts: Array<PartEntry & { copies: number[][] }>;
   assembly: Assembly;
+  /** Bought BOM names absorbed into a grouped compound reference assembly (e.g. sub-meshes of one headset). */
+  mergedBuy: ReadonlyMap<string, string>;
+  /** Sealed-in bought solids explicitly placed by a declared pause step: their enclosing host and print-bed +Z direction. */
+  captive: ReadonlyMap<number, { host: number; up: Vec3 }>;
+  /** Stationary horizontal mounting host (`have=True, fixed=True` desk/table/workbench/shelf), when present. */
+  host: MountedHost | null;
+  /** Flexible bought solids explicitly marked `gives_way = True`. */
+  flexible: ReadonlySet<number>;
 }
 
 const taken = perProcess("making-things", () => memo<string, Promise<Things | null>>({ most: 8 }));
@@ -55,44 +65,161 @@ async function take(shown: Build): Promise<Things | null> {
   if (!solids.length) return null;
   const props = supportsIn(made);
   const names = made.names ? undefined : await pieceNames(objects(shown.output, !!made.bought)).catch(() => undefined);
-  const parts = partsIn(made, partsOf(made, names), new Map(solids.flatMap((s, i) => (props.has(i) ? [] : [[i, s] as const]))));
+  const rawNames = made.names?.length === made.pieces.length ? made.names : names;
+  const { parts, mergedBuy } = partsIn(made, partsOf(made, names), new Map(solids.flatMap((s, i) => (props.has(i) ? [] : [[i, s] as const]))), rawNames);
   if (!parts.length) return null;
-  const exploded = posesOf(shown)?.exploded;
+  const poses = posesOf(shown);
+  const exploded = poses?.exploded;
   const apart = Object.fromEntries(Object.entries(exploded ?? {}).map(([i, m]) => [i, [m[3], m[7], m[11]] as Vec3]));
-  const assembly = await assemblyOf({ units: unitsOf(made, parts, solids), solids, apart, declared: made.making?.steps });
-  return { made, solids, parts, assembly };
+  const captive = captiveIn(made, solids, layoutOf(poses) ?? {});
+  // Only solids explicitly marked `gives_way = True` deform during assembly (never rigid collision-excluded fasteners).
+  const flexible = new Set<number>(made.givesWay ?? []);
+  const host = detectMountedHost(readMesh(bytes).mesh, made);
+  const fixedHosts = new Set<number>(host?.solids ?? []);
+  const assembly = await assemblyOf({
+    units: unitsOf(made, parts, solids, captive),
+    solids,
+    apart,
+    declared: made.making?.steps,
+    captive,
+    flexible,
+    ...(fixedHosts.size ? { fixedHosts, host: host! } : {}),
+  });
+  return { made, solids, parts, assembly, mergedBuy, captive, host, flexible };
+}
+
+/** Path separator that ignores fractional inch sizes like 1/4-20. */
+const PATH = /(?<!\d)\/|\/(?!\d)/;
+/** Fasteners and discrete hardware that go in individually even when grouped in a folder. */
+const INDIVIDUAL_BOUGHT = /\b(?:screws?|bolts?|shcs|bhcs|fhcs|washers?|nuts?|heat[- ]?set|threaded inserts?|(?:cable|zip|wire)[ -]?ties?|straps?|bearings?|608|prop(?:eller)?s?)\b/i;
+
+/** Sealed-in bought solids explicitly named by a declared assembly step (without their host): their enclosing printed host and print-bed +Z axis in assembled coords. */
+function captiveIn(made: Made, solids: readonly Solid[], printPose: Record<number, number[]>): Map<number, { host: number; up: Vec3 }> {
+  const out = new Map<number, { host: number; up: Vec3 }>();
+  const steps = made.making?.steps ?? [];
+  if (!steps.length) return out;
+  const sealed = sealedIn(made, solids);
+  const rested = made.pieces.length - made.bought, props = supportsIn(made);
+  const upOf = (host: number): Vec3 => {
+    const m = printPose[host];
+    return m ? unit([m[8]!, m[9]!, m[10]!]) : [0, 0, 1];
+  };
+  for (const step of steps) {
+    for (const [i, host] of sealed) {
+      if (step.solids.includes(i) && !step.solids.includes(host) && !out.has(i)) out.set(i, { host, up: upOf(host) });
+    }
+    if (!/\b(?:pause|captive)\b/i.test(`${step.title} ${step.note ?? ""}`)) continue;
+    for (const i of step.solids) {
+      if (i < rested || out.has(i) || !solids[i]) continue;
+      for (let h = 0; h < rested; h++) {
+        if (props.has(h) || made.madeBy?.[h] || step.solids.includes(h) || !solids[h]) continue;
+        if (gapSquared(solids[i]!, solids[h]!) === 0 && STRAIGHT.filter((w) => blocked([solids[i]!], [solids[h]!], w) > CLEAR).length >= 5) {
+          out.set(i, { host: h, up: upOf(h) });
+          break;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** The view's parts by their copies, of the solids that are any part's own. What is bought as one thing and holds together is one, whatever its solids are called: a phone, not its body and its screen. */
-function partsIn(made: Made, parts: readonly PartEntry[], solids: ReadonlyMap<number, Solid>): Things["parts"] {
+function partsIn(made: Made, parts: readonly PartEntry[], solids: ReadonlyMap<number, Solid>, rawNames?: readonly string[]): { parts: Things["parts"]; mergedBuy: Map<string, string> } {
   const rested = made.pieces.length - made.bought;
   const bought = new Map<number, number[]>();
   for (const i of solids.keys()) {
     const as = made.boughtOf?.[i - rested];
     if (as !== undefined) bought.set(as, [...(bought.get(as) ?? []), i]);
   }
-  // A pack of screws is bought as one too, and goes in one by one.
-  const whole = new Map([...bought].filter(([, of]) => setsOf(of, (a, b) => beside([solids.get(a)!], [solids.get(b)!])).length === 1).flatMap(([as, of]) => of.map((i) => [i, as] as const)));
-  const nameOf = (p: PartEntry, i: number) => (whole.has(i) ? (p.purchase ?? p.name) : p.name);
-  const own = ownNames(parts.flatMap((p) => p.bodies.filter((i) => solids.has(i)).map((i) => nameOf(p, i))), made.marked?.map((m) => m.name));
+  // A pack of screws is bought as one too, and goes in one by one; explicitly `one_piece` or spatially connected items move as one.
+  const whole = new Map(
+    [...bought]
+      .filter(([, of]) => new Set(of.map((i) => made.pieces[i])).size === 1 || setsOf(of, (a, b) => beside([solids.get(a)!], [solids.get(b)!])).length === 1)
+      .flatMap(([as, of]) => of.map((i) => [i, as] as const)),
+  );
+
+  // Merge touching bought sub-meshes that live under the same all-bought compound folder (e.g. a headset + cameras + halo) into one rigid reference assembly.
+  const grouped = new Map<number, { copy: string; name: string }>();
+  const mergedBuy = new Map<string, string>();
+  if (rawNames?.length === made.pieces.length) {
+    const dirsOf = (path: string): string[] => {
+      const segs = path.split(PATH);
+      return segs.slice(0, -1).map((_, k) => segs.slice(0, k + 1).join("/"));
+    };
+    const printedDirs = new Set<string>();
+    for (const i of solids.keys()) if (i < rested && rawNames[i]) for (const d of dirsOf(rawNames[i]!)) printedDirs.add(d);
+    const stepOfSolid = new Map<number, number>();
+    (made.making?.steps ?? []).forEach((s, k) => {
+      for (const i of s.solids) if (!stepOfSolid.has(i)) stepOfSolid.set(i, k);
+    });
+    const dirSteps = new Map<string, Set<number | undefined>>();
+    for (const i of solids.keys()) {
+      if (i < rested || !rawNames[i]) continue;
+      for (const d of dirsOf(rawNames[i]!)) {
+        if (printedDirs.has(d)) continue;
+        const set = dirSteps.get(d) ?? new Set<number | undefined>();
+        set.add(stepOfSolid.get(i));
+        dirSteps.set(d, set);
+      }
+    }
+    const byDir = new Map<string, number[]>();
+    for (const i of solids.keys()) {
+      if (i < rested || !rawNames[i]) continue;
+      const as = made.boughtOf?.[i - rested];
+      const marked = as !== undefined ? made.marked?.[as] : undefined;
+      const leafName = made.boughtNames?.[i - rested] ?? rawNames[i]!.split(PATH).at(-1)!;
+      if (marked?.specs?.kind || INDIVIDUAL_BOUGHT.test(leafName)) continue;
+      const dir = dirsOf(rawNames[i]!).find((d) => !printedDirs.has(d) && (dirSteps.get(d)?.size ?? 0) === 1);
+      if (dir) byDir.set(dir, [...(byDir.get(dir) ?? []), i]);
+    }
+    for (const [dir, of] of byDir) {
+      const folderName = dir.split(PATH).at(-1)!;
+      // Keep separately linked shop products separate; group reference/unlinked sub-meshes together by connectivity.
+      const byUrl = new Map<string, number[]>();
+      for (const i of of) {
+        const as = made.boughtOf?.[i - rested];
+        const url = (as !== undefined ? made.marked?.[as]?.url : undefined) ?? "";
+        byUrl.set(url, [...(byUrl.get(url) ?? []), i]);
+      }
+      let compIndex = 0;
+      for (const subset of byUrl.values()) {
+        for (const comp of setsOf(subset, (a, b) => nearSolids(solids.get(a)!, solids.get(b)!))) {
+          if (new Set(comp.map((i) => made.pieces[i])).size < 2) continue;
+          const copy = `group ${dir}#${compIndex++}`;
+          for (const i of comp) grouped.set(i, { copy, name: folderName });
+          const compSet = new Set(comp);
+          for (const as of new Set(comp.map((i) => made.boughtOf?.[i - rested]).filter((v): v is number => v !== undefined))) {
+            const marked = made.marked?.[as];
+            if (!marked || marked.url) continue;
+            const allOfAs = bought.get(as) ?? [];
+            if (allOfAs.length > 0 && allOfAs.every((i) => compSet.has(i))) mergedBuy.set(marked.name, folderName);
+          }
+        }
+      }
+    }
+  }
+
+  const nameOf = (p: PartEntry, i: number) => grouped.get(i)?.name ?? (whole.has(i) ? (p.purchase ?? p.name) : p.name);
+  const own = ownNames(parts.flatMap((p) => p.bodies.filter((i) => solids.has(i)).map((i) => nameOf(p, i))), [...(made.marked?.map((m) => m.name) ?? []), ...new Set([...grouped.values()].map((g) => g.name))]);
   const out = new Map<string, { part: PartEntry; copies: Map<string, number[]> }>();
   for (const p of parts) {
     for (const i of p.bodies) {
       if (!solids.has(i)) continue;
+      const grp = grouped.get(i);
       const as = whole.get(i);
       const name = own.get(nameOf(p, i))!;
       const id = `${p.kind}:${name}`;
       const mine = out.get(id) ?? { part: { ...p, id, name }, copies: new Map<string, number[]>() };
       out.set(id, mine);
-      const copy = as === undefined ? `piece ${made.pieces[i]}` : `bought ${as}`;
+      const copy = grp ? grp.copy : as === undefined ? `piece ${made.pieces[i]}` : `bought ${as}`;
       mine.copies.set(copy, [...(mine.copies.get(copy) ?? []), i]);
     }
   }
-  return [...out.values()].map(({ part, copies }) => ({ ...part, count: copies.size, bodies: [...copies.values()].flat(), copies: [...copies.values()] }));
+  return { parts: [...out.values()].map(({ part, copies }) => ({ ...part, count: copies.size, bodies: [...copies.values()].flat(), copies: [...copies.values()] })), mergedBuy };
 }
 
-/** What goes in as one thing: each copy of a part, the pieces that print together in place as one, and a bought part the print closes over with the piece it is in. */
-function unitsOf(made: Made, parts: Things["parts"], solids: readonly Solid[]): Unit[] {
+/** What goes in as one thing: each copy of a part, the pieces that print together in place as one, and a bought part the print closes over with the piece it is in (unless a declared step places it at the pause). */
+function unitsOf(made: Made, parts: Things["parts"], solids: readonly Solid[], captive: ReadonlyMap<number, { host: number; up: Vec3 }>): Unit[] {
   const sealed = sealedIn(made, solids);
   const units: Unit[] = [];
   const together = new Map<string, Unit>();
@@ -100,7 +227,7 @@ function unitsOf(made: Made, parts: Things["parts"], solids: readonly Solid[]): 
   // Pressed in as a whole, that is: a receiver whose one clip is a tight fit is laid in place like any other board.
   for (const part of parts) {
     for (const copy of part.copies) {
-      if (copy.some((i) => sealed.has(i))) continue;
+      if (copy.some((i) => sealed.has(i) && !captive.has(i))) continue;
       const group = made.printInPlace?.find((g) => copy.some((i) => g.solids.includes(i)));
       const had = group && together.get(group.name);
       if (had) {
@@ -115,7 +242,7 @@ function unitsOf(made: Made, parts: Things["parts"], solids: readonly Solid[]): 
     }
   }
   const pieces = units.filter((u) => u.kind === "printed");
-  for (const [i, host] of sealed) pieces.find((u) => u.solids.includes(host))?.solids.push(i);
+  for (const [i, host] of sealed) if (!captive.has(i)) pieces.find((u) => u.solids.includes(host))?.solids.push(i);
   return units;
 }
 
@@ -176,7 +303,8 @@ export async function makingPlanOf(s: Session): Promise<MakingPlan | null> {
   const { shown } = s;
   const things = shown && (await thingsOf(shown));
   if (!shown || !things) return null;
-  const { made, solids, parts, assembly } = things;
+  const { made, solids, parts, assembly, mergedBuy, captive, host, flexible } = things;
+  const fixedHostSolids = new Set<number>(host?.solids ?? []);
   const bought = (shown.read.bought as Bought[] | undefined) ?? [];
   const processOf = (p: PartEntry): Process => (p.kind === "bought" ? "buy" : p.bodies.length > 0 && p.bodies.every((i) => made.madeBy?.[i]) ? made.madeBy![p.bodies[0]!]! : "print");
   const printed = parts.some((p) => processOf(p) === "print");
@@ -184,11 +312,50 @@ export async function makingPlanOf(s: Session): Promise<MakingPlan | null> {
   const laid = plan && "plates" in plan ? plan : undefined;
 
   const onPlate = new Map(Array.isArray(plates) ? plates.flatMap((p) => p.lies.map((l) => [l.solid, l.move])) : []);
-  const pieces = parts.map((p): MakingPiece => ({ id: p.id, name: p.name, count: p.count, process: processOf(p), copies: p.copies, rests: p.copies.map((c) => resting(solids, c, { bought: p.kind === "bought", made: onPlate.get(c[0]!) })) }));
-  const buy = bought.map((b): MakingBuy => {
-    const { url } = activeOffer(b, s.bomChoices);
-    return { name: b.name, count: b.count, purchase: listOf(b, s.purchases, stock), ...(url ? { url } : {}) };
+  const pieces = parts.map((p): MakingPiece => {
+    const isFixedHost = fixedHostSolids.size > 0 && p.copies.length > 0 && p.copies.every((c) => c.every((i) => fixedHostSolids.has(i)));
+    return {
+      id: p.id,
+      name: p.name,
+      count: p.count,
+      process: processOf(p),
+      copies: p.copies,
+      rests: p.copies.map((c) => resting(solids, c, { bought: p.kind === "bought", made: onPlate.get(c[0]!) })),
+      ...(isFixedHost ? { fixed: true as const } : {}),
+    };
   });
+  const fixedHostNames = new Set<string>();
+  if (fixedHostSolids.size) {
+    const rested = made.pieces.length - made.bought;
+    for (const sIdx of fixedHostSolids) {
+      const boughtIdx = made.boughtOf?.[sIdx - rested];
+      const marked = boughtIdx !== undefined ? made.marked?.[boughtIdx] : undefined;
+      if (marked?.name) fixedHostNames.add(marked.name);
+      const bn = made.boughtNames?.[sIdx - rested];
+      if (bn) fixedHostNames.add(bn);
+    }
+  }
+  const buy: MakingBuy[] = [];
+  const groupedBuy = new Map<string, MakingBuy>();
+  const rankPurchase: Record<MakingBuy["purchase"], number> = { buy: 2, shipping: 1, have: 0 };
+  for (const b of bought) {
+    if (fixedHostNames.has(b.name)) continue;
+    const { url } = activeOffer(b, s.bomChoices);
+    const purchase = listOf(b, s.purchases, stock);
+    const merged = !url ? mergedBuy.get(b.name) : undefined;
+    if (merged) {
+      const existing = groupedBuy.get(merged);
+      if (existing) {
+        if (rankPurchase[purchase] > rankPurchase[existing.purchase]) existing.purchase = purchase;
+      } else {
+        const entry: MakingBuy = { name: merged, count: pieces.find((p) => p.process === "buy" && p.name === merged)?.count ?? 1, purchase };
+        groupedBuy.set(merged, entry);
+        buy.push(entry);
+      }
+      continue;
+    }
+    buy.push({ name: b.name, count: b.count, purchase, ...(url ? { url } : {}) });
+  }
   const counted = (of: readonly number[][]): MakeGroup["makes"] => {
     const count = new Map<string, number>();
     for (const unit of of) for (const p of pieces) {
@@ -259,23 +426,56 @@ export async function makingPlanOf(s: Session): Promise<MakingPlan | null> {
     groups.push({ id: `make-${p.id}`, ...says(p.process, makes), process: p.process, makes, lies, ...(material ? { material } : {}), how: [how], ticks: kit(makes) });
   }
 
+  const pauseOf = (stepSolids: readonly number[], installed?: boolean): PutStep["pause"] => {
+    if (installed) return undefined;
+    // Only slice a captive insert's host open during the drop-in step itself — never when the completed host assembly moves together later.
+    const hit = stepSolids.map((i) => [i, captive.get(i)] as const).find(([, c]) => c !== undefined && !stepSolids.includes(c.host));
+    if (!hit) return undefined;
+    const [insertSolid, cap] = hit;
+    const m = onPlate.get(cap!.host) ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    const { tris } = solids[insertSolid]!;
+    let maxZ = -Infinity;
+    for (let t = 0; t < tris.length; t += 3) {
+      const z = m[8]! * tris[t]! + m[9]! * tris[t + 1]! + m[10]! * tris[t + 2]! + m[11]!;
+      if (z > maxZ) maxZ = z;
+    }
+    if (!Number.isFinite(maxZ)) return undefined;
+    // Slice just below the top of the insert so any pocket roof is cut away while the pocket walls stay full-height.
+    return { host: cap!.host, z: maxZ - 0.05 };
+  };
+
   const stepTicks = ticksOf(assembly.steps);
   const steps = assembly.steps.map((step, k): PutStep => {
     const takes = new Map<string, number>();
     if (step.moves.length) for (const id of step.units.flatMap((u) => u.ids)) takes.set(id, (takes.get(id) ?? 0) + 1);
+    const about = step.units.flatMap((u) => u.solids);
+    const pause = pauseOf(about, step.installed);
     return {
       number: k + 1,
       title: step.title,
       body: step.body,
       takes: [...takes].map(([id, count]) => ({ id, count })),
       moves: step.moves.map((m) => [m]),
-      about: step.units.flatMap((u) => u.solids),
+      about,
       tick: stepTicks[k]!,
       ...(step.look ? { look: step.look } : {}),
       ...(step.up ? { up: step.up } : {}),
+      ...(pause ? { pause } : {}),
+      ...(step.installed ? { installed: true as const } : {}),
     };
   });
-  return { build: shown.report.build ?? "", title: s.title?.trim() || "Part", pieces, before: beforeOf(things, laid, groups), tools: toolsOf(things, bought), buy, groups, steps };
+  return {
+    build: shown.report.build ?? "",
+    title: s.title?.trim() || "Part",
+    pieces,
+    before: beforeOf(things, laid, groups),
+    tools: toolsOf(things, bought),
+    buy,
+    groups,
+    steps,
+    ...(host ? { host } : {}),
+    ...(flexible.size ? { flexible: [...flexible] } : {}),
+  };
 }
 
 /** What to do at the printer for a plate, as far as the build and its plan say. */

@@ -153,15 +153,36 @@ function pointIn(span: Span): string {
   return rounded(mid, "near", 6).text;
 }
 
-/** A number with its unit: "21.8 MPa", "45°", "80%". */
-export const withUnit = (n: string, unit: string) => (unit ? `${n}${/^[°%]$/.test(unit) ? "" : " "}${unit}` : n);
+/** Which value a study opens on: a failing one at start, else the one that sets its limit, else its headline. */
+export function initialValue(study: Pick<DeclaredStudy, "at" | "values" | "input">): StudyValue | undefined {
+  const { at, values, input } = study;
+  const head = values.find((v) => v.headline) ?? values[0];
+  if (!head) return undefined;
+  const failing = values.filter((v) => within(v, valueAt(at, v.values, input.start)) === false);
+  if (failing.length) return failing.includes(head) ? head : failing[0];
+  const holds = holdsAt(study, input.start);
+  const { span, by } = holds;
+  if (by.from === head || by.to === head) return head;
+  if (by.from && by.to && span) return Math.abs(input.start - span.from) < Math.abs(span.to - input.start) ? by.from : by.to;
+  return by.to ?? by.from ?? head;
+}
+
+/** Units that attach directly to their number with no intervening space; ASCII "x" renders as "×". */
+const TIGHT_UNIT = /^(?:[°%×x]|:\d+)$/;
+
+/** A number with its unit: "21.8 MPa", "45°", "80%", "9.21:1", "3.92×". */
+export const withUnit = (n: string, unit: string) => {
+  if (!unit) return n;
+  const shown = unit === "x" ? "×" : unit;
+  return `${n}${TIGHT_UNIT.test(unit) ? "" : " "}${shown}`;
+};
 
 /** What its limits come to, in a line: "Holds up to 6.87 bar", with the value that ends it. Null where the study sets none. */
 export function holdsSaid({ at, values, input }: Pick<DeclaredStudy, "at" | "values" | "input">, { span, ends, by }: Holds): { line: string; why?: string } | null {
   if (!values.some((v) => v.limit)) return null;
   const [lo, hi] = [at[0]!, at.at(-1)!].map((x) => withUnit(figures(x), input.unit)) as [string, string];
   if (!span) return { line: values.some((v) => v.limit && v.values.includes(null)) ? `Keeps to all its limits nowhere from ${lo} to ${hi}` : `Past a limit all the way from ${lo} to ${hi}` };
-  if (!ends.from && !ends.to) return { line: `Holds all the way to ${hi}`, why: "The end of what was worked out" };
+  if (!ends.from && !ends.to) return { line: `Holds all the way to ${hi}`, why: "End of swept range" };
   let line: string;
   if (ends.from && ends.to) {
     const bounds = stretchBounds(span);

@@ -23,7 +23,7 @@ export interface Frame {
 }
 
 /** The share of the stage's width a shot fills. */
-const WIDE = 0.86;
+const WIDE = 0.8;
 
 /** A shot as the camera takes it: what it turns about, how far off, and which way round and up, degrees. */
 interface Stand {
@@ -37,7 +37,7 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** The camera's own axes at a turn and a rise: toward it, to its right, and up. */
 function axes(turn: number, rise: number): { back: V3; right: V3; up: V3 } {
-  const [a, b] = [(turn * Math.PI) / 180, (Math.min(86, Math.max(-20, rise)) * Math.PI) / 180];
+  const [a, b] = [(turn * Math.PI) / 180, (Math.min(86, Math.max(-42, rise)) * Math.PI) / 180];
   const back: V3 = [Math.sin(a) * Math.cos(b), -Math.cos(a) * Math.cos(b), Math.sin(b)];
   const right: V3 = [Math.cos(a), Math.sin(a), 0];
   return { back, right, up: [back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0]] };

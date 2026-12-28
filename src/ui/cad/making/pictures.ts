@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { store } from "@platform/ui/store.ts";
 import type { MakingPlan, ToolKind } from "../../../cad/making/types";
 import { IDENTITY, moved } from "../../../cad/moves";
@@ -20,6 +21,8 @@ export const toolPicture = (kind: ToolKind) => `tool:${kind}`;
 
 /** Its width and height, px: twice what the panel's rows give it, for a dense screen. */
 const SIZE = 112;
+/** Time budget per animation frame (ms) while batching thumbnails so all part previews populate rapidly without stalling the main canvas. */
+const BUDGET_MS = 14;
 
 /** What is drawn, the ball it fills the picture with, and where it is looked at from, seen from its middle. */
 interface Sitter {
@@ -45,62 +48,135 @@ function sitting(kind: ToolKind): Sitter {
   return { object, ball, from: BESIDE, done: () => tool.dispose() };
 }
 
-/** Draws them one after another, no more than one a frame, so the stage goes on moving, and has each in the store as it comes. The way back stops it. */
+/** Shared thumbnail materials so shaders compile once across all parts, with crisp sheen on dark PETG/TPU parts. */
+function thumbMaterials() {
+  const vertex = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.44, metalness: 0.08 });
+  const metal = new THREE.MeshStandardMaterial({ color: 0xc2c8d0, roughness: 0.32, metalness: 0.65 });
+  // Lift very dark plastics slightly along glancing edges so black PETG/TPU thumbnails stay crisp at 40-56 px.
+  vertex.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <lights_fragment_end>",
+      `#include <lights_fragment_end>
+{
+  float dark = 1.0 - smoothstep(0.03, 0.24, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
+  float edge = pow(1.0 - saturate(dot(normalize(geometryNormal), normalize(geometryViewDir))), 2.0);
+  reflectedLight.indirectDiffuse += vec3(0.14, 0.16, 0.19) * dark;
+  reflectedLight.directSpecular += vec3(0.45, 0.50, 0.58) * dark * edge;
+}`,
+    );
+  };
+  vertex.customProgramCacheKey = () => "making-thumb-vertex";
+  return { vertex, metal, dispose: () => { vertex.dispose(); metal.dispose(); } };
+}
+
+/** Draws them in short time-sliced batches so every part thumbnail in Steps and Parts populates swiftly while the stage stays smooth. */
 export function picturesOf(plan: MakingPlan, bodies: readonly Drawn[]): { pictures: ReturnType<typeof store<Pictures>>; stop(): void } {
   const pictures = store<Pictures>(new Map());
-  const wanted: Array<{ id: string; make(): Sitter }> = [];
-  const drawn = (b: Drawn) => {
-    const metal = b.bought && !b.colored;
-    const m = new THREE.Mesh(b.geometry, new THREE.MeshStandardMaterial(metal ? { color: 0xb4bac2, roughness: 0.45, metalness: 0.25 } : { vertexColors: true, roughness: 0.65 }));
-    return m;
-  };
+  const mats = thumbMaterials();
+  const drawn = (b: Drawn) => new THREE.Mesh(b.geometry, b.bought && !b.colored ? mats.metal : mats.vertex);
   /** Some bodies as one picture, `move` where they are looked at. Its size is their own: their geometry's is that of the build, whose points it shares. */
   const of = (some: readonly Drawn[], move: Move = IDENTITY): Sitter => {
     const object = new THREE.Group().add(...some.map(drawn));
     object.applyMatrix4(matrixOf(move));
     const ball = new THREE.Box3().setFromPoints(some.flatMap((b) => b.points.map((v) => new THREE.Vector3(...moved(move, v))))).getBoundingSphere(new THREE.Sphere());
-    return { object, ball, from: ABOVE, done: () => object.traverse((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.dispose()) };
+    return { object, ball, from: ABOVE, done: () => {} };
   };
-  wanted.push({ id: WHOLE, make: () => of(bodies) });
-  for (const p of plan.pieces) {
+
+  // Fixed mounting hosts (desk/table/workbench/shelf) are rendered as full stationary hosts on stage, never as floating corner chunks in thumbnails.
+  const fixedIds = new Set(plan.pieces.filter((p) => p.fixed).map((p) => p.id));
+  const wholeBodies = bodies.filter((b) => !fixedIds.has(b.piece));
+  const listedPieces = plan.pieces.filter((p) => !p.fixed);
+
+  // Render the thumbnails visible immediately on load first (whole, each group's hero, first gatherable bought piece), then the remaining parts and tools.
+  const priority = new Set<string>([
+    ...plan.groups.flatMap((g) => (g.makes[0]?.id ? [g.makes[0].id] : [])),
+    ...listedPieces.filter((p) => p.process === "buy").slice(0, 1).map((p) => p.id),
+  ]);
+  const orderedPieces = [...listedPieces.filter((p) => priority.has(p.id)), ...listedPieces.filter((p) => !priority.has(p.id))];
+
+  const wanted: Array<{ id: string; make(): Sitter }> = [{ id: WHOLE, make: () => of(wholeBodies.length ? wholeBodies : bodies) }];
+  for (const p of orderedPieces) {
     const body = bodies.find((b) => b.piece === p.id);
     if (body) wanted.push({ id: p.id, make: () => of([body], p.rests[0]) });
   }
   for (const kind of new Set(plan.tools.flatMap((t) => t.kind ?? []))) wanted.push({ id: toolPicture(kind), make: () => sitting(kind) });
 
   let on = true;
-  void taken(wanted, () => on, (id, picture) => pictures.set(new Map(pictures.get()).set(id, picture))).catch((err: unknown) => console.error(err));
+  void taken(wanted, () => on, (batch) => {
+    if (!batch.length) return;
+    const next = new Map(pictures.get());
+    for (const [id, picture] of batch) next.set(id, picture);
+    pictures.set(next);
+  })
+    .catch((err: unknown) => console.error(err))
+    .finally(() => mats.dispose());
   return { pictures, stop: () => void (on = false) };
 }
 
 const frame = () => new Promise(requestAnimationFrame);
 
-/** Draw each and hand it over as an address, for as long as `on` says so. */
-async function taken(wanted: ReadonlyArray<{ id: string; make(): Sitter }>, on: () => boolean, take: (id: string, picture: string) => void): Promise<void> {
+/** Draw each in time-sliced batches and hand over data URLs, for as long as `on` says so. */
+async function taken(wanted: ReadonlyArray<{ id: string; make(): Sitter }>, on: () => boolean, take: (batch: Array<[string, string]>) => void): Promise<void> {
   // Not in the frame the tab opens in, which has enough to do.
   await frame();
   if (!on()) return;
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   } catch {
     // No second context to be had: the panel does without pictures.
     return;
   }
+  let envTex: THREE.Texture | undefined;
   try {
     renderer.setSize(SIZE, SIZE, false);
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.1;
     const scene = new THREE.Scene();
-    const key = new THREE.DirectionalLight(0xfff4e6, 2.6);
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const env = new RoomEnvironment();
+      envTex = pmrem.fromScene(env, 0.04).texture;
+      scene.environment = envTex;
+      scene.environmentIntensity = 0.85;
+      env.dispose();
+      pmrem.dispose();
+    } catch {
+      // Proceed with direct lights alone if PMREM is unavailable.
+    }
+    const key = new THREE.DirectionalLight(0xfff6ea, 2.5);
     key.position.set(-1.2, -2, 2.6);
-    const rim = new THREE.DirectionalLight(0xdfe8ff, 1.1);
-    rim.position.set(2, 0.6, 0.8);
-    scene.add(key, rim, new THREE.HemisphereLight(0xffffff, 0x5a5f68, 1.5));
+    const fill = new THREE.DirectionalLight(0xeef3ff, 1.35);
+    fill.position.set(1.8, -1.2, 1.4);
+    const rim = new THREE.DirectionalLight(0xdce8ff, 1.6);
+    rim.position.set(0.8, 2.0, 1.8);
+    scene.add(key, fill, rim, new THREE.HemisphereLight(0xffffff, 0x767c88, 1.6));
     const camera = new THREE.PerspectiveCamera(24, 1);
     camera.up.set(0, 0, 1);
-    const read = reader(renderer.getContext() as WebGL2RenderingContext, on);
+    const gl = renderer.getContext();
+    const pixels = new Uint8Array(4 * SIZE * SIZE);
+    const flat = document.createElement("canvas");
+    flat.width = flat.height = SIZE;
+    const pen = flat.getContext("2d", { willReadFrequently: true })!;
+    const image = pen.createImageData(SIZE, SIZE);
+    const read = (): string => {
+      gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+          const at = 4 * (y * SIZE + x), to = 4 * ((SIZE - 1 - y) * SIZE + x);
+          const shows = pixels[at + 3]!;
+          for (let c = 0; c < 3; c++) image.data[to + c] = shows ? Math.min(255, Math.round((pixels[at + c]! * 255) / shows)) : 0;
+          image.data[to + 3] = shows;
+        }
+      }
+      pen.putImageData(image, 0, 0);
+      return flat.toDataURL();
+    };
+
+    let sliceStart = performance.now();
+    let batch: Array<[string, string]> = [];
     for (const w of wanted) {
-      await frame();
-      if (!on()) break;
+      if (!on() || gl.isContextLost()) break;
       const { object, ball, from, done } = w.make();
       scene.add(object);
       try {
@@ -110,63 +186,23 @@ async function taken(wanted: ReadonlyArray<{ id: string; make(): Sitter }>, on: 
         camera.far = away * 3;
         camera.lookAt(ball.center);
         camera.updateProjectionMatrix();
-        await renderer.compileAsync(scene, camera);
-        if (on()) {
-          renderer.render(scene, camera);
-          const picture = await read();
-          if (picture) take(w.id, picture);
-        }
+        renderer.render(scene, camera);
+        batch.push([w.id, read()]);
       } finally {
         scene.remove(object);
         done();
       }
+      if (performance.now() - sliceStart >= BUDGET_MS) {
+        take(batch);
+        batch = [];
+        await frame();
+        sliceStart = performance.now();
+      }
     }
+    if (on() && batch.length) take(batch);
   } finally {
+    envTex?.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
   }
-}
-
-/** Reads what was just drawn as an address, none once it is no longer wanted. The canvas's own `toDataURL` would hold the page until the graphics card has drawn it. */
-function reader(gl: WebGL2RenderingContext, on: () => boolean): () => Promise<string | undefined> {
-  const flat = document.createElement("canvas");
-  flat.width = flat.height = SIZE;
-  // Kept in the page's own memory, where a picture is read at once.
-  const pen = flat.getContext("2d", { willReadFrequently: true })!;
-  const buffer = gl.createBuffer();
-  return async () => {
-    const pixels = new Uint8Array(4 * SIZE * SIZE);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, pixels.length, gl.STREAM_READ);
-    gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-    const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!done) {
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      return;
-    }
-    gl.flush();
-    try {
-      do await frame();
-      while (on() && !gl.isContextLost() && gl.getSyncParameter(done, gl.SYNC_STATUS) !== gl.SIGNALED);
-    } finally {
-      gl.deleteSync(done);
-    }
-    if (!on() || gl.isContextLost()) {
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      return;
-    }
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    // Its rows come from the bottom up, and its colors already dimmed by how much of each shows.
-    const picture = pen.createImageData(SIZE, SIZE);
-    for (let y = 0; y < SIZE; y++)
-      for (let x = 0; x < SIZE; x++) {
-        const [at, to] = [4 * (y * SIZE + x), 4 * ((SIZE - 1 - y) * SIZE + x)];
-        const shows = pixels[at + 3]!;
-        for (let c = 0; c < 3; c++) picture.data[to + c] = shows ? (pixels[at + c]! * 255) / shows : 0;
-        picture.data[to + 3] = shows;
-      }
-    pen.putImageData(picture, 0, 0);
-    return flat.toDataURL();
-  };
 }

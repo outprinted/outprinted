@@ -68,3 +68,13 @@ it("keeps one name's line off another's", () => {
   expect(layLabels([label("b", 315, 230)], part, room, undefined, walls)[0]!.side).toBe("top");
   expect(layLabels([label("a", 330, 200), label("b", 315, 230)], part, room, undefined, walls).map((l) => [l.key, l.side])).toEqual([["a", "left"], ["b", "bottom"]]);
 });
+
+it("moves a label to the closer side when orbiting swings its anchor across the part", () => {
+  // Orbiting swings a piece that used to be on the left over to the far right edge.
+  const widePart = { left: 200, right: 600, top: 100, bottom: 400 };
+  expect(layLabels([label("wing", 585, 250)], widePart, room, new Map([["wing", "left"]]))[0]!.side).toBe("right");
+  // Orbiting a horizontal part into a tall skinny profile moves top labels onto the open left/right sides.
+  const skinny = { left: 360, right: 440, top: 80, bottom: 420 };
+  const laid = layLabels([label("pad", 390, 260), label("body", 410, 240)], skinny, room, new Map([["pad", "top"], ["body", "top"]]));
+  expect(laid.every((l) => l.side === "left" || l.side === "right")).toBe(true);
+});

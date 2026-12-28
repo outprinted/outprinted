@@ -47,11 +47,13 @@ describe("the place a part is tried in", () => {
     expect(settingFor({ ...said, title: "Bracket for a wall" })).toBe("wall");
   });
 
-  it("is the studio for what hangs in the air, and where the program drew what holds it", () => {
+  it("uses the real room for named horizontal hosts and studio for other drawn mounts", () => {
     expect(settingFor({ ...said, title: "Phone cradle", fixed: ["Cradle"] })).toBe("studio");
-    expect(settingFor({ ...said, title: "Headphone hook", fixed: ["Desk edge", "Hook"] })).toBe("studio");
+    expect(settingFor({ ...said, title: "Headphone hook", fixed: ["Desk edge", "Hook"] })).toBe("desk");
+    expect(settingFor({ ...said, title: "Headphone hook", fixed: ["Desk & mount"] })).toBe("desk");
+    expect(settingFor({ ...said, title: "Holder", fixed: ["Table top", "Hook"] })).toBe("table");
     expect(settingFor({ ...said, title: "Something" })).toBe("desk");
-    for (const held of ["Wall", "wall_panel", "Desk & mount", "Thin 1 mm wall", "Table top"]) expect(settingFor({ ...said, title: "Coat hook", fixed: [held, "Hook"] }), held).toBe("studio");
+    for (const held of ["Wall", "wall_panel", "Thin 1 mm wall"]) expect(settingFor({ ...said, title: "Coat hook", fixed: [held, "Hook"] }), held).toBe("studio");
   });
 
   it("does not take the part for what holds it: a wall bracket is no wall", () => {

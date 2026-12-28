@@ -103,4 +103,33 @@ show(Compound(children=[body, lid, inserts, magnet, screws]))`),
       await deleteDocument(id);
     }
   });
+
+  it("omits a fixed horizontal desk host from the assembly guide kit items while keeping step drawings valid", async () => {
+    const id = `guide-fixed-host-${Date.now()}`;
+    const s = await getSession(id);
+    try {
+      await setTitle(s, "Desk Mount");
+      await mutateCode(
+        s,
+        () =>
+          py(`desk = hardware(Pos(-35, 0, 14) * Box(70, 70, 28), "Bamboo desk edge", have=True, fixed=True)
+mount = Pos(-10, 0, -4) * Box(50, 30, 8)
+mount.label = "Headphone mount"
+screw = hardware(Pos(-15, 0, 2) * Cylinder(2, 16), "3.5 x 16 mm wood screw")
+build_step("Fit the mount under the desk", mount, desk)
+build_step("Drive the wood screw", screw, tool="screwdriver")
+show(Compound(children=[mount, desk, screw]))`),
+        "desk mount with fixed desk host",
+      );
+      const guide = await assemblyGuideOf(s);
+      expect(guide && !("refused" in guide)).toBe(true);
+      if (!guide || "refused" in guide) return;
+      expect(guide.items.map((i) => i.name)).not.toContain("Bamboo desk edge");
+      expect(guide.items.map((i) => i.name)).toContain("Headphone mount");
+      expect(guide.items.map((i) => i.name)).toContain("3.5 x 16 mm wood screw");
+      expect(guide.steps.every((st) => st.svg.includes("<svg"))).toBe(true);
+    } finally {
+      await deleteDocument(id);
+    }
+  });
 });

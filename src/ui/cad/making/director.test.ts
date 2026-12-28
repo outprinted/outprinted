@@ -442,6 +442,153 @@ describe("the line a plan is played along", () => {
     expect(empty).toEqual({ min: [0, 0, 0], max: [0, 0, 0] });
     expect([...empty.min, ...empty.max].every(Number.isFinite)).toBe(true);
   });
+
+  it("highlights bought parts and dims printed parts during Gather the other parts", () => {
+    const line = timelineOf(BOXED.plan, BOXED.bodies, ROOM);
+    const gather = line.chapters.find((c) => c.kind === "gather")!;
+    const settled = gather.end - 0.05;
+    const { bodies } = line.at(settled);
+    // Printed parts (0, 1) are softly muted while bought hardware (2, 3, 4) is landed at full opacity.
+    expect(bodies[0]!.shown).toBeLessThan(0.4);
+    expect(bodies[1]!.shown).toBeLessThan(0.4);
+    expect(bodies[2]!.shown).toBe(1);
+    expect(bodies[3]!.shown).toBe(1);
+    expect(bodies[4]!.shown).toBe(1);
+    // Printed parts return to full opacity once assembly begins.
+    const next = line.chapters.find((c) => c.kind === "put")!;
+    expect(line.at(next.start + 0.5).bodies[0]!.shown).toBe(1);
+  });
+
+  it("emits a semi-transparent print-layer cutaway on the host during a captive pause step, lands the captive insert early in Gather, and brings it promptly into the open pocket", () => {
+    const { plan, bodies } = planOf(
+      [
+        { name: "clamp", process: "print", box: [[-30, -20, 0], [30, 20, 30]] },
+        { name: "nut", process: "buy", box: [[-5, -5, 10], [5, 5, 15]] },
+        { name: "bolt", process: "buy", box: [[-5, -5, -15], [5, 5, 10]] },
+        { name: "cap", process: "print", box: [[-10, -10, 30], [10, 10, 38]] },
+      ],
+      [
+        { moves: [[{ solids: [1], from: [0, 30, 0] }]], up: [0, 1, 0], pause: { host: 0, z: 24.95 } },
+        { moves: [[{ solids: [3], from: [0, 0, 25] }], [{ solids: [2], from: [0, 0, -25] }]], up: [0, 0, -1] },
+      ],
+    );
+    // Simulate plate.lies having the captive nut marked `with: 0`: because step 1 moves solid 1, it must still appear in Gather and animate at the pause step.
+    plan.groups[0]!.lies!.push({ solid: 1, move: [...slid([40, 60, 0])], with: 0 });
+    const line = timelineOf(plan, bodies, ROOM);
+    const gather = line.chapters.find((c) => c.kind === "gather")!;
+    // Both bought items (including the captive nut) are visible and landed on the mat well within the first second of Gather.
+    const earlyGather = line.at(gather.start + 0.75);
+    expect(earlyGather.bodies[1]!.shown).toBe(1);
+    expect(earlyGather.bodies[2]!.shown).toBe(1);
+    expect(boxed(bodies[1]!.points, earlyGather.bodies[1]!.pose).min[2]).toBeLessThan(1.5);
+    expect(boxed(bodies[2]!.points, earlyGather.bodies[2]!.pose).min[2]).toBeLessThan(1.5);
+
+    const pauseStep = line.chapters.find((c) => c.step?.pause !== undefined)!;
+    const afterStep = line.chapters.at(-1)!;
+    // Pause step uses a steep top-down view into the cutaway pocket and brings the nut promptly over/into the pocket.
+    expect(line.shotAt(pauseStep.start, true).shots[0]!.shot.rise).toBeGreaterThanOrEqual(50);
+    const earlyPause = line.at(pauseStep.start + 1.0);
+    expect(earlyPause.bodies[0]!.cut).toBeCloseTo(24.95, 5);
+    expect(boxed(bodies[1]!.points, earlyPause.bodies[1]!.pose).min[2]).toBeGreaterThan(10);
+
+    const settled = pauseStep.end - 0.05;
+    const pic = line.at(settled);
+    expect(pic.bodies[0]!.cut).toBeCloseTo(24.95, 5);
+    expect(pic.bodies[0]!.shown).toBeCloseTo(0.76, 5);
+    expect(pic.bodies[1]!.shown).toBe(1);
+    expect(close(pic.bodies[1]!.pose, pic.bodies[0]!.pose)).toBe(true);
+    // After leaving the pause step, host is solid again with no cutaway.
+    const nextPic = line.at(afterStep.start + 0.5);
+    expect(nextPic.bodies[0]!.cut).toBeUndefined();
+    expect(nextPic.bodies[0]!.shown).toBe(1);
+  });
+
+  it("frames the host and all arriving active pieces inside the viewport from step entry through settled on wide assemblies", () => {
+    // Wide dock with two wings waiting on opposite sides plus a flipping frame — mimics Quest 3 wings & Headphone bolt+knob entry framing.
+    const { plan, bodies } = planOf(
+      [
+        { name: "frame", process: "print", box: [[-70, -50, 0], [70, 50, 40]] },
+        { name: "left wing", process: "print", box: [[-160, -40, 0], [-70, 40, 50]] },
+        { name: "right wing", process: "print", box: [[70, -40, 0], [160, 40, 50]] },
+        { name: "shoe", process: "buy", box: [[-15, -15, -10], [15, 15, 0]] },
+      ],
+      [
+        { moves: [[{ solids: [3], from: [0, 0, -40] }]], up: [0, 0, -1] },
+        { moves: [[{ solids: [1], from: [0, 0, 70] }], [{ solids: [2], from: [0, 0, 70] }]] },
+      ],
+    );
+    const line = timelineOf(plan, bodies, ROOM);
+    const wingsStep = line.chapters.at(-1)!;
+    const squareFrame: Frame = { aspect: 656 / 660, fov: 20, foot: Math.min(0.36, 150 / 660), head: 0.05 };
+    const project = (t: number, snap: boolean, p: V3): [number, number] => {
+      const eye = eyeFor(line.shotAt(t, snap).shots, squareFrame);
+      const [back, tall] = [unit(minus(eye.from, eye.to)), Math.tan((squareFrame.fov * Math.PI) / 360)];
+      const right = unit([-back[1], back[0], 0]);
+      const up: V3 = [back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0]];
+      const d = minus(p, eye.from), far = -dot(d, back);
+      return [dot(d, right) / (far * tall * squareFrame.aspect), dot(d, up) / (far * tall)];
+    };
+    for (const [dt, snap] of [[0.001, true], [0.5, false], [1.2, false], [wingsStep.end - wingsStep.start - 0.05, false]] as const) {
+      const t = wingsStep.start + dt;
+      const pic = line.at(t);
+      for (const idx of [0, 1, 2]) {
+        for (const pt of bodies[idx]!.points) {
+          const [x, y] = project(t, snap, moved(pic.bodies[idx]!.pose, pt));
+          expect(Math.abs(x), `body ${idx} x at dt=${dt}`).toBeLessThan(0.95);
+          expect(y, `body ${idx} top at dt=${dt}`).toBeLessThan(0.95);
+          expect(y, `body ${idx} bottom at dt=${dt}`).toBeGreaterThan(2 * squareFrame.foot - 1 - 0.05);
+        }
+      }
+    }
+  });
+
+  it("keeps Gather 100% opaque at its paused settled moment while clearing bench parts before the installed host appears", () => {
+    const { plan, bodies } = planOf(
+      [
+        { name: "mount", process: "print", box: [[-20, -15, -6], [30, 15, 16]] },
+        { name: "desk", process: "buy", box: [[-60, -35, 0], [20, 35, 28]] },
+        { name: "headset", process: "buy", box: [[10, -70, -100], [50, 70, 20]] },
+      ],
+      [
+        { moves: [[{ solids: [0], from: [50, 0, -4] }]], installed: true },
+        { moves: [[{ solids: [2], from: [0, 0, 28], aside: [85, 0, 0] }]], installed: true },
+      ],
+    );
+    plan.host = {
+      kind: "desk",
+      solids: [1],
+      dAxis: 0,
+      sAxis: 1,
+      frontSign: 1,
+      outward: [1, 0, 0],
+      sMin: -35,
+      sMax: 35,
+      dBack: -60,
+      dFront: 20,
+      dFar: -660,
+      zMin: 0,
+      zMax: 28,
+      widthMm: 1400,
+      depthMm: 680,
+      floorDropMm: 740,
+      profile: [[-660, 0], [0, 0], [20, 28], [-660, 28]],
+      cutProfile: [[-60, 0], [0, 0], [20, 28], [-60, 28]],
+      color: "#c8924a",
+    };
+    const line = timelineOf(plan, bodies, ROOM);
+    const gather = line.chapters.find((c) => c.kind === "gather")!;
+    const install = line.chapters.find((c) => c.step?.installed)!;
+    // Paused stepping lands at gather.settled with gathered parts 100% visible (not faded to 10%).
+    expect(gather.settled).toBeDefined();
+    expect(gather.settled!).toBeLessThan(gather.end - 0.25);
+    const pausedPic = line.at(gather.settled!);
+    expect(pausedPic.installed).toBeFalsy();
+    expect(pausedPic.bodies[2]!.shown).toBeCloseTo(1, 3);
+    // At the exact start of the installed step, waiting headset is already completely hidden (zero desk overlap).
+    const installStartPic = line.at(install.start);
+    expect(installStartPic.installed).toBe(true);
+    expect(installStartPic.bodies[2]!.shown).toBe(0);
+  });
 });
 
 /** Whether two poses differ by a slide or a turn along one line, as a part on its way into its place does. */

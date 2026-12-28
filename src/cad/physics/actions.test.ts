@@ -1,6 +1,6 @@
 import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import { beforeAll, describe, expect, it } from "vitest";
-import { amountOf, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, whatItShows, withAmount, workedOutTrials } from "./actions";
+import { amountOf, friendlyLabel, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, summarizeExcludedLabels, whatItShows, withAmount, workedOutTrials } from "./actions";
 import { block, car, G, joint, MU, pieces, roller, scene, trial } from "./blocks.testing";
 import { handleOf } from "./handle";
 import { createPhysicsSim } from "./sim";
@@ -347,9 +347,61 @@ describe("the actions a part is given", () => {
     const lid = trial("drive", "lid", { targetDeg: -90, slider: { label: "How far", min: 0, max: 110 } });
     expect([sliderOf(lid)!.value, amountOf(withAmount(lid, 40)).value]).toEqual([90, -40]);
     expect([sayNumber(11.2, "deg"), sayNumber(-0.2, "deg"), sayNumber(0.71, "mps"), sayNumber(2.71, "turns"), sayNumber(900, "degps"), sayNumber(0.45, "N"), sayNumber(1240, "mm"), sayNumber(0.05, "Nm")]).toEqual(["11°", "0°", "0.7 m/s", "2.7", "2.5 turns/s", "0.45 N", "1.24 m", "50 N·mm"]);
-    // Read as it changes, it keeps its unit and its decimals.
+    // Read as it changes, it keeps its unit and its decimals, while exact integers with no unit avoid trailing .00 clutter.
     const read = (value: number, unit: Reading["unit"]) => sayReading({ id: "", label: "", measure: "speed", value, unit });
     expect([read(0, "N"), read(14.26, "N"), read(0, "mps"), read(0.147, "mps"), read(1240.4, "mm"), read(0.0532, "Nm"), read(11.2, "deg"), read(-0.01, "turns")]).toEqual(["0.0 N", "14.3 N", "0.00 m/s", "0.15 m/s", "1240.4 mm", "0.053 N·m", "11°", "0.0"]);
+    expect([read(1, ""), read(0, ""), read(-0, ""), read(12, ""), read(0.95, ""), read(0, "m"), read(5.5, "°")]).toEqual(["1", "0", "0", "12", "0.95", "0.00 m", "5.50°"]);
+  });
+
+  it("skips auto-generated trials when sim.js is active, cleans up raw joint identifiers, and deduplicates excluded hardware", () => {
+    const drone = scene(
+      [block("quad", [120, 120, 30], [0, 0, 20], 500), block("prop_rr", [40, 10, 4], [50, -50, 36], 4, { parentId: "quad", restPos: [50, -50, 36] })],
+      { joints: [joint("spin_rr", "prop_rr", "quad", [50, -50, 36], { axis: [0, 0, 1] })] },
+    );
+    expect(workedOutTrials({ ...drone, script: { name: "sim.js", source: "" } })).toEqual([]);
+    expect(workedOutTrials(drone).map((t) => t.name)).toContain("Spin prop rr");
+    expect(whatItShows({ ...drone, script: { name: "sim.js", source: "" } })).toBe("How it moves in a live simulation. Use the controls below, drag a movable part, or click one to hold and position it.");
+
+    const mechanisms = scene(
+      [
+        block("case", [80, 60, 40], [0, 0, 20], 200, { fixed: true }),
+        block("lid", [80, 60, 4], [0, 0, 42], 20, { parentId: "case", restPos: [0, 30, 42] }),
+        block("drawer", [40, 40, 10], [80, 0, 20], 30, { parentId: "case", restPos: [80, 0, 20] }),
+      ],
+      {
+        joints: [
+          joint("lid_hinge", "lid", "case", [0, 30, 42], { axis: [-1, 0, 0], range: [0, 90] }),
+          joint("slide_drawer", "drawer", "case", [80, 0, 20], { kind: "slide", axis: [1, 0, 0], range: [0, 30] }),
+        ],
+      },
+    );
+    expect(workedOutTrials(mechanisms).map((t) => t.name)).toEqual(["Turn lid hinge", "Slide drawer"]);
+    expect([friendlyLabel("spin_rr"), friendlyLabel("frontDoor"), friendlyLabel("small gear")]).toEqual(["spin rr", "front door", "small gear"]);
+    expect(summarizeExcludedLabels(["M3×8 motor screw", "M3×8 motor screw", "M3×8 motor screw", "Elastic hammock", "M3×8 motor screw"])).toBe("M3×8 motor screw ×4, Elastic hammock");
+  });
+
+  it("defaults trials without an explicit spawnPose to the scene's default spawn pose so overlap depths match", () => {
+    const base = block("base", [40, 40, 20], [0, 0, 10], 100, { fixed: true });
+    // At CAD rest: overlaps base top (z=20) by 4 mm (z=16..36). At default pose (+2 mm Z): overlaps by 2 mm.
+    const top = block("top", [20, 20, 20], [0, 0, 26], 40);
+    const sc = scene([base, top], {
+      spawnPoses: [{ id: "seated", name: "Seated", default: true, poses: { top: { offsetMm: [0, 0, 2], rotDeg: [0, 0, 0] } } }],
+    });
+    const sim = createPhysicsSim(mj, sc);
+    try {
+      expect(sim.posePenetrations.cad![0]!.penetrationMm).toBeCloseTo(4, 1);
+      expect(sim.initialPenetrations[0]!.penetrationMm).toBeCloseTo(2, 1);
+
+      const defaultRep = sim.runTrial(trial("bump", "top", { forceN: 0.5 }));
+      expect(defaultRep.initialPenetrations).toEqual(sim.initialPenetrations);
+      expect(defaultRep.notes.join(" ")).toContain(`${sim.initialPenetrations[0]!.penetrationMm} mm`);
+
+      const cadRep = sim.runTrial(trial("bump", "top", { forceN: 0.5, spawnPose: "cad" }));
+      expect(cadRep.initialPenetrations).toEqual(sim.posePenetrations.cad);
+      expect(cadRep.notes.join(" ")).toContain(`${sim.posePenetrations.cad![0]!.penetrationMm} mm`);
+    } finally {
+      sim.close();
+    }
   });
 });
 

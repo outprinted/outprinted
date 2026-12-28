@@ -4,10 +4,10 @@ import { Button } from "@platform/ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@platform/ui/collapsible.tsx";
 import { SwitchRow } from "@platform/ui/switch.tsx";
 import { cn } from "@platform/ui/utils.ts";
-import { jointSaid, sayNumber, sliderOf, whatItShows } from "../../../cad/physics/actions";
+import { friendlyLabel, jointSaid, sayNumber, sliderOf, summarizeExcludedLabels, whatItShows } from "../../../cad/physics/actions";
 import type { CompiledPhysicsScene, DeclaredJoint, DeclaredTrial, SimControl } from "../../../cad/physics/types";
 import { TabPanel } from "../tabs/TabPanel";
-import { formatScriptControlValue, type Outcome, type Physics, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
+import { formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
 
 /** Beside the stage of Try it: what can be done to the part and how it comes out, and the numbers it stands on in a fold. */
 export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean }) {
@@ -15,6 +15,8 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
   const scriptControls = useScriptControls(physics.live);
   const scriptError = useLive(physics.live, (now) => now?.scriptError ?? null);
   const teleported = useLive(physics.live, (now) => !!now?.teleported);
+  const stepped = useLive(physics.live, (now) => (now?.simTimeS ?? 0) > 0);
+  const activeWithOverlap = physics.playing || stepped;
   return (
     <TabPanel label="Try it" phone={phone} className={cn("gap-4 p-4", phone && "max-h-[36%]")}>
       <p className="text-muted-foreground">{scene ? whatItShows(scene) : "How the part moves, falls and holds in use."}</p>
@@ -43,13 +45,17 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
               </li>
             ))}
           </ul>
-          <p className="text-muted-foreground">They would be forced apart, so it is not played until that is put right.</p>
+          <p className="text-muted-foreground">
+            {activeWithOverlap
+              ? "Parts overlap at rest, so contact forces may cause them to bounce or diverge until that is fixed."
+              : "Paused at start because overlapping parts can bounce or diverge when played."}
+          </p>
           <Button size="sm" variant="destructive" className="w-fit" onClick={physics.fixOverlap}>
             Ask to fix it
           </Button>
         </div>
       )}
-      {scriptControls.length > 0 && <ScriptControls controls={scriptControls} disabled={physics.loading} onInput={physics.setScriptInput} />}
+      {scriptControls.length > 0 && <ScriptControls controls={scriptControls} disabled={physics.loading} resetSeq={physics.resetSeq} onInput={physics.setScriptInput} />}
       {!!scene?.trials.length && (
         <ul className="-mx-2 flex flex-col" aria-label="Actions">
           {scene.trials.map((t) => (
@@ -63,7 +69,7 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
 }
 
 /** Interactive buttons and sliders registered by a project's `sim.js` (`w.control`). */
-function ScriptControls({ controls, disabled, onInput }: { controls: readonly SimControl[]; disabled: boolean; onInput: (id: string, value: number | boolean) => void }) {
+function ScriptControls({ controls, disabled, resetSeq, onInput }: { controls: readonly SimControl[]; disabled: boolean; resetSeq: number; onInput: (id: string, value: number | boolean) => void }) {
   const buttons = controls.filter((c): c is Extract<SimControl, { kind: "button" }> => c.kind === "button");
   const sliders = controls.filter((c): c is Extract<SimControl, { kind: "slider" }> => c.kind === "slider");
   return (
@@ -86,33 +92,68 @@ function ScriptControls({ controls, disabled, onInput }: { controls: readonly Si
       )}
       {sliders.length > 0 && (
         <div className="flex flex-col gap-2">
-          {sliders.map((c) => {
-            const step = scriptControlStep(c.min, c.max, c.step);
-            const shown = formatScriptControlValue(c.value, step, c.unit);
-            return (
-              <label key={c.id} className="flex flex-col gap-1">
-                <span className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium">{c.label}</span>
-                  <span className="shrink-0 text-muted-foreground tabular-nums">{shown}</span>
-                </span>
-                <input
-                  type="range"
-                  aria-label={c.label}
-                  aria-valuetext={shown}
-                  min={c.min}
-                  max={c.max}
-                  step={step}
-                  value={c.value}
-                  disabled={disabled}
-                  onChange={(e) => onInput(c.id, Number(e.currentTarget.value))}
-                  className="w-full cursor-pointer pointer-coarse:h-control"
-                />
-              </label>
-            );
-          })}
+          {sliders.map((c) => (
+            <ScriptSlider key={c.id} control={c} disabled={disabled} resetSeq={resetSeq} onInput={onInput} />
+          ))}
         </div>
       )}
     </section>
+  );
+}
+
+/** Range slider backed by local optimistic state so worker round-trips and off-grid defaults never snap user/programmatic updates back. */
+function ScriptSlider({
+  control: c,
+  disabled,
+  resetSeq,
+  onInput,
+}: {
+  control: Extract<SimControl, { kind: "slider" }>;
+  disabled: boolean;
+  resetSeq: number;
+  onInput: (id: string, value: number | boolean) => void;
+}) {
+  const [pending, setPending] = useState<number | null>(null);
+  const lastSent = useRef<number | null>(null);
+  useEffect(() => {
+    lastSent.current = null;
+    setPending(null);
+  }, [resetSeq]);
+  useEffect(() => {
+    if (lastSent.current !== null && Math.abs(c.value - lastSent.current) < 1e-6) {
+      lastSent.current = null;
+      setPending(null);
+    }
+  }, [c.value]);
+  const value = pending ?? c.value;
+  const step = scriptControlStep(c.min, c.max, c.step);
+  const inputStep = scriptControlInputStep(c.min, c.max, step, value);
+  const shown = formatScriptControlValue(value, step, c.unit);
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="flex items-center justify-between gap-2">
+        <span className="truncate font-medium">{c.label}</span>
+        <span className="shrink-0 text-muted-foreground tabular-nums">{shown}</span>
+      </span>
+      <input
+        type="range"
+        aria-label={c.label}
+        aria-valuetext={shown}
+        min={c.min}
+        max={c.max}
+        step={inputStep}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = Number(e.currentTarget.value);
+          if (!Number.isFinite(next)) return;
+          lastSent.current = next;
+          setPending(Math.abs(next - c.value) < 1e-6 ? null : next);
+          onInput(c.id, next);
+        }}
+        className="w-full cursor-pointer pointer-coarse:h-control"
+      />
+    </label>
   );
 }
 
@@ -166,7 +207,7 @@ function Details({ physics, scene }: { physics: Physics; scene: CompiledPhysicsS
         {scene.joints.length > 0 && (
           <Group title="Joints">
             {scene.joints.map((j) => (
-              <Row key={j.id} label={j.label}>
+              <Row key={j.id} label={friendlyLabel(j.label)}>
                 <JointNow physics={physics} of={j} />
               </Row>
             ))}
@@ -174,9 +215,12 @@ function Details({ physics, scene }: { physics: Physics; scene: CompiledPhysicsS
         )}
         <Group title="Weight of each part">
           {scene.bodies.map((b) => (
-            <Row key={b.id} label={b.label} note={[b.collisionExcludedLabels?.length ? `nothing touches ${b.collisionExcludedLabels.join(", ")}` : "", b.hulls.length ? `its shape in ${b.hulls.length} pieces` : ""].filter(Boolean).join(", ")}>
-              {b.fixed ? "Fixed" : <MassInput label={b.label} value={physics.massOverrides[b.id] ?? b.massG} onCommit={(g) => physics.setMass(b.id, g)} />}
-            </Row>
+            <BodyWeightRow
+              key={b.id}
+              body={b}
+              massG={physics.massOverrides[b.id] ?? b.massG}
+              onCommit={(g) => physics.setMass(b.id, g)}
+            />
           ))}
           <p className="text-meta text-muted-foreground">Weighed one? Put its weight in, and all is worked out again with it.</p>
         </Group>
@@ -202,7 +246,7 @@ const Group = ({ title, children }: { title: string; children: ReactNode }) => (
 );
 
 const Row = ({ label, note, children }: { label: string; note?: string; children: ReactNode }) => (
-  <div className="flex items-center justify-between gap-3">
+  <div className={cn("flex justify-between gap-3", note ? "items-start" : "items-center")}>
     <span className="min-w-0">
       <span className="block truncate text-muted-foreground">{label}</span>
       {note && <span className="block text-dim text-meta">{note}</span>}
@@ -210,6 +254,59 @@ const Row = ({ label, note, children }: { label: string; note?: string; children
     <span className="shrink-0 tabular-nums">{children}</span>
   </div>
 );
+
+/** Collapse long non-colliding hardware lists (>4 unique items) behind a toggle so the weight input stays right beside the body name. */
+function BodyWeightRow({
+  body: b,
+  massG,
+  onCommit,
+}: {
+  body: CompiledPhysicsScene["bodies"][number];
+  massG: number;
+  onCommit: (g: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const rawExcluded = b.collisionExcludedLabels ?? [];
+  const uniqueCount = rawExcluded.length ? new Set(rawExcluded.map((s) => s.trim()).filter(Boolean)).size : 0;
+  const excludedText = rawExcluded.length ? summarizeExcludedLabels(rawExcluded) : "";
+  const pieces = b.hulls.length ? `its shape in ${b.hulls.length} ${b.hulls.length === 1 ? "piece" : "pieces"}` : "";
+  const longExcluded = uniqueCount > 4;
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0 pt-0.5">
+          <span className="block truncate text-muted-foreground">{b.label}</span>
+          {!longExcluded && (excludedText || pieces) && (
+            <span className="block text-dim text-meta">
+              {[excludedText ? `mass kept, non-colliding: ${excludedText}` : "", pieces].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          {longExcluded && (
+            <span className="flex flex-wrap items-center gap-x-1.5 text-dim text-meta">
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-0.5 text-left text-muted-foreground hover:text-foreground"
+              >
+                <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")} />
+                {uniqueCount} hardware items (mass kept, non-colliding)
+              </button>
+              {pieces && <span>· {pieces}</span>}
+            </span>
+          )}
+        </span>
+        <span className="shrink-0 tabular-nums">
+          {b.fixed ? "Fixed" : <MassInput label={b.label} value={massG} onCommit={onCommit} />}
+        </span>
+      </div>
+      {longExcluded && expanded && (
+        <p className="rounded-md bg-surface-2 px-2 py-1.5 text-dim text-meta leading-relaxed">{excludedText}</p>
+      )}
+    </div>
+  );
+}
 
 /** The scene as it is this moment, in tenths, which is as fast as it can be read. */
 function Now({ physics }: { physics: Physics }) {

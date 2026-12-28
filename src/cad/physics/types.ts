@@ -5,6 +5,8 @@
  * compiled to SI units (m, kg, rad) inside the MJCF compiler.
  */
 
+import type { FlexBandSpec } from "../flex";
+import type { MountedHost } from "../host";
 import type { Laid } from "./layout";
 
 export type Vec3 = [number, number, number];
@@ -426,6 +428,10 @@ export interface CompiledPhysicsScene {
   laid: Laid;
   /** What it hangs on in `wall`; elsewhere the wall behind it, where the place has one it can get to. */
   wall?: Wall;
+  /** Stationary mounting surface (`have=True, fixed=True` desk/table/workbench/shelf) extended seamlessly across Try it. */
+  host?: MountedHost;
+  /** Pinned-end flexible child solids whose visual mesh bends smoothly with live MuJoCo slide deflection. */
+  flexBands?: FlexBandSpec[];
   readouts: DeclaredReadout[];
   mjcf: string;
   warnings: string[];

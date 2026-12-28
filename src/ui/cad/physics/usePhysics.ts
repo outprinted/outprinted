@@ -49,6 +49,17 @@ export function useScriptControls(live: Live): SimControl[] {
   return useMemo(() => (raw ? (JSON.parse(raw) as SimControl[]) : EMPTY_CONTROLS), [raw]);
 }
 
+/** Count of decimal places needed to represent `v` cleanly (0..3). */
+function decimalPlaces(v: number): number {
+  const a = Math.abs(v);
+  if (!Number.isFinite(a) || a === 0) return 0;
+  for (let d = 0; d <= 3; d++) {
+    const scaled = a * 10 ** d;
+    if (Math.abs(scaled - Math.round(scaled)) < 1e-6) return d;
+  }
+  return 3;
+}
+
 /** Range step for a `sim.js` slider: declared step, or ~40 increments across its span. */
 export function scriptControlStep(min: number, max: number, step?: number): number {
   if (step && step > 0) return step;
@@ -56,9 +67,31 @@ export function scriptControlStep(min: number, max: number, step?: number): numb
   return span > 0 ? 10 ** Math.floor(Math.log10(span / 40)) : 1;
 }
 
-/** Formatted slider value + optional unit with fixed precision for its step so digits do not jump width. */
+/**
+ * HTML `<input type="range">` step attribute: keeps `step` when `value` sits on
+ * `min + k * step`, or refines to a finer decimal step / `"any"` when the value
+ * falls between steps so the browser does not snap `input.value` away from the
+ * displayed value and fight React / programmatic updates.
+ */
+export function scriptControlInputStep(min: number, max: number, step: number, value: number): number | "any" {
+  if (!(step > 0) || !Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max)) return step;
+  const offset = value - min;
+  const k = offset / step;
+  if (Math.abs(k - Math.round(k)) < 1e-6) return step;
+  for (let d = Math.max(1, decimalPlaces(step)); d <= 4; d++) {
+    const fine = Number((10 ** -d).toFixed(d));
+    if (fine >= step) continue;
+    const fk = offset / fine;
+    if (Math.abs(fk - Math.round(fk)) < 1e-6) return fine;
+  }
+  return "any";
+}
+
+/** Formatted slider value + optional unit with fixed precision for its step and value so digits do not jump width or lose precision. */
 export function formatScriptControlValue(value: number, step: number, unit?: string): string {
-  const decimals = step >= 1 ? 0 : Math.min(3, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
+  const stepDec = step >= 1 ? 0 : decimalPlaces(step);
+  const extra = Math.abs(value - Number(value.toFixed(stepDec))) >= 5e-4 ? decimalPlaces(Math.abs(value - Math.trunc(value))) : 0;
+  const decimals = Math.min(3, Math.max(stepDec, extra));
   const num = value.toFixed(decimals).replace(/^-(0(\.0+)?)$/, "$1");
   if (!unit) return num;
   return `${num}${unit === "°" || unit === "%" ? "" : " "}${unit}`;
@@ -118,6 +151,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
   const [doing, setDoing] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [amounts, setAmounts] = useState<Record<string, number>>({});
+  const [resetSeq, setResetSeq] = useState(0);
 
   const live = useMemo(makeLive, []);
   const workers = useRef<{ play: Worker; checks?: Worker; mounting: AbortController } | null>(null);
@@ -133,8 +167,13 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
   const buildIdRef = useRef("");
   const lastHit = useRef(0);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const now = useRef({ playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open });
-  now.current = { playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open };
+  const now = useRef({ playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open, held });
+  now.current = { playing, slow, scene, posePenetrations, activePoseId, showCollisions, amounts, open, held };
+
+  const updatePlaying = useCallback((next: boolean) => {
+    now.current.playing = next;
+    setPlaying(next);
+  }, []);
 
   const clearWatchdog = useCallback(() => {
     if (watchdogRef.current !== null) {
@@ -162,7 +201,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
         watchdogRef.current = null;
         if (buildIdRef.current !== buildId) return;
         stop();
-        setPlaying(false);
+        updatePlaying(false);
         setLoading(false);
         setError("The simulation script timed out and was stopped.");
       }, SCRIPT_WATCHDOG_MS);
@@ -226,18 +265,18 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     [live, viewport],
   );
 
-  /** Parts that start inside each other would fly apart: they are shown, and not played. */
+  /** Parts that start inside each other can bounce or diverge: show the overlap and pause before stepping. */
   const showOverlap = useCallback(
     (pens: InitialPenetration[]) => {
       setPenetrations(pens);
       viewport.current?.setPhysicsPenetrations(pens);
       if (!pens.length) return false;
-      setPlaying(false);
+      updatePlaying(false);
       setShowCollisions(true);
       viewport.current?.setPhysicsCollisions(true);
       return true;
     },
-    [viewport],
+    [viewport, updatePlaying],
   );
 
   const start = useCallback(
@@ -311,11 +350,12 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
           // The solver and the picture are made at once, and whichever is done first waits for the other.
           void mounted.then((drawn) => {
             if (!drawn || mounting.signal.aborted) return;
-            readyRef.current = true;
             setPosePenetrations(msg.posePenetrations);
-            viewport.current?.setPhysicsCollisions(now.current.showCollisions);
+            const overlapped = showOverlap(msg.initialPenetrations);
+            if (!overlapped) updatePlaying(keep?.playing ?? true);
+            viewport.current?.setPhysicsCollisions(overlapped || now.current.showCollisions);
             show(msg.snapshot);
-            if (!showOverlap(msg.initialPenetrations)) setPlaying(keep?.playing ?? true);
+            readyRef.current = true;
             setLoading(false);
             check();
           });
@@ -323,7 +363,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       }, keep?.poseId);
       workers.current = { play, mounting };
     },
-    [stop, clearWatchdog, armWatchdog, viewport, show, showOverlap],
+    [stop, clearWatchdog, armWatchdog, viewport, show, showOverlap, updatePlaying],
   );
 
   // The scene of the build on screen, whenever that is another.
@@ -337,15 +377,17 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     setMassOverrides({});
     setAmounts({});
     setOpen(null);
+    setResetSeq((n) => n + 1);
 
     fetch(`/api/session/${encodeURIComponent(sessionId)}/physics`)
-      .then((r) => r.json() as Promise<{ ok: boolean; scene?: CompiledPhysicsScene; initialPenetrations?: InitialPenetration[]; error?: string }>)
+      .then((r) => r.json() as Promise<{ ok: boolean; scene?: CompiledPhysicsScene; initialPenetrations?: InitialPenetration[]; posePenetrations?: Record<string, InitialPenetration[]>; error?: string }>)
       .then((data) => {
         if (cancelled) return;
         if (!data.ok || !data.scene) throw new Error(data.error ?? "This part could not be made ready to try.");
         setBaseScene(data.scene);
         setScene(data.scene);
         setPenetrations(data.initialPenetrations ?? []);
+        if (data.posePenetrations) setPosePenetrations(data.posePenetrations);
         start(data.scene, data.initialPenetrations ?? []);
       })
       .catch((e) => {
@@ -389,18 +431,19 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       if (!sc || !readyRef.current) return;
       setError(null);
       letGo();
-      const pose = trial.spawnPose ?? "cad";
+      const defaultPoseId = sc.spawnPoses.find((p) => p.default)?.id ?? "cad";
+      const pose = trial.spawnPose ?? defaultPoseId;
       const poseId = sc.spawnPoses.find((p) => p.id === pose || p.name.toLowerCase() === pose.toLowerCase())?.id ?? pose;
       if (showOverlap(now.current.posePenetrations[poseId] ?? [])) {
         post({ type: "reset", poseId });
         return;
       }
       setOpen(trial.slider ? trial.id : null);
-      setPlaying(true);
+      updatePlaying(true);
       sound("click", 0.4);
       post({ type: "act", trial: amount === undefined ? trial : withAmount(trial, amount) });
     },
-    [post, letGo, showOverlap],
+    [post, letGo, showOverlap, updatePlaying],
   );
 
   /** The slider of `trial` moved to `amount`: a surface leans with it, and anything else is done again once it is let go of. */
@@ -409,13 +452,13 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       setAmounts((had) => ({ ...had, [trial.id]: amount }));
       const leaning = trial.action === "tilt" && now.current.open === trial.id && leansRef.current;
       if (leaning) {
-        setPlaying(true);
+        updatePlaying(true);
         post({ type: "leanTo", deg: amount });
       } else if (done) act(trial, amount);
       // What the program expects of it is of the amount it sets itself.
       if (done) workers.current?.checks?.postMessage({ type: "check", buildId: buildIdRef.current, trial: { ...withAmount(trial, amount), id: setTo(trial, amount), expect: null } } satisfies PhysicsWorkerIn);
     },
-    [act, post],
+    [act, post, updatePlaying],
   );
 
   /** All back where it starts: the parts, the surface, the sliders. */
@@ -425,19 +468,23 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       setError(null);
       setOpen(null);
       setAmounts({});
-      if (poseId !== undefined && !showOverlap(now.current.posePenetrations[poseId] ?? [])) setPlaying(true);
+      setResetSeq((n) => n + 1);
+      const targetPose = poseId ?? now.current.activePoseId;
+      const overlapped = showOverlap(now.current.posePenetrations[targetPose] ?? []);
+      if (!overlapped && poseId !== undefined) updatePlaying(true);
       post({ type: "reset", ...(poseId === undefined ? {} : { poseId }) });
     },
-    [post, letGo, showOverlap],
+    [post, letGo, showOverlap, updatePlaying],
   );
 
   const setScriptInput = useCallback(
     (id: string, value: number | boolean) => {
       if (!readyRef.current) return;
-      setPlaying(true);
+      if (value === true) letGo();
+      updatePlaying(true);
       post({ type: "scriptInput", id, value });
     },
-    [post],
+    [post, letGo, updatePlaying],
   );
 
   const toggleCollisions = useCallback(() => {
@@ -456,14 +503,14 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       onStart: (bodyId: string, label: string, pointMm: Vec3) => {
         setHeld(null);
         setGrabbing(label);
-        setPlaying(true);
+        updatePlaying(true);
         post({ type: "grab", bodyId, pointMm });
       },
       onHold: (bodyId: string, label: string) => {
         setHeld({ bodyId, label });
         setGrabbing(label);
         setGrabMode("free6dof");
-        setPlaying(true);
+        updatePlaying(true);
         post({ type: "hold", bodyId, liftMm: 3 });
       },
       onMove: (targetMm: Vec3) => post({ type: "moveGrab", targetMm }),
@@ -471,11 +518,13 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       onLevel: () => post({ type: "levelGrab" }),
       onSyncTarget: () => post({ type: "syncGrabTarget" }),
       onEnd: () => {
+        const wasHeld = now.current.held !== null;
         letGo();
+        if (wasHeld && !now.current.playing) updatePlaying(true);
         post({ type: "releaseGrab" });
       },
     }),
-    [post, letGo],
+    [post, letGo, updatePlaying],
   );
 
   /** A body weighed on a scale: the scene is made again with it, from the same start and in the same view. */
@@ -487,6 +536,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
       letGo();
       setReports({});
       setOpen(null);
+      setResetSeq((n) => n + 1);
       const weighed = applyMassOverrides(baseScene, next);
       setScene(weighed);
       start(weighed, now.current.posePenetrations[now.current.activePoseId] ?? [], { poseId: now.current.activePoseId, playing: now.current.playing });
@@ -512,7 +562,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
 
   const amount = (trial: DeclaredTrial) => amounts[trial.id] ?? sliderOf(trial)?.value ?? 0;
 
-  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, setScriptInput, fixOverlap, about };
+  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying: updatePlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, resetSeq, setScriptInput, fixOverlap, about };
 }
 
 /** `Omit` that keeps a union apart, so each message is held to its own fields. */

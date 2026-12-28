@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { MountedHost } from "../../../cad/host";
 import { colorLight } from "../../../cad/mesh/triangles";
 import { IDENTITY } from "../../../cad/moves";
 import type { SectionPlane } from "../../../cad/section";
@@ -72,13 +73,17 @@ const during = (t: number, [from, to]: readonly [number, number]) => smooth(Math
 /** What lights and moves every point alike, whichever mesh it is in. While the part moves into its state (`COMES`), each solid has a row of `uMoves`, its move back from there. */
 const SHARED = `
   attribute float piece;
+  attribute float hostMark;
   uniform float uLit;
   uniform float uLight;
   uniform float uPast[${PIECES}];
   uniform vec3 uOff;
+  uniform vec4 uHostFade;
   varying float vDim;
   varying float vLit;
   varying float vPast;
+  varying float vHostMask;
+  varying float vHostAlong;
   #ifdef COMES
     attribute float solid;
     uniform sampler2D uMoves;
@@ -95,7 +100,11 @@ const SHARED = `
     vDim = (1.0 - mine) * uLight;
     int of = int(piece + 0.5);
     vPast = of < ${PIECES} ? uPast[of] : 0.0;
-    return come(at) + uOff;
+    vec3 baseAt = come(at);
+    vHostMask = abs(uHostFade.w) > 0.5 ? hostMark : 0.0;
+    float hd = uHostFade.x < 0.5 ? baseAt.x : baseAt.y;
+    vHostAlong = (uHostFade.y - hd) * uHostFade.w;
+    return baseAt + uOff;
   }
 `;
 
@@ -104,12 +113,23 @@ const LIT = `
   uniform vec3 uBehind;
   uniform vec3 uDanger;
   uniform float uStudied;
+  uniform vec4 uHostFade;
   varying float vDim;
   varying float vLit;
   varying float vPast;
+  varying float vHostMask;
+  varying float vHostAlong;
+  float hostFade() {
+    return mix(1.0, 1.0 - smoothstep(0.0, uHostFade.z, vHostAlong), vHostMask);
+  }
   vec3 colored(vec3 own, vec3 study) { return mix(own, study, uStudied); }
-  vec3 reddened(vec3 c) { return mix(c, uDanger, vPast * uStudied); }
-  vec3 lit(vec3 c) { return mix(mix(c, uBehind, 0.62 * vDim), vec3(1.0), 0.16 * vLit); }
+  vec3 reddened(vec3 c) { return mix(c, uDanger, vPast * uStudied * mix(1.0, 0.22, vDim)); }
+  vec3 lit(vec3 c) {
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 calm = mix(c, vec3(luma), 0.78 * vDim * uStudied);
+    float pull = mix(0.72, 0.70, vPast) * vDim * uStudied;
+    return mix(mix(calm, uBehind, pull), vec3(1.0), 0.14 * vLit * uStudied);
+  }
 `;
 
 /** `uGoes` is the half in front, of which only what is before the plane is drawn; the other meshes have nothing there. */
@@ -138,20 +158,62 @@ const SURFACE = {
     ${LIT}
     uniform float uAlpha;
     uniform float uGoes;
+    uniform float uGhost;
+    uniform float uHostAlpha;
     varying vec3 vColor;
     varying vec3 vOwn;
     varying vec3 vNormal;
     varying float vBehind;
     void main() {
       if (uGoes > 0.5 && vBehind > 0.0) discard;
+      float hf = hostFade();
+      float fadeAlpha = max(uGoes, uHostAlpha);
+      // Discard fully faded host tail so it writes zero depth and never occludes geometry behind it; host meshes use FrontSide so interior walls stay culled.
+      if (fadeAlpha > 0.5 && hf < 0.01) discard;
       vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
       float facing = max(n.z, 0.0);
       float key = max(dot(n, normalize(vec3(-0.45, 0.75, 0.5))), 0.0);
-      vec3 c = colored(vOwn, vColor);
-      c = mix(c, vec3(dot(c, vec3(0.21, 0.72, 0.07))), 0.35 * uStudied);
-      c *= mix(0.22 + 0.4 * facing + 0.42 * key, 0.26 + 0.3 * facing + 0.2 * key, uStudied);
-      c = mix(c, uBehind, 0.4 * clamp(vBehind, 0.0, 1.0) * uStudied);
-      gl_FragColor = vec4(lit(c), uAlpha);
+      vec3 c = uGhost > 0.5 ? reddened(colored(vOwn, vColor)) : colored(vOwn, vColor);
+      float focusGhost = vLit * uGhost * uStudied;
+      c = mix(c, vec3(dot(c, vec3(0.21, 0.72, 0.07))), 0.35 * (1.0 - 0.85 * focusGhost) * uStudied);
+      float shade = mix(0.22 + 0.4 * facing + 0.42 * key, 0.26 + 0.3 * facing + 0.2 * key, uStudied);
+      shade = mix(shade, 0.50 + 0.34 * facing + 0.24 * key, focusGhost);
+      c *= shade;
+      c = mix(c, uBehind, 0.4 * clamp(vBehind, 0.0, 1.0) * uStudied * (1.0 - 0.8 * focusGhost));
+      float alpha = uAlpha;
+      if (uGhost > 0.5) {
+        alpha = clamp(mix(uAlpha, 0.88, focusGhost) * mix(1.0, 0.45, vDim * uStudied), 0.16, 0.92);
+      }
+      gl_FragColor = vec4(lit(c), fadeAlpha > 0.5 ? alpha * hf : alpha);
+      #include <colorspace_fragment>
+    }
+  `,
+};
+
+/** Shaded 3D vector arrow (shaft + cone arrowhead + contact ring) rendered cleanly on top of the section cut. */
+const ARROW = {
+  vertex: `
+    varying vec3 vNormal;
+    void main() {
+      vNormal = normalize(normalMatrix * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragment: `
+    uniform vec3 uColor;
+    uniform float uAlpha;
+    uniform float uStudied;
+    uniform float uShade;
+    varying vec3 vNormal;
+    void main() {
+      vec3 n = normalize(vNormal);
+      float facing = max(abs(n.z), 0.0);
+      float key = max(dot(n, normalize(vec3(-0.35, 0.72, 0.6))), 0.0);
+      float edge = clamp(1.0 - facing, 0.0, 1.0);
+      float rim = edge * edge;
+      vec3 shaded = uColor * (0.58 + 0.30 * facing + 0.28 * key) + vec3(0.18) * rim;
+      vec3 c = mix(uColor, shaded, uShade);
+      gl_FragColor = vec4(c, uAlpha * uStudied);
       #include <colorspace_fragment>
     }
   `,
@@ -190,33 +252,43 @@ const CUT = {
     attribute vec3 color;
     attribute vec3 own;
     attribute vec3 hatch;
+    uniform vec3 uToward;
     varying vec3 vColor;
     varying vec3 vOwn;
     varying float vAcross;
+    varying float vCutFacing;
     void main() {
       vColor = color;
       vOwn = own;
       vAcross = hatch.x * cos(hatch.z) + hatch.y * sin(hatch.z);
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(placed(position), 1.0);
+      vec3 mvPos = (modelViewMatrix * vec4(placed(position), 1.0)).xyz;
+      vec3 viewDir = projectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-mvPos);
+      vCutFacing = dot(normalize(normalMatrix * turned(uToward)), viewDir);
+      gl_Position = projectionMatrix * vec4(mvPos, 1.0);
     }
   `,
   fragment: `
     ${LIT}
     uniform float uUnit;
     uniform float uPx;
+    uniform float uHostAlpha;
     varying vec3 vColor;
     varying vec3 vOwn;
     varying float vAcross;
+    varying float vCutFacing;
     float line(float every, float px) {
       float off = abs(fract(vAcross / every) - 0.5) * every / px;
       return 1.0 - smoothstep(0.62 * uPx - 0.5, 0.62 * uPx + 0.5, off);
     }
     void main() {
+      float hf = hostFade();
+      if (uHostAlpha > 0.5 && (hf < 0.01 || vCutFacing < -0.02)) discard;
       float px = max(length(vec2(dFdx(vAcross), dFdy(vAcross))), 1e-6);
       float steps = log2(px * 11.0 * uPx / uUnit);
       float every = uUnit * exp2(floor(steps));
       float ink = max(line(2.0 * every, px), line(every, px) * (1.0 - smoothstep(0.0, 0.3, fract(steps))));
-      gl_FragColor = vec4(lit(reddened(colored(vOwn, vColor)) * mix(1.0, 0.5, ink)), 1.0);
+      vec3 col = lit(reddened(colored(vOwn, vColor)) * mix(1.0, 0.5, ink));
+      gl_FragColor = vec4(col, uHostAlpha > 0.5 ? hf : 1.0);
       #include <colorspace_fragment>
     }
   `,
@@ -251,7 +323,9 @@ const LINES = {
     uniform vec3 uInk;
     uniform float uAlpha;
     void main() {
-      gl_FragColor = vec4(mix(uInk, uBehind, 0.5 * vDim), uAlpha);
+      float hf = hostFade();
+      if (hf < 0.01) discard;
+      gl_FragColor = vec4(mix(uInk, uBehind, 0.55 * vDim * uStudied), uAlpha * mix(1.0, 0.55, vDim * uStudied) * hf);
       #include <colorspace_fragment>
     }
   `,
@@ -268,15 +342,31 @@ type Spot = { x: number; y: number };
 /** Where things are on the stage as a frame is drawn, px, for what lies over it. */
 export interface Placed {
   anchors: Array<{ key: string; at: Spot[] }>;
-  /** Where what the input fills has its surface, or the push its point; not there where the study draws neither. */
+  /** Where what the input fills has its surface, or the 3D push arrow its tail; not there where the study draws neither. */
   input: Spot[];
-  /** The way a push goes on the stage, one long where it lies along it. */
-  way: Spot | null;
   /** The cut's faces, each with the piece it is of, by its key: what a line to a name should not lie across. Empty while the view is off the cut. */
   faces: Array<{ key: string | null; loop: Spot[] }>;
   /** What the part takes up. */
   box: { left: number; right: number; top: number; bottom: number };
 }
+
+interface PushArrowRig {
+  root: THREE.Group;
+  arrow: THREE.Group;
+  shaft: THREE.Mesh;
+  head: THREE.Mesh;
+  shaftCasing: THREE.Mesh;
+  headCasing: THREE.Mesh;
+  ring: THREE.Group;
+  size: number;
+  center: THREE.Vector3;
+  at: THREE.Vector3;
+  way: THREE.Vector3;
+  tail: V3;
+}
+
+const ARROW_UP_Y = new THREE.Vector3(0, 1, 0);
+const ARROW_UP_Z = new THREE.Vector3(0, 0, 1);
 
 const linear = (hex: string): V3 => new THREE.Color(hex).toArray() as V3;
 
@@ -306,7 +396,7 @@ export class CutScene {
   /** The stage's own half size, device px, which ink is as wide on whatever it is. */
   private readonly half = new THREE.Vector2(1, 1);
   /** The outlines of the cut faces, which a part that is still whole has not. */
-  private outlines: THREE.Mesh | undefined;
+  private outlines: THREE.Mesh[] = [];
   private ground: THREE.LineBasicMaterial | undefined;
   private readonly made: Array<{ dispose(): void }> = [];
   private readonly met: THREE.Mesh[] = [];
@@ -314,6 +404,8 @@ export class CutScene {
   private readonly faces: Array<{ key: string | null; loop: V3[] }> = [];
   /** What the input fills, by rows on the plane, and how high it stands now. */
   private sheet: { rows: Row[]; at(row: Row, x: number): V3; level: { value: number }; sign: 1 | -1 } | null = null;
+  /** 3D force vector arrow for declared `study.input.push` loads. */
+  private pushArrow: PushArrowRig | null = null;
   private x: number;
   /** The half in front while it goes. */
   private front: { meshes: THREE.Mesh[]; off: THREE.Vector3; far: number; alphas: Array<{ value: unknown }>; all: number[] } | null = null;
@@ -325,7 +417,7 @@ export class CutScene {
   private opening: boolean;
 
   /** The part cut as `study` is about it, in the state that is of, whole at first where it is `opening`. */
-  static *of(built: BuildMesh, study: DeclaredStudy, { parts, motions }: Pick<Studies, "parts" | "motions">, opening: boolean): Work<CutScene> {
+  static *of(built: BuildMesh, study: DeclaredStudy, { parts, motions, host }: Pick<Studies, "parts" | "motions" | "host">, opening: boolean): Work<CutScene> {
     const { mesh, coming } = yield* posed(built, study, motions);
     let scene: CutScene | null = null;
     let done = false;
@@ -335,7 +427,7 @@ export class CutScene {
       yield;
       scene = new CutScene(study, boxes, opening);
       if (opening && coming) scene.come(coming, solids.runs.length);
-      yield* scene.cut(mesh, solids, boxes, parts);
+      yield* scene.cut(mesh, solids, boxes, parts, host);
       if (mesh !== built) {
         if (scene.front) scene.made.push(mesh.geometry);
         else mesh.geometry.dispose();
@@ -361,6 +453,7 @@ export class CutScene {
       uStudied: { value: opening ? 0 : 1 },
       uThin: { value: 1 },
       uPast: { value: Array.from({ length: PIECES }, () => 0) },
+      uHostFade: { value: new THREE.Vector4(0, 0, 1, 0) },
       uBehind: { value: token("--viewport", "#15171b") },
       uDanger: { value: token("--danger", "#ff6b6b") },
     };
@@ -369,13 +462,26 @@ export class CutScene {
     this.from = this.plane.axis === "z" ? [0, -0.001, 1] : this.on.toward;
   }
 
-  private *cut(mesh: BuildMesh, solids: Solids, boxes: readonly number[][], parts: readonly PartEntry[]): Work<void> {
+  private *cut(mesh: BuildMesh, baseSolids: Solids, boxes: readonly number[][], parts: readonly PartEntry[], host?: MountedHost): Work<void> {
     const { on } = this;
     const named = pieceOfSolid(this.pieces);
     // The pieces after those the study names are the part's others, one to a part.
     const other = new Map<number, number>();
     parts.filter((p) => p.bodies.some((b) => !named.has(b))).forEach((p, i) => p.bodies.forEach((b) => !named.has(b) && other.set(b, i)));
     const whose = (solid: number) => named.get(solid) ?? this.pieces.length + (other.get(solid) ?? other.size);
+    // When cutting across a stationary horizontal mounting host (desk/table/shelf), extend its rear cut face and fade it smoothly into the background instead of drawing a stubby floating corner block.
+    const hostSolidSet = new Set(host?.solids ?? []);
+    const extendHost = !!host && hostSolidSet.size > 0 && this.plane.axis === (host.sAxis === 0 ? "x" : "y");
+    const hostExt = extendHost ? extendHostForCut(baseSolids, host!) : null;
+    const solids = hostExt ? hostExt.solids : baseSolids;
+    if (hostExt) {
+      this.shared.uHostFade!.value = new THREE.Vector4(host!.dAxis, hostExt.fadeStartD, hostExt.fadeLen, host!.frontSign);
+    }
+    const skipBackCap = (a: V3, b: V3, solid: number) =>
+      !!hostExt &&
+      hostSolidSet.has(solid) &&
+      Math.abs(a[host!.dAxis]! - hostExt.dExtFar) <= 1.0 &&
+      Math.abs(b[host!.dAxis]! - hostExt.dExtFar) <= 1.0;
     const colorOf = (piece: number) => linear(this.pieces[piece]?.color ?? GRAYS[(piece - this.pieces.length) % GRAYS.length]!);
     const owns = (mesh.geometry.userData.baseColors as Float32Array | null | undefined) ?? null;
     const ownOf = (solid: number): V3 => {
@@ -389,11 +495,12 @@ export class CutScene {
     const size = all.getSize(new THREE.Vector3()).length() || 1;
 
     const comes: Record<string, number> = this.comes ? { solid: 1 } : {};
-    const surface = { position: 3, normal: 3, color: 3, own: 3, piece: 1, ...comes };
-    const [kept, ghost] = [new Gathered(surface), new Gathered(surface)];
-    const cut = new Gathered({ position: 3, color: 3, own: 3, piece: 1, hatch: 3, ...comes });
-    const lined = { position: 3, other: 3, side: 2, piece: 1, ...comes };
-    const [ink, cutInk, frontInk] = [new Gathered(lined), new Gathered(lined), new Gathered(lined)];
+    const surface = { position: 3, normal: 3, color: 3, own: 3, piece: 1, hostMark: 1, ...comes };
+    const [kept, hostKept, ghost] = [new Gathered(surface), new Gathered(surface), new Gathered(surface)];
+    const cutLayout = { position: 3, color: 3, own: 3, piece: 1, hostMark: 1, hatch: 3, ...comes };
+    const [cut, hostCut] = [new Gathered(cutLayout), new Gathered(cutLayout)];
+    const lined = { position: 3, other: 3, side: 2, piece: 1, hostMark: 1, ...comes };
+    const [ink, hostInk, cutInk, hostCutInk, frontInk] = [new Gathered(lined), new Gathered(lined), new Gathered(lined), new Gathered(lined), new Gathered(lined)];
 
     /** Whose move the points of `into` take while the part comes into its state. */
     const moves = (into: Gathered, solid: number, times: number) => this.comes && into.add("solid", [solid], times);
@@ -401,8 +508,11 @@ export class CutScene {
     const plane = on.behind(0, 0, 0);
     /** A place on the cut, `lift` mm toward the eye. */
     const world = ([u, v]: readonly [number, number], lift = 0): V3 => [0, 1, 2].map((c) => on.right[c]! * u + on.up[c]! * v + on.toward[c]! * (plane + lift)) as V3;
+    const isHostSolid = (solid: number) => !!hostExt && hostSolidSet.has(solid);
     const lineIn = (into: Gathered) => (a: V3, b: V3, width: number, solid: number) => {
+      if (skipBackCap(a, b, solid)) return;
       into.add("piece", [into === frontInk ? NOBODY : whose(solid)], 6);
+      into.add("hostMark", [isHostSolid(solid) ? 1 : 0], 6);
       moves(into, solid, 6);
       // Each end twice, a side each: two triangles, a-, a+, b+ and a-, b+, b-. The far end sees the line come from the other way, so its sides are the other way round.
       for (const [at, to, side] of [[a, b, -1], [a, b, 1], [b, a, -1], [a, b, -1], [b, a, -1], [b, a, 1]] as const) {
@@ -411,7 +521,9 @@ export class CutScene {
         into.add("side", [side, width]);
       }
     };
-    const cutLine = lineIn(cutInk);
+    const [normalLine, hostLine, normalCutLine, hostCutLine, frontLine] = [lineIn(ink), lineIn(hostInk), lineIn(cutInk), lineIn(hostCutInk), lineIn(frontInk)];
+    const routedLine = (a: V3, b: V3, width: number, solid: number) => (isHostSolid(solid) ? hostLine : normalLine)(a, b, width, solid);
+    const routedCutLine = (a: V3, b: V3, width: number, solid: number) => (isHostSolid(solid) ? hostCutLine : normalCutLine)(a, b, width, solid);
 
     const cuts: CutSolid[] = [];
     for (const s of solids.runs.keys()) cuts.push(yield* cutSolid(solids, s, on));
@@ -425,44 +537,49 @@ export class CutScene {
     for (const [s, { points, normals, faces, stayed }] of cuts.entries()) {
       yield;
       const [piece, color, own] = [whose(s), colorOf(whose(s)), ownOf(s)];
-      const into = stayed ? kept : ghostly(s) ? ghost : null;
+      const hostSolid = isHostSolid(s);
+      const into = stayed ? (hostSolid ? hostKept : kept) : ghostly(s) ? ghost : null;
       if (!into) continue;
       let [at, facing] = [points, normals];
       if (!stayed) [at, facing] = wholeOf(solids, s);
+      const mark = hostSolid ? 1 : 0;
       into.add("position", at);
       into.add("normal", facing);
       into.add("color", color, at.length / 3);
       into.add("own", own, at.length / 3);
       into.add("piece", [piece], at.length / 3);
+      into.add("hostMark", [mark], at.length / 3);
       moves(into, s, at.length / 3);
       (stayed ? under : over).push({ of: s, points: at });
       const lift = above.get(s)!;
       const turned = (HATCHED[piece % HATCHED.length]! * Math.PI) / 180;
+      const cutInto = hostSolid ? hostCut : cut;
       for (const { outline, holes, triangles } of faces) {
         const on2d = [...outline, ...holes.flat()];
         const drawn: number[] = [];
         for (const t of triangles)
           for (const i of t) {
             drawn.push(...world(on2d[i]!, lift));
-            cut.add("hatch", [...on2d[i]!, turned]);
+            cutInto.add("hatch", [...on2d[i]!, turned]);
           }
-        cut.add("position", drawn);
-        cut.add("color", color, 3 * triangles.length);
-        cut.add("own", own, 3 * triangles.length);
-        cut.add("piece", [piece], 3 * triangles.length);
-        moves(cut, s, 3 * triangles.length);
+        cutInto.add("position", drawn);
+        cutInto.add("color", color, 3 * triangles.length);
+        cutInto.add("own", own, 3 * triangles.length);
+        cutInto.add("piece", [piece], 3 * triangles.length);
+        cutInto.add("hostMark", [mark], 3 * triangles.length);
+        moves(cutInto, s, 3 * triangles.length);
         under.push({ of: s, points: drawn });
         this.faces.push({ key: this.pieces[piece]?.key ?? null, loop: few(outline).map((p) => world(p)) });
-        for (const loop of [outline, ...holes]) loop.forEach((p, i) => cutLine(world(p, lift), world(loop[(i + 1) % loop.length]!, lift), INK.cut, s));
+        for (const loop of [outline, ...holes]) loop.forEach((p, i) => routedCutLine(world(p, lift), world(loop[(i + 1) % loop.length]!, lift), INK.cut, s));
       }
     }
     const went = cuts.some((c) => c.went);
-    yield* this.edges(mesh, solids, { kept: (s) => cuts[s]!.stayed, whole: ghostly, front: this.opening && went ? (s) => cuts[s]!.went : () => false }, lineIn(ink), lineIn(frontInk));
+    yield* this.edges(mesh, solids, { kept: (s) => cuts[s]!.stayed, whole: ghostly, front: this.opening && went ? (s) => cuts[s]!.went : () => false }, routedLine, frontLine);
 
     yield;
     const px = Math.min(devicePixelRatio, 2);
     const paint = (shader: { vertex: string; fragment: string }, uniforms: Record<string, unknown>, more: THREE.ShaderMaterialParameters = {}) => {
-      const own = Object.fromEntries(Object.entries({ uOff: new THREE.Vector3(), uAlpha: 1, uGoes: 0, uPx: px, ...uniforms }).map(([k, value]) => [k, { value }]));
+      const own = Object.fromEntries(Object.entries({ uOff: new THREE.Vector3(), uAlpha: 1, uGoes: 0, uGhost: 0, uHostAlpha: 0, uPx: px, ...uniforms }).map(([k, value]) => [k, { value }]));
       const m = new THREE.ShaderMaterial({ vertexShader: shader.vertex, fragmentShader: shader.fragment, uniforms: { ...own, ...this.shared }, ...(this.comes ? { defines: { COMES: 1 } } : {}), side: THREE.DoubleSide, toneMapped: false, ...more });
       this.made.push(m);
       return m;
@@ -483,30 +600,58 @@ export class CutScene {
       return show(g, material, order);
     };
     /** See-through as one skin: its nearest surface alone, whatever is folded behind it. */
-    const film = (g: THREE.BufferGeometry, uniforms: Record<string, unknown>, order: number) => [
-      show(g, paint(SURFACE, uniforms, { colorWrite: false }), order),
-      show(g, paint(SURFACE, uniforms, { transparent: true, depthFunc: THREE.LessEqualDepth }), order + 0.1),
+    const film = (g: THREE.BufferGeometry, uniforms: Record<string, unknown>, order: number, more: THREE.ShaderMaterialParameters = {}) => [
+      // Keep the depth-only pass in Three.js's transparent bucket so renderOrder strictly sequences host (2.x), ghost (3.x), and departing front (4.x).
+      show(g, paint(SURFACE, uniforms, { ...more, colorWrite: false, transparent: true, depthWrite: true }), order),
+      show(g, paint(SURFACE, uniforms, { ...more, transparent: true, depthWrite: false, depthFunc: THREE.LessEqualDepth }), order + 0.1),
     ];
     const surfaces = showAll(kept, paint(SURFACE, look), 0);
-    const cutFaces = showAll(cut, paint(CUT, { uUnit: size / 64 }), 1);
+    const cutFaces = showAll(cut, paint(CUT, { uUnit: size / 64, uToward: look.uToward }), 1);
     const inked = paint(LINES, lines, { transparent: true });
-    showAll(ink, inked, 2);
-    this.outlines = showAll(cutInk, inked, 2);
-    if (this.outlines) this.outlines.visible = !this.opening;
+    showAll(ink, inked, 1.8);
+    const mainOutlines = showAll(cutInk, inked, 1.8);
+    if (mainOutlines) {
+      mainOutlines.visible = !this.opening;
+      this.outlines.push(mainOutlines);
+    }
+    // Render faded mounting host after normal opaque solids using nearest-surface alpha blending so its faded tail never occludes parts behind it and interior walls stay culled.
+    let hostSurfaces: THREE.Mesh | undefined;
+    let hostCutFaces: THREE.Mesh | undefined;
+    if (hostKept.count) {
+      const g = hostKept.geometry();
+      this.made.push(g);
+      [, hostSurfaces] = film(g, { ...look, uHostAlpha: 1 }, 2.0, { side: THREE.FrontSide });
+    }
+    if (hostCut.count) {
+      const g = hostCut.geometry();
+      this.made.push(g);
+      show(g, paint(CUT, { uUnit: size / 64, uToward: look.uToward, uHostAlpha: 1 }, { colorWrite: false, transparent: true, depthWrite: true }), 2.0);
+      hostCutFaces = show(g, paint(CUT, { uUnit: size / 64, uToward: look.uToward, uHostAlpha: 1 }, { transparent: true, depthWrite: false, depthFunc: THREE.LessEqualDepth }), 2.15);
+    }
+    showAll(hostInk, inked, 2.2);
+    const hostOutlines = showAll(hostCutInk, inked, 2.2);
+    if (hostOutlines) {
+      hostOutlines.visible = !this.opening;
+      this.outlines.push(hostOutlines);
+    }
     if (ghost.count) {
       const g = ghost.geometry();
       this.made.push(g);
-      film(g, { ...look, uAlpha: 0.42 }, 3);
+      film(g, { ...look, uAlpha: 0.42, uGhost: 1 }, 3);
     }
-    for (const m of [cutFaces, surfaces]) if (m) this.met.push(m);
+    for (const m of [cutFaces, surfaces, hostCutFaces, hostSurfaces]) if (m) this.met.push(m);
     if (this.opening && went) {
-      // The half in front is the part's own mesh, which the shader shows as far as the plane.
+      // The half in front is the part's own mesh (stretched to match any extended mounting host), which the shader shows as far as the plane.
       const g = new THREE.BufferGeometry();
       const { geometry } = mesh;
       const count = geometry.getAttribute("position").count;
       const colors = owns ?? Float32Array.from({ length: 3 * count }, (_, i) => colorLight(null)[i % 3]!);
       const own = new THREE.BufferAttribute(colors, 3);
-      for (const [name, a] of Object.entries({ position: geometry.getAttribute("position"), normal: geometry.getAttribute("normal"), color: own, own, piece: new THREE.BufferAttribute(new Float32Array(count).fill(NOBODY), 1), ...(this.comes ? { solid: new THREE.BufferAttribute(Float32Array.from(solidOf(mesh)), 1) } : {}) })) g.setAttribute(name, a);
+      const vertexSolids = solidOf(mesh);
+      const frontHostMark = new Float32Array(count);
+      if (hostExt) for (let i = 0; i < count; i++) frontHostMark[i] = hostSolidSet.has(vertexSolids[i]!) ? 1 : 0;
+      const frontPos = hostExt ? new THREE.BufferAttribute(hostExt.solids.positions as Float32Array, 3) : geometry.getAttribute("position");
+      for (const [name, a] of Object.entries({ position: frontPos, normal: geometry.getAttribute("normal"), color: own, own, piece: new THREE.BufferAttribute(new Float32Array(count).fill(NOBODY), 1), hostMark: new THREE.BufferAttribute(frontHostMark, 1), ...(this.comes ? { solid: new THREE.BufferAttribute(Float32Array.from(vertexSolids), 1) } : {}) })) g.setAttribute(name, a);
       g.setIndex(geometry.getIndex());
       this.made.push(g);
       const off = new THREE.Vector3();
@@ -546,10 +691,23 @@ export class CutScene {
       const said = this.study.values.find((v) => v.spot && piece.values.includes(v.key))?.spot;
       if (at.length || said) this.anchors.push({ piece, at: at.length ? at : [said!] });
     });
+    const { push } = this.study.input;
+    if (push) {
+      this.pushArrow = this.buildPushArrow(push, size, all.getCenter(new THREE.Vector3()), paint);
+      this.scene.add(this.pushArrow.root);
+    }
     this.set(this.x);
 
-    const { push } = this.study.input;
-    if (push) all.expandByPoint(new THREE.Vector3(...push.at));
+    if (push) {
+      all.expandByPoint(new THREE.Vector3(...push.at));
+      if (this.pushArrow) {
+        const homeFrom = all.getCenter(new THREE.Vector3()).addScaledVector(new THREE.Vector3(...this.from), size);
+        // Reserve room for the arrow at maximum input magnitude so scrubbing to max never clips the tail off-screen.
+        this.updatePushArrow(homeFrom.toArray() as V3, all.getCenter(new THREE.Vector3()).toArray() as V3, 1);
+        all.expandByPoint(new THREE.Vector3(...this.pushArrow.tail));
+        this.updatePushArrow(homeFrom.toArray() as V3, all.getCenter(new THREE.Vector3()).toArray() as V3);
+      }
+    }
     this.box.copy(all);
     // Room at the sides and over it for the names, and under it for what the tab is run by.
     const side = new THREE.Vector3(...on.right).multiplyScalar(0.1 * size);
@@ -640,6 +798,124 @@ export class CutScene {
     return !!this.sheet || !!this.study.input.push;
   }
 
+  /** Build a 3D shaded vector arrow (shaft + cone arrowhead + contact ring) rendered cleanly above the cut. */
+  private buildPushArrow(
+    push: NonNullable<DeclaredStudy["input"]["push"]>,
+    size: number,
+    center: THREE.Vector3,
+    paint: (shader: { vertex: string; fragment: string }, uniforms: Record<string, unknown>, more?: THREE.ShaderMaterialParameters) => THREE.ShaderMaterial,
+  ): PushArrowRig {
+    const shaftGeo = new THREE.CylinderGeometry(1, 1, 1, 20);
+    shaftGeo.translate(0, -0.5, 0);
+    const headGeo = new THREE.ConeGeometry(1, 1, 24);
+    headGeo.translate(0, -0.5, 0);
+    const ringGeo = new THREE.RingGeometry(0.62, 1.0, 32);
+    const dotGeo = new THREE.CircleGeometry(0.32, 20);
+    this.made.push(shaftGeo, headGeo, ringGeo, dotGeo);
+
+    const bodyMat = paint(
+      ARROW,
+      { uColor: new THREE.Color(INPUT_COLOR), uAlpha: 1, uShade: 1 },
+      { transparent: true, depthTest: false, depthWrite: false, side: THREE.FrontSide },
+    );
+    const casingMat = paint(
+      ARROW,
+      { uColor: new THREE.Color("#0a0b0d"), uAlpha: 0.85, uShade: 0 },
+      { transparent: true, depthTest: false, depthWrite: false, side: THREE.FrontSide },
+    );
+    const ringMat = paint(
+      ARROW,
+      { uColor: new THREE.Color(INPUT_COLOR), uAlpha: 0.94, uShade: 0 },
+      { transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide },
+    );
+    const ringBackMat = paint(
+      ARROW,
+      { uColor: new THREE.Color("#0a0b0d"), uAlpha: 0.72, uShade: 0 },
+      { transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide },
+    );
+
+    const root = new THREE.Group();
+    root.name = "study-push-arrow";
+    const arrow = new THREE.Group();
+    const shaftCasing = Object.assign(new THREE.Mesh(shaftGeo, casingMat), { frustumCulled: false, renderOrder: 11.4 });
+    const headCasing = Object.assign(new THREE.Mesh(headGeo, casingMat), { frustumCulled: false, renderOrder: 11.4 });
+    const shaft = Object.assign(new THREE.Mesh(shaftGeo, bodyMat), { frustumCulled: false, renderOrder: 11.8 });
+    const head = Object.assign(new THREE.Mesh(headGeo, bodyMat), { frustumCulled: false, renderOrder: 12.0 });
+    arrow.add(shaftCasing, headCasing, shaft, head);
+
+    const ring = new THREE.Group();
+    const ringHalo = Object.assign(new THREE.Mesh(ringGeo, ringBackMat), { frustumCulled: false, renderOrder: 11.5 });
+    ringHalo.scale.setScalar(1.25);
+    const ringMark = Object.assign(new THREE.Mesh(ringGeo, ringMat), { frustumCulled: false, renderOrder: 11.6 });
+    const ringDot = Object.assign(new THREE.Mesh(dotGeo, ringMat), { frustumCulled: false, renderOrder: 11.6 });
+    ring.add(ringHalo, ringMark, ringDot);
+    root.add(ring, arrow);
+
+    const at = new THREE.Vector3(...push.at);
+    const way = new THREE.Vector3(...push.way);
+    if (way.lengthSq() > 1e-12) way.normalize();
+    else way.set(...this.on.right);
+    return { root, arrow, shaft, head, shaftCasing, headCasing, ring, size, center: center.clone(), at, way, tail: [...push.at] };
+  }
+
+  /** Orient and scale the 3D push arrow for the current input value and camera angle (canting cleanly if push.way is viewed end-on). */
+  private updatePushArrow(from: V3, to: V3, forcePart?: number): void {
+    const rig = this.pushArrow;
+    if (!rig) return;
+    const maxAbs = Math.max(...this.study.at.map(Math.abs), 1e-6);
+    const part = forcePart ?? Math.min(1, Math.max(0, Math.abs(this.x) / maxAbs));
+    const len = rig.size * (0.14 + 0.14 * part);
+    const shaftR = Math.max(0.4, rig.size * 0.0115);
+    const headR = shaftR * 2.45;
+    const headLen = Math.min(len * 0.44, shaftR * 5.2);
+    const shaftLen = Math.max(0.1, len - headLen);
+    const pad = shaftR * 0.34;
+
+    const viewDir = new THREE.Vector3(...to).sub(new THREE.Vector3(...from));
+    if (viewDir.lengthSq() > 1e-12) viewDir.normalize();
+    else viewDir.set(...this.on.toward).negate();
+
+    const dotView = rig.way.dot(viewDir);
+    const inPlane = Math.sqrt(Math.max(0, 1 - dotView * dotView));
+    let dir = rig.way.clone();
+    // When a declared push points nearly straight along the viewing axis (e.g., lateral X bump on an X=0 cut),
+    // cant the 3D arrow obliquely toward open space so its shaft and cone arrowhead stay unmistakable while facing the cut.
+    if (inPlane < 0.45) {
+      const worldUp = Math.abs(viewDir.z) < 0.95 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+      const camRight = new THREE.Vector3().crossVectors(viewDir, worldUp).normalize();
+      const camUp = new THREE.Vector3().crossVectors(camRight, viewDir).normalize();
+      const sideSign = rig.at.clone().sub(rig.center).dot(camRight) >= 0 ? 1 : -1;
+      // Push comes in from the open side/upper space toward the application point.
+      const cant = camRight.clone().multiplyScalar(-sideSign).addScaledVector(camUp, -0.38).normalize();
+      const t = smooth(Math.min(1, Math.max(0, (0.45 - inPlane) / 0.45)));
+      const oblique = rig.way.clone().multiplyScalar(0.55).addScaledVector(cant, 0.835).normalize();
+      dir = rig.way.clone().lerp(oblique, t).normalize();
+    }
+
+    rig.arrow.position.copy(rig.at);
+    rig.arrow.quaternion.setFromUnitVectors(ARROW_UP_Y, dir);
+    rig.head.position.set(0, 0, 0);
+    rig.head.scale.set(headR, headLen, headR);
+    rig.shaft.position.set(0, -headLen, 0);
+    rig.shaft.scale.set(shaftR, shaftLen, shaftR);
+    rig.headCasing.position.set(0, pad * 0.7, 0);
+    rig.headCasing.scale.set(headR + pad, headLen + pad * 1.6, headR + pad);
+    rig.shaftCasing.position.set(0, -headLen, 0);
+    rig.shaftCasing.scale.set(shaftR + pad, shaftLen + pad * 0.8, shaftR + pad);
+
+    // Order the two convex primitives along view depth so the nearer one cleanly occludes the farther join.
+    const pointingAway = dir.dot(viewDir) > 0;
+    rig.head.renderOrder = pointingAway ? 11.8 : 12.0;
+    rig.shaft.renderOrder = pointingAway ? 12.0 : 11.8;
+
+    rig.ring.position.copy(rig.at);
+    rig.ring.quaternion.setFromUnitVectors(ARROW_UP_Z, viewDir.clone().negate());
+    rig.ring.scale.setScalar(headR * 0.82);
+
+    const tail = rig.at.clone().addScaledVector(dir, -len);
+    rig.tail = [tail.x, tail.y, tail.z];
+  }
+
   /** How it stands at `x` of the input: what fills it so high, and red what is past its limit. */
   set(x: number): void {
     this.x = x;
@@ -649,6 +925,14 @@ export class CutScene {
     });
     if (this.sheet && input.fill) {
       this.sheet.level.value = fillLevel(this.sheet.rows, input.fill.from, valueAt(at, input.fill.to, x));
+    }
+    if (this.pushArrow) {
+      const eye = this.stage?.eye();
+      if (eye) this.updatePushArrow(eye.from, eye.to);
+      else {
+        const homeFrom = this.pushArrow.center.clone().addScaledVector(new THREE.Vector3(...this.from), this.pushArrow.size);
+        this.updatePushArrow(homeFrom.toArray() as V3, this.pushArrow.center.toArray() as V3);
+      }
     }
     this.stage?.redraw();
   }
@@ -664,17 +948,19 @@ export class CutScene {
     this.stage?.frame(this.box, this.from);
   }
 
-  /** Light one piece up, the rest going back, or none. */
-  point(piece: StudyPiece | null): void {
+  /** Light one piece up, the rest going back by `strength` (1 on hover, softer for active-metric focus), or none. */
+  point(piece: StudyPiece | null, strength = 1): void {
     const { uLit, uLight } = this.shared;
     const i = piece ? this.pieces.findIndex((p) => p.key === piece.key) : -1;
+    const switched = i >= 0 && uLit.value !== i;
     if (i >= 0) uLit.value = i;
-    this.light = { from: uLight.value, to: i < 0 ? 0 : 1, start: null };
+    this.light = { from: switched ? 0 : uLight.value, to: i < 0 ? 0 : strength, start: null };
     this.stage?.redraw();
   }
 
-  /** The surface of what fills it, by a place that far in from either end, or where it is pushed. */
+  /** The surface of what fills it, by a place that far in from either end, or the tail of its 3D push arrow. */
   private inputAt(ends = 0.2): V3[] {
+    if (this.pushArrow) return [this.pushArrow.tail];
     const { push } = this.study.input;
     if (push) return [push.at];
     if (!this.sheet) return [];
@@ -694,7 +980,7 @@ export class CutScene {
       if (this.comes) this.moveTo(smooth(Math.min(1, since / COME_MS)));
       const t = Math.min(1, Math.max(0, (since - this.comeFor) / OPEN_MS));
       this.shared.uStudied.value = during(t, OPENS.colors);
-      if (this.outlines) this.outlines.visible = t > OPENS.slides[0];
+      for (const m of this.outlines) m.visible = t > OPENS.slides[0];
       if (this.front) {
         const { off, far, alphas, all, meshes } = this.front;
         off.set(...this.on.toward).multiplyScalar(far * during(t, OPENS.slides));
@@ -717,22 +1003,19 @@ export class CutScene {
     if (stage) {
       const size = stage.size();
       this.half.set(size.width, size.height).multiplyScalar(0.5 * Math.min(devicePixelRatio, 2));
+      const { from, to } = stage.eye();
+      if (this.pushArrow) this.updatePushArrow(from, to);
       const onStage = (all: readonly V3[]) => all.map((c) => stage.project(c)).filter((c) => c !== null);
-      const corners = onStage([...this.corners, ...this.inputAt(0)]);
+      const pushPts: V3[] = this.pushArrow ? [this.study.input.push!.at, this.pushArrow.tail] : [];
+      const corners = onStage([...this.corners, ...this.inputAt(0), ...pushPts]);
       const box = { left: Math.min(...corners.map((c) => c.x)), right: Math.max(...corners.map((c) => c.x)), top: Math.min(...corners.map((c) => c.y)), bottom: Math.max(...corners.map((c) => c.y)) };
       this.shared.uThin.value = Math.min(1, Math.max(INK.least, Math.max(box.right - box.left, box.bottom - box.top) / INK.full));
-      const { from, to } = stage.eye();
       const facing = new THREE.Vector3(...from).sub(new THREE.Vector3(...to)).normalize().dot(new THREE.Vector3(...this.on.toward));
       if (this.ground) this.ground.opacity = THREE.MathUtils.smoothstep(facing, 0.97, 0.999);
-      const { push } = this.study.input;
-      const [at, on] = push ? onStage([push.at, push.at.map((c, i) => c + push.way[i]!) as V3]) : [];
-      const [o, one] = push && at ? onStage([push.at, push.at.map((c, i) => c + this.on.up[i]!) as V3]) : [];
-      const scale = o && one ? Math.hypot(one.x - o.x, one.y - o.y) || 1 : 1;
       // While it opens nothing has a name yet: the view that they are placed by is on its way.
       this.onFrame?.({
         anchors: this.opens ? [] : this.anchors.map(({ piece, at }) => ({ key: piece.key, at: onStage(this.spots.has(piece.key) ? [this.spots.get(piece.key)!] : at) })).filter(({ at }) => at.length),
         input: this.opens ? [] : onStage(this.inputAt()),
-        way: at && on && !this.opens ? { x: (on.x - at.x) / scale, y: (on.y - at.y) / scale } : null,
         faces: facing > 0.98 ? this.faces.map(({ key, loop }) => ({ key, loop: onStage(loop) })) : [],
         box,
       });
@@ -799,4 +1082,44 @@ function wholeOf({ positions, normals, index, runs }: Solids, solid: number): [n
         facing.push(normals[3 * index[i]! + c]!);
       }
   return [at, facing];
+}
+
+/** Clone `solids.positions` and stretch the rear cut face (`d ≈ host.dBack`) of `host.solids` outward along `-host.frontSign` so section cuts dissolve naturally instead of ending at a stubby block edge. */
+export function extendHostForCut(
+  solids: Solids,
+  host: MountedHost,
+): { solids: Solids; dExtFar: number; fadeStartD: number; fadeLen: number } {
+  const cutDepth = Math.max(10, Math.abs(host.dFront - host.dBack));
+  const extendMm = Math.max(55, Math.min(95, cutDepth * 0.9));
+  const dExtFar = host.dBack - host.frontSign * extendMm;
+  const backTol = Math.max(1.2, Math.min(3.0, cutDepth * 0.04));
+  const hostSet = new Set(host.solids);
+  const nonHostVerts = new Set<number>();
+  for (let s = 0; s < solids.runs.length; s++) {
+    if (hostSet.has(s)) continue;
+    for (const { start, count } of solids.runs[s] ?? []) {
+      for (let i = start; i < start + count; i++) nonHostVerts.add(solids.index[i]!);
+    }
+  }
+  const hostVerts = new Set<number>();
+  for (const s of host.solids) {
+    for (const { start, count } of solids.runs[s] ?? []) {
+      for (let i = start; i < start + count; i++) {
+        const vi = solids.index[i]!;
+        if (!nonHostVerts.has(vi)) hostVerts.add(vi);
+      }
+    }
+  }
+  const positions = new Float32Array(solids.positions.length);
+  positions.set(solids.positions);
+  for (const vi of hostVerts) {
+    const idx = vi * 3 + host.dAxis;
+    if (Math.abs(positions[idx]! - host.dBack) <= backTol) {
+      positions[idx] = dExtFar;
+    }
+  }
+  const inset = Math.min(14, cutDepth * 0.18);
+  const fadeStartD = host.dBack + host.frontSign * inset;
+  const fadeLen = Math.max(24, inset + extendMm - 6);
+  return { solids: { ...solids, positions }, dExtFar, fadeStartD, fadeLen };
 }

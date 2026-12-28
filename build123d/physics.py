@@ -1008,12 +1008,14 @@ def physics_scene(*, setting=None, floor_z=None, gravity=(0.0, 0.0, -9.81), fric
 
     `setting` is the place drawn round it, at real size, the surface it stands on at the physics' floor: `"desk"`,
     `"kitchen"`, `"table"` (a living room's), `"workbench"`, `"garden"`, `"playroom"`, `"wall"` (what is `fixed=True`
-    is mounted on it, by its flat back), `"shelf"`, or `"studio"`, a plain floor, which is
-    also the one for what clamps to an edge or hangs from something the program draws. What is drawn there is there:
+    is mounted on it, by its flat back), `"shelf"`, or `"studio"`, a plain floor. What is drawn there is there:
     a shelf, a desk, a counter, a table and a bench end at their edge, and what goes over it falls off, which its
     trial says; the walls stop what reaches them, first the one behind the part (+Y); and what stands about (a bowl,
-    a row of books, a plant) stops what runs into it, and does not move. Unset, one is chosen by what the part and its
-    props are called. The part is seen from the front, -Y, with the place behind it.
+    a row of books, a plant) stops what runs into it, and does not move. When the program draws a compact reference
+    piece of a mounting surface (desk, table, workbench, counter, shelf) marked `have=True, fixed=True`, `Try it`
+    and `Build it` automatically extend its cut ends into the full stationary surface with its exact thickness and
+    bevel instead of falling back to `"studio"`. Unset, a setting is chosen from what the part and its props are
+    called. The part is seen from the front, -Y, with the place behind it.
 
     `floor_z` is the height of that surface (mm; unset, the lowest point of what is tried, or some way under what is
     mounted), `gravity` in m/s^2, `friction` what every contact has unless a body says its own.
@@ -1383,11 +1385,15 @@ def collect(
     default_mat = str(scope.get("material", "PLA")) if isinstance(scope.get("material"), str) else "PLA"
     default_infill = float(scope.get("infill", 20)) if isinstance(scope.get("infill"), (int, float)) else 20.0
 
-    # Map leaf object id -> list of held solid indices.
+    # Map leaf object id (and `_copied_from_id` across hardware() fresh copies) -> list of held solid indices.
     leaf_to_held = {}
+    source_to_held = {}
     for h, k in enumerate(held):
         leaf = step_solids[k][1]
         leaf_to_held.setdefault(id(leaf), []).append(h)
+        src_id = getattr(leaf, "_copied_from_id", None)
+        if src_id is not None:
+            source_to_held.setdefault(src_id, []).append(h)
 
     # Always emit per-solid exact mass/inertia + analytical primitive hints so zero-config single solids work immediately.
     solids_meta = []
@@ -1446,7 +1452,7 @@ def collect(
     for b in st["bodies"]:
         sids = []
         for lid in b["leafIds"]:
-            for h in leaf_to_held.get(lid, ()):
+            for h in leaf_to_held.get(lid) or source_to_held.get(lid, ()):
                 if h not in sids:
                     sids.append(h)
         if not sids:
@@ -1457,12 +1463,15 @@ def collect(
             say_warning(f"rigid_body({b['label']!r}) shares solids {overlap} with an earlier rigid_body()")
         claimed_solids.update(sids)
 
+        excl_leaf_ids = b.get("excludeLeafIds") or ()
         excl_sids = []
-        for lid in b.get("excludeLeafIds") or ():
-            for h in leaf_to_held.get(lid, ()):
+        for lid in excl_leaf_ids:
+            for h in leaf_to_held.get(lid) or source_to_held.get(lid, ()):
                 if h in sids and h not in excl_sids:
                     excl_sids.append(h)
-        excl_labels = [solid_names[h].rsplit("/", 1)[-1] for h in excl_sids]
+        if excl_leaf_ids and not excl_sids:
+            say_warning(f"rigid_body({b['label']!r}): exclude_collision matched no solids in this body")
+        excl_labels = [(getattr(step_solids[held[h]][1], "label", None) or solid_names[h].rsplit("/", 1)[-1]) for h in excl_sids]
 
         # Per-body density if material overridden (all solids — including collision-excluded straps — retain real mass & inertia).
         body_dens = list(densities)
@@ -1552,7 +1561,7 @@ def collect(
             return _vec3(at, "at"), None
         except (TypeError, ValueError):
             pass
-        mine = [h for leaf in leaf_ids_of(at) for h in leaf_to_held.get(leaf, ())]
+        mine = [h for leaf in leaf_ids_of(at) for h in (leaf_to_held.get(leaf) or source_to_held.get(leaf, ()))]
         of = next((b for b in resolved_bodies if mine and set(mine) < set(b["solids"])), None)
         if of is None:
             return resolve_ref(at), None

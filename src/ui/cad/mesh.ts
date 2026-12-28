@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { MountedHost } from "../../cad/host";
 import { readMesh } from "../../cad/mesh/meshbin";
 import { colorLight, type Look } from "../../cad/mesh/triangles";
 import type { Moments } from "../../cad/moves";
@@ -42,10 +43,11 @@ export interface ShownMesh extends BuildMesh {
   motion: string;
 }
 
-/** A derived binary mesh view (?hardware, ?fit_map): geometry, server identity, hardware flag, and optional Fit Map stats. */
+/** A derived binary mesh view (?hardware, ?fit_map): geometry, server identity, hardware flag, and optional Fit Map stats or mounted host. */
 export interface DerivedMesh extends MeshIdentity, BuildMesh {
   hardware: boolean;
   fitMap?: FitMapStats;
+  host?: MountedHost;
 }
 
 /** Lightweight JSON explode layout response (`/api/session/$id/mesh?explode=1`). */
@@ -128,6 +130,7 @@ export async function fetchDerived(sessionId: string, query: string): Promise<De
     hardware: !!header.hardware,
     ...(header.looks ? { looks: header.looks } : {}),
     ...(header.fitMap ? { fitMap: header.fitMap as FitMapStats } : {}),
+    ...(header.host ? { host: header.host as MountedHost } : {}),
   };
 }
 

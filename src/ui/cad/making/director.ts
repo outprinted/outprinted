@@ -54,6 +54,8 @@ export interface Chapter {
   title: string;
   start: number;
   end: number;
+  /** Completed still moment for paused manual stepping (e.g. finished on the machine bed before liftoff). */
+  settled?: number;
   /** The group it makes, or the step it puts together. */
   group?: MakeGroup;
   step?: PutStep;
@@ -77,10 +79,14 @@ interface BodyShown {
   open?: number;
   /** How much of the machine's layers, drawn thicker than they are, it still shows as it comes off that. */
   layers?: number;
+  /** Print-bed Z height (mm) above which a host body is cut away during a captive-insert pause step. */
+  cut?: number;
 }
 
 interface Picture {
   bodies: BodyShown[];
+  /** True when the chapter takes place at the stationary mounted host (desk/table/shelf) instead of the cutting mat. */
+  installed?: boolean;
   /** The machine at work, how far on, and how much of it shows; `making` while what it makes is still its own to draw. */
   machine?: { group: string; done: number; shown: number; making: boolean };
   tool?: { kind: ToolKind; sizeMm?: number; pose: Move; turns: number; shown: number };
@@ -95,8 +101,8 @@ export interface Timeline {
   /** How much larger the bench is than drawn, for a part its mat has no room for. */
   benchScale: number;
   at(t: number): Picture;
-  /** What the camera frames at `t`, turning slowly; `cut` where the shot there began. */
-  shotAt(t: number): { shots: Array<{ shot: Shot; share: number }>; cut: number };
+  /** What the camera frames at `t`, turning slowly; `cut` where the shot there began. Pass `snap` to take the current shot directly without blending from the previous one (e.g. after jumping straight to a chapter). */
+  shotAt(t: number, snap?: boolean): { shots: Array<{ shot: Shot; share: number }>; cut: number };
   /** The chapter playing at `t`. */
   chapterAt(t: number): Chapter;
   /** The group whose machine has to stand for the picture and the shot at `t`: it is on the bench, or what it made is on its way from it. */
@@ -200,7 +206,7 @@ function takenOut(from: Move, to: Move, about: V3, s: number, [past, front]: rea
 }
 
 /** Seconds: how long each thing a chapter does takes. */
-const T = { before: 3.2, print: 5.2, printAgain: 3.8, machineOut: 1.8, land: 1.0, takes: 2.1, turn: 0.95, fly: 0.95, press: 0.6, set: 0.35, spun: 0.8, reach: 0.4, close: 1.3, swing: 1.0, glue: 1.1, look: 2.6, tail: 3.4, least: 3 } as const;
+const T = { before: 4.6, print: 5.2, printAgain: 3.8, machineOut: 1.8, land: 1.0, takes: 2.1, turn: 0.75, fly: 0.95, press: 0.6, set: 0.35, spun: 0.8, reach: 0.4, close: 1.3, swing: 1.0, glue: 1.1, look: 2.6, tail: 3.4, least: 3 } as const;
 /** And how long each tool takes to drive a thing home, once it is on it. */
 const DRIVES: Record<ToolKind, number> = { "hex-key": 0.85, screwdriver: 0.85, "nut-driver": 0.85, wrench: 1.3, "soldering-iron": 1.7, press: 1.1, hammer: 1.2, cutters: 0.7, glue: T.press };
 
@@ -290,27 +296,35 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
   const whole = boxed(bodies.flatMap((b) => b.points));
   const center = middleOf(whole);
 
-  // What a print closes over goes where its piece goes, and no step names it.
+  // What a print closes over goes where its piece goes, unless an explicit step places it at the slicer pause.
+  const stepSolids = new Set(plan.steps.flatMap((s) => s.moves.flat().flatMap((m) => m.solids)));
   const host = new Map<number, number>();
-  for (const g of plan.groups) for (const l of g.lies ?? []) if (l.with !== undefined && at.has(l.solid) && at.has(l.with)) host.set(at.get(l.solid)!, at.get(l.with)!);
-  const free = bodies.map((_, i) => i).filter((i) => !host.has(i));
+  for (const g of plan.groups) for (const l of g.lies ?? []) if (l.with !== undefined && !stepSolids.has(l.solid) && at.has(l.solid) && at.has(l.with)) host.set(at.get(l.solid)!, at.get(l.with)!);
+  const fixedHostBodies = new Set(bodies.flatMap((b, i) => (pieces.get(b.piece)?.fixed ? [i] : [])));
+  const free = bodies.map((_, i) => i).filter((i) => !host.has(i) && !fixedHostBodies.has(i));
 
   /** Which piece lying by itself each thing is put into, an insert into its lid: it goes on with that from there. */
   const riding = new Map<number, number>();
   const moving = plan.steps.map((s) =>
     s.moves.flat().map((m) => {
-      const of = [...new Set(m.solids.flatMap((x) => at.get(x) ?? []))].filter((i) => !host.has(i));
+      const of = [...new Set(m.solids.flatMap((x) => at.get(x) ?? []))].filter((i) => !host.has(i) && !fixedHostBodies.has(i));
       const own = of.filter((i) => !riding.has(i));
       if (m.into !== undefined && at.has(m.into)) for (const i of own) riding.set(i, at.get(m.into)!);
       return { move: m, bodies: own, riders: of.filter((i) => !own.includes(i)) };
     }),
   );
   const riders = (h: number): number[] => [...riding].filter(([, v]) => v === h).flatMap(([i]) => [i, ...riders(i)]);
-  const goesIn = new Set(moving.flat().flatMap((m) => m.bodies));
-  /** What stands in its place on the mat from the start: what no step puts in. */
+  const hasBenchSteps = plan.steps.some((s) => !s.installed);
+  // If bench prep steps precede an installation step (e.g. C-clamp assembled on mat, then clamped onto desk),
+  // keep the bench base out of `goesIn` so it stands on the mat during prep steps before sliding onto the host.
+  const goesIn = new Set(
+    plan.steps.flatMap((s, k) => (hasBenchSteps && s.installed ? [] : moving[k]!.flatMap((m) => m.bodies))),
+  );
+  /** What stands in its place on the mat from the start: what no bench step puts in. */
   const base = free.filter((i) => !goesIn.has(i));
 
   // How the assembly stands in each step: the side up it is worked on from, on what is in it by the end of the step, clear of the mat for what comes from below it.
+  // Installed steps at a stationary mounted host stay upright at IDENTITY (matching the extended host mesh 1:1).
   const there = new Set(base);
   const stands: Move[] = [];
   const standing = (up: V3 | undefined, of: Iterable<number>, coming: ReadonlyArray<{ move: PutMove; bodies: number[] }> = []): Move => {
@@ -322,17 +336,17 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     const c = moved(turn, center);
     return compose(slid([-c[0], -c[1], -Math.min(low, under)]), turn);
   };
-  const first = standing(undefined, base);
+  const first = plan.host && !hasBenchSteps ? IDENTITY : standing(undefined, base);
   plan.steps.forEach((s, k) => {
     const mine = moving[k]!.filter((m) => m.move.into === undefined);
     const into = moving[k]!.filter((m) => m.move.into !== undefined);
     const all = [...there, ...mine.flatMap((m) => [...m.bodies, ...m.riders])];
     const last = stands.at(-1) ?? first;
-    // Work on a piece lying by itself leaves the assembly as it stands.
-    stands.push(into.length && !mine.length ? last : standing(s.up as V3 | undefined, all, mine));
+    // Work on a piece lying by itself leaves the assembly as it stands; installed steps anchor cleanly at IDENTITY on the stationary host.
+    stands.push(s.installed ? IDENTITY : into.length && !mine.length ? last : standing(s.up as V3 | undefined, all, mine));
     for (const i of all) there.add(i);
   });
-  const finished = standing(undefined, free);
+  const finished = plan.host ? IDENTITY : standing(undefined, free);
 
   // The sides each step is worked on and looked at from, before anything has its place on the bench: nothing may wait in front of what is looked at.
   const sights: Sight[] = [];
@@ -357,7 +371,9 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
         faced = look ? from : nearestTurn(faced, [from - 38, from + 38]);
       } else if (j === 0 && Math.abs(faced) > 60) faced = FRONT;
       side.turn = faced;
-      side.rise = look ? clamp((Math.asin(clamp(look[2], -1, 1)) * 180) / Math.PI, 4, 80) : flat[2] > 0.6 ? into(moves, stand, work, faced) : 20;
+      const minRise = step.installed ? -36 : 4;
+      const baseRise = look ? clamp((Math.asin(clamp(look[2], -1, 1)) * 180) / Math.PI, minRise, 80) : flat[2] > 0.6 ? into(moves, stand, work, faced) : 20;
+      side.rise = step.pause ? Math.max(baseRise, 50) : baseRise;
       const { min, max } = united(...closeUps(moves, stand, work));
       sights.push({ step: k, of: host ?? { min: [min[0], min[1]], max: [max[0], max[1]] }, low: host === undefined ? min[2] : 0, turn: side.turn, rise: side.rise });
     }
@@ -420,14 +436,17 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     return c;
   };
   const shoot = (when: number, over: number, box: Box, turn: number, rise: number, drift = DRIFT) => shots.push({ at: when, over, shot: { box, turn, rise }, drift });
-  /** The finished part, as large as the stage has room for. */
+  /** The finished part, as large as the stage has room for (framed on the local assembly, not the extended 1.4 m host wings). */
+  const hostHeroTurn = plan.host
+    ? (Math.atan2(plan.host.outward[0] * 0.82 - plan.host.outward[1] * 0.57, -(plan.host.outward[1] * 0.82 + plan.host.outward[0] * 0.57)) * 180) / Math.PI
+    : FRONT - 8;
   const shootFinished = (when: number, over: number, turn: number, rise: number, drift: number) => {
-    const points = free.flatMap((i) => bodies[i]!.points.map((v) => moved(finished, v)));
+    const points = [...free, ...fixedHostBodies].flatMap((i) => bodies[i]!.points.map((v) => moved(finished, v)));
     shots.push({ at: when, over, shot: { box: boxed(points), points, turn, rise }, drift });
   };
   // The finished part first, while the person reads what to know.
   const shownFinished = plan.before.length ? chapter("before", "Before you start", T.before) : undefined;
-  if (shownFinished) shootFinished(0, 0, FRONT - 8, 24, 5);
+  if (shownFinished) shootFinished(0, 0, plan.host ? hostHeroTurn : FRONT - 8, plan.host ? 16 : 24, 5);
 
   // Each thing made: the machine at work, then its pieces off it and onto the mat.
   const machines: Array<{ group: MakeGroup; start: number; made: number; gone: number; end: number }> = [];
@@ -452,7 +471,11 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     const c = chapter("make", group.title, Math.max(T.least, work + (work ? Math.max(T.machineOut, 0.35 + lands) : lands) + 0.7), { group });
     const off = c.start + work;
     if (work) {
-      machines.push({ group, start: c.start, made: off, gone: off + T.machineOut, end: c.end });
+      // Paused stepping on a fabrication chapter shows the completed piece still lying in its print/cut orientation on the machine bed.
+      c.settled = off - 0.05;
+      // Once the machine fades out and every piece has landed, the quiet tail no longer needs the machine built.
+      const doneMachine = Math.min(c.end, off + Math.max(T.machineOut, 0.35 + lands + 0.52));
+      machines.push({ group, start: c.start, made: off, gone: off + T.machineOut, end: doneMachine });
       for (let t = c.start + 0.3; t < off - 0.3; t += 0.52) cues.push({ at: t, sound: "whirr", gain: 0.5 });
       const station = () => room.station(group.id);
       // Asked for as the camera gets there, so a machine is built only once it is looked at.
@@ -504,18 +527,21 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     });
   });
 
-  // What is bought, set down round it one after the other.
+  // What is bought, set down round it one after the other: framed on the bought items, with printed parts softly muted so they stay distinct.
   const bought = free.filter((i) => !made.has(i));
+  let gatherSpan: { start: number; end: number; kept: Set<number> } | undefined;
   if (bought.length) {
-    const gap = clamp(1.8 / bought.length, 0.05, 0.4);
-    const c = chapter("gather", "Gather the other parts", Math.max(T.least - 0.4, 0.5 + gap * bought.length + 1.1));
+    const gap = clamp(0.6 / bought.length, 0.015, 0.12), drop = 0.36;
+    const c = chapter("gather", "Gather the other parts", Math.max(T.least - 0.4, gap * bought.length + drop + 1.5));
+    gatherSpan = { start: c.start, end: c.end, kept: new Set(bought) };
     const inFront = [...bought].sort((a, b) => homeBox(b).max[2] - homeBox(a).max[2] || homeBox(a).min[0] - homeBox(b).min[0]);
-    shoot(c.start, chapters.length > 1 ? 1.1 : 0, grown(mat, 8), FRONT - 6, 36);
+    const boughtBox = united(...bought.map(homeBox));
+    shoot(c.start, chapters.length > 1 ? 0.65 : 0, grown(boughtBox, Math.max(16, 0.14 * sizeOfBox(boughtBox))), FRONT - 6, 36);
     inFront.forEach((i, k) => {
-      const track = tracks[i]!, home = homes.get(i)!, start = c.start + 0.45 + k * gap, land = start + 0.55;
+      const track = tracks[i]!, home = homes.get(i)!, start = c.start + k * gap, land = start + drop;
       track.seen = start;
-      track.whole = start + 0.14;
-      const high = 70 + homeBox(i).max[2];
+      track.whole = start + 0.08;
+      const high = 42 + Math.min(40, homeBox(i).max[2]);
       // It falls, and gives a little as it lands.
       track.spans.push({ at: -Infinity, pose: () => compose(slid([0, 0, high]), home) }, { at: start, pose: (t) => { const s = share(t, start, land); const fall = 1 - s * s; const give = t > land ? 0.03 * Math.exp(-(t - land) * 9) * Math.abs(Math.sin((t - land) * 16)) : 0; return compose(slid([0, 0, high * (s < 1 ? fall : give)]), home); } });
       cues.push({ at: land, sound: "tap", gain: 0.9 / Math.sqrt(Math.min(9, bought.length)) });
@@ -528,19 +554,23 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
   const assembled = (t: number): Move => poseAt(frames, t);
   const tools: Array<{ start: number; end: number; held(t: number, share: number): Held }> = [];
   const pales: Array<{ start: number; end: number; keep: Set<number> }> = [];
+  const cuts: Array<{ start: number; end: number; body: number; z: number }> = [];
+  const putSpans: Array<{ start: number; end: number; active: Set<number>; installed?: boolean }> = [];
   const placed = new Set(base);
   let turnNow = FRONT;
   plan.steps.forEach((step, k) => {
     const start = now;
     const moves = moving[k]!;
     const was = stands[k - 1] ?? first, is = stands[k]!;
-    const turns = Math.abs(moved(was, [0, 0, 1])[2] - moved(was, [0, 0, 0])[2] - (moved(is, [0, 0, 1])[2] - moved(is, [0, 0, 0])[2])) > 0.01 || parted(was).angleTo(parted(is)) > 0.01;
-    const lifts = !turns && Math.abs(was[11]! - is[11]!) > 0.01;
+    const turns = !step.installed && (Math.abs(moved(was, [0, 0, 1])[2] - moved(was, [0, 0, 0])[2] - (moved(is, [0, 0, 1])[2] - moved(is, [0, 0, 0])[2])) > 0.01 || parted(was).angleTo(parted(is)) > 0.01);
+    const lifts = !step.installed && !turns && Math.abs(was[11]! - is[11]!) > 0.01;
     let from = start + 0.35;
     const on = placed.size ? boxed([...placed].flatMap((i) => bodies[i]!.points)) : whole;
+    let turnedPeak = 0;
     if ((turns || lifts) && placed.size) {
-      const takes = turns ? T.turn : 0.5, t0 = start + 0.1;
+      const takes = turns ? T.turn : 0.45, t0 = start + 0.05;
       const size = length(plus(on.max, scaled(on.min, -1))), points = [...placed].flatMap((i) => bodies[i]!.points);
+      turnedPeak = turns ? moved(was, center)[2] + size * 0.8 : 0;
       frames.push({ at: t0, pose: (t) => overMat(points, flown(was, is, center, share(t, t0, t0 + takes), turns ? moved(was, center)[2] + size * 0.3 : 0)) }, { at: t0 + takes, pose: () => is });
       if (turns) cues.push({ at: t0 + takes - 0.05, sound: "tap", gain: 1 });
       from = t0 + takes;
@@ -572,9 +602,10 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     const views = sides[k]!.map((side) => ({ ...side, of: [] as MoveTimed[] }));
     for (const [v, { host, moves: these }] of views.entries()) for (const m of these) {
       const before = timed.at(-1), same = views[v]!.of.length > 0;
-      const tool = toolFor(m.move), driven = !!tool || !!m.move.turns, takes = drive(m.move) * pace;
+      const tool = toolFor(m.move), driven = !!tool || !!m.move.turns, takes = (step.pause ? Math.max(drive(m.move), 0.75) : drive(m.move)) * pace;
       const [set, rests] = driven ? [(tool === "wrench" ? T.spun : m.move.aside ? 2 * T.set : T.set) * pace, tool ? 0.15 * pace : 0] : [0, 0];
-      let into = from + T.fly;
+      // For a captive pause insert, start approaching right away so the insert is visibly hovering over / entering the open pocket as soon as the host lays flat.
+      let into = step.pause && !before ? Math.max(from + 0.05, start + 0.85) : from + T.fly;
       if (before) {
         // The next is set in its hole as the tool comes over to it; what is only pushed in comes close behind the last.
         into = driven ? before.home + (tool ? T.reach * pace : 0) - set - rests : before.home + 0.05 * pace - (before.met > before.into ? 0 : takes * 0.35);
@@ -587,7 +618,7 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
         bodies: m.bodies,
         about: (m.move.tool?.at as V3 | undefined) ?? middles[m.bodies[0]!] ?? center,
         ...(host !== undefined ? { host } : {}),
-        fly: Math.max(start + 0.05, into - T.fly),
+        fly: step.pause && !before ? start + 0.05 : Math.max(start + 0.05, into - T.fly),
         into,
         set: into + set,
         met,
@@ -598,10 +629,26 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
       views[v]!.of.push(it);
     }
     const done = timed.at(-1)?.home ?? start;
-    const c = chapter("put", step.title, Math.max(n ? T.least : T.look, done - start + 0.85), { step });
+    const least = step.pause ? Math.max(T.least, 4.5) : n ? T.least : T.look;
+    const c = chapter("put", step.title, Math.max(least, done - start + 0.85), { step });
+    if (step.pause && at.has(step.pause.host)) cuts.push({ start: c.start, end: c.end, body: at.get(step.pause.host)!, z: step.pause.z });
     const frameOf = (m: MoveTimed) => (m.host === undefined ? assembled : (t: number) => poseAt(tracks[m.host!]!.spans, t));
     // What stands on the bench as this goes on: what is in its place, or will be by the end of it, and what still waits.
     const mine = new Set(moves.flatMap((m) => m.bodies));
+    // Keep only installed parts and pieces used in this step on stage during close-ups so waiting future-step parts cannot crop half-way into the viewport edge.
+    const stepActive = new Set<number>([...placed, ...mine]);
+    for (const m of moves) {
+      for (const r of m.riders) stepActive.add(r);
+      if (m.move.into !== undefined && at.has(m.move.into)) {
+        const h = at.get(m.move.into)!;
+        stepActive.add(h);
+        for (const r of riders(h)) stepActive.add(r);
+      }
+    }
+    for (const s of step.about) if (at.has(s)) stepActive.add(at.get(s)!);
+    if (step.pause && at.has(step.pause.host)) stepActive.add(at.get(step.pause.host)!);
+    for (const [s, h] of host) if (stepActive.has(h)) stepActive.add(s);
+    putSpans.push({ start: c.start, end: c.end, active: stepActive, ...(step.installed ? { installed: true } : {}) });
     const standing_ = [...placed, ...moves.filter((m) => m.move.into === undefined).flatMap((m) => m.bodies)].map((i) => ({ i, box: boxed(bodies[i]!.points, is) }));
     const still = [...standing_, ...waiting.filter((i) => !placed.has(i)).map((i) => ({ i, box: homeBox(i) }))];
     for (const m of timed) {
@@ -612,13 +659,24 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
         const home = homes.get(i) ?? IDENTITY, half = middleSpan(bodies[i]!, home);
         const mouth = (t: number) => compose(frame(t), slid(mouthOf(m.move)));
         const [a, b] = [moved(home, middles[i]!), moved(compose(standOf(m.host), slid(mouthOf(m.move))), middles[i]!)];
-        const over = Math.max(0, ...[...still, ...ahead].filter((o) => o.i !== i && riding.get(o.i) !== i && crosses(o.box, a, b, half + 3)).map((o) => o.box.max[2]));
+        const over = Math.max(step.pause ? turnedPeak : 0, ...[...still, ...ahead].filter((o) => o.i !== i && riding.get(o.i) !== i && crosses(o.box, a, b, half + 3)).map((o) => o.box.max[2]));
         const track = tracks[i]!;
-        track.spans.push(
-          { at: m.fly, pose: (t) => flown(home, mouth(t), middles[i]!, share(t, m.fly, m.into), over + half + 4) },
-          { at: m.into, pose: (t) => compose(frame(t), wayIn(m, t).move) },
-          { at: m.home, pose: frame },
-        );
+        if (step.installed) {
+          // On installed steps the cutting mat is gone: enter cleanly along the open approach mouth instead of swooping through the tabletop.
+          const approachStart = (t: number) => compose(frame(t), slid(scaled(mouthOf(m.move), 1.35)));
+          track.spans.push(
+            { at: c.start, pose: approachStart },
+            { at: m.fly, pose: (t) => flown(approachStart(t), mouth(t), middles[i]!, share(t, m.fly, m.into), 0) },
+            { at: m.into, pose: (t) => compose(frame(t), wayIn(m, t).move) },
+            { at: m.home, pose: frame },
+          );
+        } else {
+          track.spans.push(
+            { at: m.fly, pose: (t) => flown(home, mouth(t), middles[i]!, share(t, m.fly, m.into), over + half + 4) },
+            { at: m.into, pose: (t) => compose(frame(t), wayIn(m, t).move) },
+            { at: m.home, pose: frame },
+          );
+        }
         if (m.move.round) track.open = (t) => OPENS * ease(share(t, m.fly + 0.15, m.into)) * (1 - ease(share(t, lerp(m.into, m.home, CLOSES), m.home)));
         track.flashes.push(m.home + 0.08);
       }
@@ -649,16 +707,23 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     const about = !n ? step.about.map((s) => bodies[at.get(s)!]!).flatMap((b) => b.points) : [];
     if (!n) shoot(start, 1.2, grown(boxed(about.length ? about : [...placed].flatMap((i) => bodies[i]!.points), is), 4), turnNow, 30);
     views.forEach(({ host, turn, rise, of }, j) => {
-      const boxes = closeUps(of, standOf(host), host === undefined ? [...placed, ...mine] : [host, ...riders(host)]);
+      const work = host === undefined ? [...placed, ...mine] : [host, ...riders(host)];
+      const hostBodies = host === undefined ? [...placed] : [host, ...riders(host)];
+      const activeBodies = of.flatMap((m) => m.bodies);
+      const boxes = closeUps(of, standOf(host), work);
       const each = of.map((m, i) => ({ from: m.met, to: m.home, box: boxes[i]! }));
       const whole_ = united(...boxes), across = Math.max(...boxes.map(sizeOfBox));
-      const when = j ? views[j - 1]!.of.at(-1)!.home + 0.05 : start, over = 0.8 + Math.abs(swing(turnNow, turn)) / 110;
+      const when = j ? views[j - 1]!.of.at(-1)!.home + 0.05 : start, over = 0.5 + Math.abs(swing(turnNow, turn)) / 180;
       turnNow = turn;
       // Along with the hand from one to the next, where they lie too far apart to be seen close at once and it does not hurry.
       const gone = each.slice(1).reduce((sum, e, i) => sum + length(plus(middleOf(e.box), scaled(middleOf(each[i]!.box), -1))), 0);
-      if (sizeOfBox(whole_) > 1.25 * across && gone < 0.5 * across * (each.at(-1)!.to - each[0]!.from)) {
-        // It stays on each while that goes in and goes over as the hand does, evenly over what it sees in a moment.
+      if (of.length > 2 && sizeOfBox(whole_) > 1.25 * across && gone < 0.5 * across * (each.at(-1)!.to - each[0]!.from)) {
+        // It stays on each while that goes in, glides to the next, and pulls back to frame all of them together once the last seats.
+        const settleAt = each.at(-1)!.to;
+        const settleEnd = Math.min(c.end - 0.1, settleAt + 0.55);
         const on = (t: number): Box => {
+          if (t >= settleEnd) return whole_;
+          if (t > settleAt) return between(each.at(-1)!.box, whole_, ease(share(t, settleAt, settleEnd)));
           const k = begun(each, (i) => each[i]!.from, t), now = each[k]!, next = each[k + 1];
           return next ? between(now.box, next.box, share(t, now.to, next.from)) : now.box;
         };
@@ -666,7 +731,40 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
           const seen = Array.from({ length: 11 }, (_, i) => on(t + (i - 5) * 0.06));
           return { min: scaled(seen.reduce((sum, b) => plus(sum, b.min), [0, 0, 0] as V3), 1 / seen.length), max: scaled(seen.reduce((sum, b) => plus(sum, b.max), [0, 0, 0] as V3), 1 / seen.length) };
         } });
-      } else shoot(when, over, whole_, turn, rise);
+      } else {
+        // Frame the full host, destination, and active arriving pieces from entry through mid-flight and settled with one clean margin (avoiding compounding padding).
+        const workBox = boxed(work.flatMap((i) => bodies[i]!.points), standOf(host));
+        const dest = united(
+          workBox,
+          ...of.map(({ move, bodies: own }) => {
+            const here = own.flatMap((i) => bodies[i]!.points);
+            return united(boxed(here, standOf(host)), boxed(here, compose(standOf(host), slid(move.from as V3))), ...(move.aside ? [boxed(here, compose(standOf(host), slid(mouthOf(move))))] : []));
+          }),
+        );
+        const hostPose = host === undefined ? assembled : (t: number) => poseAt(tracks[host]!.spans, t);
+        const hostPts = hostBodies.flatMap((i) => bodies[i]!.points);
+        const maxLiveSpan = 2.6 * sizeOfBox(dest);
+        // Small steps (<= 6 active bodies) keep every arriving part in frame from entry; large multi-fastener steps track the currently moving / imminent bodies so the camera stays close.
+        const showAllActive = activeBodies.length <= 6;
+        const liveAt = (t: number): Box => {
+          const ct = clamp(t, when, c.end);
+          const parts: Box[] = [dest];
+          if (hostPts.length) parts.push(boxed(hostPts, hostPose(ct)));
+          for (const [mi, m] of of.entries()) {
+            if (!showAllActive && mi > 0 && ct < m.fly - 0.8) continue;
+            for (const i of m.bodies) {
+              const b = boxed(bodies[i]!.points, poseAt(tracks[i]!.spans, ct));
+              if (sizeOfBox(united(dest, b)) <= maxLiveSpan) parts.push(b);
+            }
+          }
+          const u = united(...parts);
+          return grown(u, Math.max(8, 0.08 * sizeOfBox(u)));
+        };
+        shots.push({ at: when, over, shot: { box: grown(dest, Math.max(8, 0.08 * sizeOfBox(dest))), turn, rise }, drift: DRIFT, follows: (t) => {
+          const seen = Array.from({ length: 7 }, (_, i) => liveAt(t + (i - 3) * 0.06));
+          return { min: scaled(seen.reduce((sum, b) => plus(sum, b.min), [0, 0, 0] as V3), 1 / seen.length), max: scaled(seen.reduce((sum, b) => plus(sum, b.max), [0, 0, 0] as V3), 1 / seen.length) };
+        } });
+      }
     });
     for (const m of moves) if (m.move.into === undefined) for (const i of [...m.bodies, ...m.riders]) placed.add(i);
   });
@@ -679,8 +777,8 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     const turns = parted(was).angleTo(parted(finished)) > 0.01;
     const t0 = now + 0.1, takes = turns ? T.turn : 0.4;
     const size = length(plus(whole.max, scaled(whole.min, -1))), points = free.flatMap((i) => bodies[i]!.points);
-    if (plan.steps.length) frames.push({ at: t0, pose: (t) => overMat(points, flown(was, finished, center, share(t, t0, t0 + takes), turns ? moved(was, center)[2] + size * 0.3 : 0)) });
-    shootFinished(built, 1.4, FRONT - 4, 26, 9);
+    if (plan.steps.length && !plan.host) frames.push({ at: t0, pose: (t) => overMat(points, flown(was, finished, center, share(t, t0, t0 + takes), turns ? moved(was, center)[2] + size * 0.3 : 0)) });
+    shootFinished(built, 1.4, plan.host ? hostHeroTurn : FRONT - 4, plan.host ? 16 : 26, 9);
     last.end = now = built + T.tail;
   }
 
@@ -690,6 +788,15 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
 
   const intro = shownFinished ? { start: shownFinished.end - 0.7, end: shownFinished.end } : undefined;
   const pulse = (t: number, middle: number) => Math.exp(-(((t - middle) / 0.17) ** 2));
+  const firstInstalledStart = plan.host ? putSpans.find((p) => p.installed)?.start : undefined;
+  if (firstInstalledStart !== undefined) {
+    // Paused manual stepping to the bench chapter immediately before installation lands before its 0.25 s exit fade
+    // so gathered parts stay at 100% opacity on the mat while continuous playback still clears them before the host appears.
+    const prevBench = chapters.find((ch) => Math.abs(ch.end - firstInstalledStart) < 1e-3);
+    if (prevBench && prevBench.settled === undefined) {
+      prevBench.settled = Math.max(prevBench.start + 0.1, prevBench.end - 0.35);
+    }
+  }
 
   return {
     chapters,
@@ -704,13 +811,48 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
       const before = intro && t < intro.end;
       const pale = pales.find((p) => t >= p.start && t < p.end);
       const paling = pale ? ease(share(t, pale.start + 0.15, pale.start + 0.6)) * (1 - ease(share(t, pale.end - 0.35, pale.end))) : 0;
+      const gatherFade =
+        gatherSpan && t >= gatherSpan.start && t < Math.min(built, gatherSpan.end + 0.35)
+          ? ease(share(t, gatherSpan.start, gatherSpan.start + 0.35)) * (t < gatherSpan.end ? 1 : 1 - ease(share(t, gatherSpan.end, gatherSpan.end + 0.35)))
+          : 0;
+      const cut = cuts.find((u) => t >= u.start && t < u.end);
+      const putIdx = putSpans.findIndex((p) => t >= p.start && t < p.end);
+      const putSpan = putIdx >= 0 ? putSpans[putIdx] : undefined;
+      const prevPut = putIdx > 0 ? putSpans[putIdx - 1] : undefined;
+      const isInstalledNow = !!(plan.host && (before || putSpan?.installed || t >= built));
+      // Before switching from the cutting mat to the stationary host, fade bench-laid pieces cleanly out so none linger inside the tabletop.
+      const benchExitFade =
+        !isInstalledNow && firstInstalledStart !== undefined && t >= firstInstalledStart - 0.25 && t < firstInstalledStart
+          ? 1 - ease(share(t, firstInstalledStart - 0.25, firstInstalledStart))
+          : 1;
       const picture: Picture = {
+        ...(isInstalledNow ? { installed: true } : {}),
         bodies: tracks.map((track, i) => {
+          // Stationary mounted host cutaways are rendered seamlessly by the extended host visual, never as floating chunks.
+          if (fixedHostBodies.has(i)) return { pose: finished, shown: 0, white: 0 };
           if (before) return { pose: finished, shown: 1 - ease(share(t, intro.start, intro.end)), white: 0 };
           // Not there yet: where it would be is not asked, as that may be on a machine nobody has looked at.
           if (t < track.seen) return { pose: finished, shown: 0, white: 0 };
           const lit = Math.max(0, ...track.flashes.map((f) => pulse(t, f)));
-          return { pose: poseAt(track.spans, t), shown: (t >= track.whole ? 1 : ease(share(t, track.seen, track.whole))) * (pale && !pale.keep.has(i) ? 1 - GHOST * paling : 1), white: lit * LIT, ...(track.open ? { open: track.open(t) } : {}), ...(track.leaves !== undefined && t < track.leaves + 1 ? { layers: 1 - ease(share(t, track.leaves, track.leaves + 1)) } : {}) };
+          const muted = gatherFade && !gatherSpan!.kept.has(i) ? 1 - 0.72 * gatherFade : 1;
+          let stepVis = benchExitFade;
+          if (putSpan) {
+            const inNow = putSpan.active.has(i);
+            const enteredInstalled = !!(putSpan.installed && !prevPut?.installed);
+            const wasIn = enteredInstalled ? false : prevPut ? prevPut.active.has(i) : true;
+            if (!inNow) stepVis = wasIn ? 1 - ease(share(t, putSpan.start, putSpan.start + 0.25)) : 0;
+            else if (!wasIn) stepVis = ease(share(t, putSpan.start, putSpan.start + 0.25));
+          }
+          const cutaway = cut && cut.body === i ? cut.z : undefined;
+          const baseShown = (t >= track.whole ? 1 : ease(share(t, track.seen, track.whole))) * (pale && !pale.keep.has(i) ? 1 - GHOST * paling : 1) * muted * stepVis;
+          return {
+            pose: poseAt(track.spans, t),
+            shown: cutaway !== undefined ? baseShown * 0.76 : baseShown,
+            white: lit * LIT,
+            ...(track.open ? { open: track.open(t) } : {}),
+            ...(track.leaves !== undefined && t < track.leaves + 1 ? { layers: 1 - ease(share(t, track.leaves, track.leaves + 1)) } : {}),
+            ...(cutaway !== undefined ? { cut: cutaway } : {}),
+          };
         }),
       };
       const machine = machines.find((m) => t >= m.start - COMES && t < m.gone);
@@ -719,8 +861,12 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
       if (use) picture.tool = { ...use.held(t, share(t, use.start, use.end)), shown: Math.min(ease(share(t, use.start, use.start + 0.25)), 1 - ease(share(t, use.end - 0.25, use.end))) };
       return picture;
     },
-    shotAt(t) {
+    shotAt(t, snap = false) {
       const k = begun(shots, (i) => shots[i]!.at, t);
+      if (snap && shots[k]) {
+        const s = shots[k]!;
+        return { shots: [{ shot: { ...s.shot, box: s.follows?.(t) ?? s.shot.box, turn: s.shot.turn + s.drift * (t - s.at), rise: s.shot.rise }, share: 1 }], cut: s.at };
+      }
       const out: Array<{ shot: Shot; share: number }> = [];
       let left = 1;
       for (let i = k; i >= 0 && left > 1e-3; i--) {
@@ -733,13 +879,14 @@ export function timelineOf(plan: MakingPlan, bodies: readonly Body[], room: Room
     },
   };
 
-  /** What a view takes in of each thing as it goes in, with enough of the `work` round it to tell where that is. */
+  /** What a view takes in of each thing as it goes in: its full approach path and enough of the `work` round it so neither the moving piece nor its target crops off-screen. */
   function closeUps(of: readonly Going[], frame: Move, work: readonly number[]): Box[] {
     const all = boxed(work.flatMap((i) => bodies[i]!.points), frame), size = sizeOfBox(all);
     return of.map(({ move, bodies: own }) => {
       const here = own.flatMap((i) => bodies[i]!.points);
-      const box = united(boxed(here, frame), boxed(here, compose(frame, slid(scaled(move.from as V3, 0.35)))));
-      return nearTo(box, Math.max(1.6 * sizeOfBox(box), 0.42 * size), all);
+      const box = united(boxed(here, frame), boxed(here, compose(frame, slid(move.from as V3))), ...(move.aside ? [boxed(here, compose(frame, slid(mouthOf(move))))] : []));
+      const near = nearTo(box, Math.max(1.8 * sizeOfBox(box), 0.72 * size), all);
+      return grown(near, Math.max(6, 0.08 * sizeOfBox(near)));
     });
   }
 

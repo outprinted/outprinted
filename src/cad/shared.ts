@@ -188,6 +188,8 @@ export interface PartEntry {
   bodies: number[];
   /** Raw solid names from the build, for matching exploded-view body names. */
   solidNames: string[];
+  /** True when all solids belong to a stationary horizontal mounting host (`have=True, fixed=True` desk/table/shelf). */
+  host?: true;
 }
 
 /**

@@ -7,7 +7,7 @@ import { type StageScene, useShowOnStage } from "../onStage";
 import { spread } from "../spread";
 import { type StageTabProps, TabPanel } from "../tabs/TabPanel";
 import type { Studies } from "../../../cad/study/types";
-import { valueAt, figures, within, withUnit } from "../../../cad/study/reading";
+import { figures, initialValue, valueAt, within, withUnit } from "../../../cad/study/reading";
 import { CutScene } from "./cutScene";
 import { keyOf, type StudyPiece } from "./pieces";
 import { type Saying, StudyLabels } from "./StudyLabels";
@@ -26,6 +26,11 @@ export function StudyStage({ sessionId, build, phone, ask, study: id }: StageTab
   const [charted, setCharted] = useState<string | null>(null);
   const [lit, setLit] = useState<string | null>(null);
   const [turned, setTurned] = useState(false);
+
+  useEffect(() => {
+    setX(null);
+    setCharted(null);
+  }, [id]);
 
   // It opens once, as the tab does: a part built anew is cut anew where it stands.
   const opened = useRef(false);
@@ -54,10 +59,16 @@ export function StudyStage({ sessionId, build, phone, ask, study: id }: StageTab
     cut.onClick = (piece) => setCharted(piece.values[0]!);
     cut.onTurned = () => setTurned(true);
   }, [cut]);
-  useEffect(() => cut?.set(x), [cut, x]);
-  useEffect(() => cut?.point(cut.pieces.find((p) => p.key === lit) ?? null), [cut, lit]);
+  const value = study && (study.values.find((v) => v.key === charted) ?? initialValue(study));
+  const activePiece = value ? (keyOf(value) ?? null) : null;
 
-  const value = study && (study.values.find((v) => v.key === charted) ?? study.values.find((v) => v.headline) ?? study.values[0]);
+  useEffect(() => cut?.set(x), [cut, x]);
+  useEffect(() => {
+    if (!cut) return;
+    const target = lit ?? (cut.pieces.length > 1 ? activePiece : null);
+    cut.point(cut.pieces.find((p) => p.key === target) ?? null, lit ? 1 : 0.85);
+  }, [cut, lit, activePiece]);
+
   /** What each piece's name says: the value charted where it is that piece's, else its first. */
   const says = useMemo(() => {
     const out = new Map<string, Saying>();
@@ -70,11 +81,20 @@ export function StudyStage({ sessionId, build, phone, ask, study: id }: StageTab
     return out;
   }, [study, value, x]);
 
-  const input = useMemo(() => study && { label: study.input.label, value: withUnit(figures(x), study.input.unit), part: Math.abs(x) / Math.max(...study.at.map(Math.abs)) }, [study, x]);
+  const input = useMemo(() => study && { label: study.input.label, value: withUnit(figures(x), study.input.unit) }, [study, x]);
   const about = study ? `In the study "${study.name}" of this part, with ${study.input.label.toLowerCase()} at ${withUnit(figures(x), study.input.unit)}:` : "";
   const overlay = cut && input && (
     <>
-      <StudyLabels cut={cut} lit={lit} says={says} input={input} onPoint={(p: StudyPiece | null) => setLit(p?.key ?? null)} phone={phone} />
+      <StudyLabels
+        cut={cut}
+        lit={lit}
+        active={activePiece}
+        says={says}
+        input={input}
+        onPoint={(p: StudyPiece | null) => setLit(p?.key ?? null)}
+        onPick={(p: StudyPiece) => setCharted(p.values[0]!)}
+        phone={phone}
+      />
       <StudyDock
         about={about}
         ask={ask}
@@ -89,7 +109,7 @@ export function StudyStage({ sessionId, build, phone, ask, study: id }: StageTab
   useShowOnStage(
     useMemo<StageScene | null>(
       () => cut && { sessionId, scene: cut.scene, box: cut.box, from: cut.from, flat: true, attach: cut.attach, tick: cut.tick, turned: cut.turned, over: cut.over, click: cut.click, overlay },
-      [cut, sessionId, lit, says, input, turned, phone, about],
+      [cut, sessionId, lit, activePiece, says, input, turned, phone, about],
     ),
   );
 

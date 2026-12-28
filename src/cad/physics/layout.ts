@@ -1,3 +1,4 @@
+import type { MountedHost } from "../host";
 import { amountOf, targetOf } from "./actions";
 import { eulerDegToQuat, rotateVecByQuat } from "./inertia";
 import { type Board, boardUnder } from "./surface";
@@ -166,8 +167,32 @@ function layOut({ bounds, wall, ...scene }: { bounds: Bounds } & Scene): Laid {
   };
 }
 
-/** The place of `scene` as it starts, and the wall in it: `hung`, where it hangs on one. */
-export function placeOf(scene: Scene & Parameters<typeof boundsOf>[0], hung?: Wall): { laid: Laid; wall?: Wall } {
+/** The place of `scene` as it starts, and the wall in it: `hung`, where it hangs on one; `host`, where a fixed desk/table/shelf edge anchors the room. */
+export function placeOf(scene: Scene & Parameters<typeof boundsOf>[0], hung?: Wall, host?: MountedHost): { laid: Laid; wall?: Wall } {
+  if (host) {
+    const bounds = boundsOf(scene);
+    const turn = (Math.atan2(host.outward[0], -host.outward[1]) * 180) / Math.PI;
+    const sMid = 0.5 * (host.sMin + host.sMax);
+    const at: Vec3 = host.dAxis === 0 ? [host.dFront, sMid, host.zMax] : [sMid, host.dFront, host.zMax];
+    const size = Math.max(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2], 120);
+    const hx = Math.max(90, 0.5 * (host.sMax - host.sMin) + 45);
+    // Keep desktop props cleanly behind the front bevel edge while aligning the far wall with the rear desk edge.
+    const hy = host.kind === "shelf" ? 70 : 210;
+    const back = Math.max(host.kind === "shelf" ? 180 : 300, host.depthMm - hy);
+    const tall = Math.max(80, bounds.max[2] - host.zMax + 60);
+    const laid: Laid = {
+      at,
+      turn,
+      room: { hx, hy, run: [0, 0], tall, rise: 0, near: nearOf(size), back, size },
+    };
+    const [c, s] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
+    const wallDist = hy + back;
+    const wall: Wall = {
+      at: [at[0] - s * wallDist, at[1] + c * wallDist, at[2]],
+      toward: [s, -c, 0],
+    };
+    return { laid, wall };
+  }
   const laid = layOut({ ...scene, bounds: boundsOf(scene), ...(hung ? { wall: hung } : {}) });
   const wall = hung ?? wallOf(laid);
   return { laid, ...(wall ? { wall } : {}) };

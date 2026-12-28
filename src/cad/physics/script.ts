@@ -86,6 +86,7 @@ export interface SimBodyData {
   forward: Vec3;
   right: Vec3;
   mass: number;
+  grabbed?: boolean;
 }
 
 export interface SimSiteView {
@@ -181,6 +182,7 @@ export interface ScriptHost {
   readonly defaultGravity: Vec3;
   readonly defaultWind: Vec3;
   time(): number;
+  grabbedBodyId?(): string | null;
   resolveBody(name: string): { mjBody: number; id: string; label: string; fixed: boolean } | null;
   readBody(mjBody: number, id: string, label: string): SimBodyData;
   bodyComM(mjBody: number): Vec3;
@@ -582,7 +584,7 @@ const SANDBOX_BOOTSTRAP = `
   globalThis.Date = SimDate;
   globalThis.performance = { now: () => __simMs() };
 
-  function makeBodyView(id, label, px, py, pz, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz, fx, fy, fz, rx, ry, rz, ux, uy, uz, mass) {
+  function makeBodyView(id, label, px, py, pz, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz, fx, fy, fz, rx, ry, rz, ux, uy, uz, mass, grabbed) {
     return {
       id,
       label,
@@ -594,6 +596,7 @@ const SANDBOX_BOOTSTRAP = `
       right: [rx, ry, rz],
       up: [ux, uy, uz],
       mass,
+      grabbed,
       worldPoint(p) {
         return [
           px + fx * p[0] + rx * p[1] + ux * p[2],
@@ -1149,6 +1152,7 @@ export function createScriptRuntime(
       vm.newNumber(b.up[1]),
       vm.newNumber(b.up[2]),
       vm.newNumber(b.mass),
+      b.grabbed ? vm.true : vm.false,
     ];
     try {
       const res = vm.callFunction(makeBodyViewFn, vm.undefined, args);
@@ -1206,6 +1210,14 @@ export function createScriptRuntime(
         enumerable: true,
         configurable: false,
         value: stateHandle,
+      });
+      vm.defineProp(worldHandle, "grabbed", {
+        enumerable: true,
+        configurable: false,
+        get: () => {
+          const gid = host.grabbedBodyId?.() ?? null;
+          return gid === null ? vm.null : vm.newString(gid);
+        },
       });
 
       setOwnedProp(vm, worldHandle, "rand", vm.newFunction("rand", () => vm.newNumber(prng())));

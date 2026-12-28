@@ -1,9 +1,8 @@
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, ListChecksIcon, WrenchIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, CopyIcon, ExternalLinkIcon, ListChecksIcon, WrenchIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@platform/ui/button.tsx";
-import { CopyButton } from "@platform/ui/copy.tsx";
+import { copyToClipboard } from "@platform/ui/copy.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@platform/ui/dropdown-menu.tsx";
-import { Segments } from "@platform/ui/segments.tsx";
 import { useStore } from "@platform/ui/store.ts";
 import { cn } from "@platform/ui/utils.ts";
 import { plural } from "@platform/shared/fmt.ts";
@@ -37,21 +36,69 @@ interface Props {
 /** What is a line of words to a mouse is as tall as a thumb to a finger, with nothing moved to make the room. */
 const THUMB = "relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3";
 
-/** Behind a small picture: light enough for a black part to stand out from. */
-const LIT = "bg-foreground/20";
+/** Behind a small picture: neutral mid-tone card so both dark PETG/TPU and white PLA parts read crisply. */
+const LIT = "bg-foreground/26 ring-1 ring-inset ring-border/70";
 
 const CHECKED = "Have someone qualified check the design before you rely on it.";
+
+const VIEWS = [
+  { id: "steps", label: "Steps" },
+  { id: "parts", label: "Parts" },
+] as const;
 
 /** What stands beside the bench: everything to have, make and do, in the order it is done, or each part by itself. */
 export function MakingPanel(props: Props) {
   const [view, setView] = useState<"steps" | "parts">("steps");
+  const baseId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   return (
     <TabPanel label="Build it" phone={props.phone} className="overflow-hidden">
       <div className="flex shrink-0 items-center justify-between gap-2 border-border border-b px-3 py-2">
-        <Segments aria-label="What the panel lists" segments={[{ value: "steps", label: "Steps" }, { value: "parts", label: "Parts" }]} value={view} onChange={setView} className="[&_label]:px-3" />
+        <div role="tablist" aria-label="What the panel lists" className="flex max-w-full rounded-lg border border-border-strong p-0.5">
+          {VIEWS.map((tab, i) => {
+            const selected = view === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => void (tabRefs.current[i] = el)}
+                id={`${baseId}-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`${baseId}-panel-${tab.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setView(tab.id)}
+                onKeyDown={(e) => {
+                  const next =
+                    e.key === "ArrowRight" ? (i + 1) % VIEWS.length
+                    : e.key === "ArrowLeft" ? (i - 1 + VIEWS.length) % VIEWS.length
+                    : e.key === "Home" ? 0
+                    : e.key === "End" ? VIEWS.length - 1
+                    : -1;
+                  if (next < 0) return;
+                  e.preventDefault();
+                  setView(VIEWS[next]!.id);
+                  tabRefs.current[next]?.focus();
+                }}
+                className={cn(
+                  "cursor-pointer rounded-md px-3 py-1 text-meta transition-colors outline-none focus-visible:[box-shadow:var(--focus)] pointer-coarse:min-h-8",
+                  selected ? "bg-surface-3 text-foreground ring-1 ring-border-strong" : "text-muted-foreground hover:bg-surface-3/50 hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
         <Progress plan={props.plan} ticks={props.ticks} />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2" data-testid="making-panel">
+      <div
+        id={`${baseId}-panel-${view}`}
+        role="tabpanel"
+        aria-labelledby={`${baseId}-tab-${view}`}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+        data-testid="making-panel"
+      >
         {view === "steps" ? <Steps {...props} /> : <Parts {...props} />}
         {props.phone && <p className="px-2 pt-3 pb-1 text-dim text-meta">{CHECKED}</p>}
       </div>
@@ -74,16 +121,27 @@ const ORDERED: Partial<Record<Process, string>> = { print: "3D print", laser: "c
 
 function Steps({ sessionId, plan, play, pictures, ticks, shop, ask, onPrint }: Props) {
   const now = useStore(play.state);
+  const [printOpen, setPrintOpen] = useState<string | null>(null);
   const { chapters } = play.line;
   const at = now.built ? undefined : chapters[now.chapter];
   const before = chapters.find((c) => c.kind === "before");
   const gather = chapters.find((c) => c.kind === "gather");
   const put = chapters.filter((c) => c.kind === "put");
-  const others = plan.pieces.filter((p) => p.process === "buy");
+  const others = plan.pieces.filter((p) => p.process === "buy" && !p.fixed);
   const otherKeys = others.map((p) => assembleTickKey.item({ kind: "bought", name: p.name }));
   const putKeys = plan.steps.map((s) => s.tick);
   const open = (c: Chapter | undefined) => c && (() => play.goTo(c.number - 1));
-  const facts = (g: MakeGroup) => [g.material, g.minutes === undefined ? undefined : printTime(g.minutes * 60), g.grams === undefined ? undefined : grams(g.grams)].filter(Boolean).join(" · ");
+  const plateCount = plan.groups.filter((g) => g.process === "print").length;
+  const facts = (g: MakeGroup) =>
+    [
+      g.material,
+      g.plate !== undefined && plateCount > 1 ? `Plate ${g.plate + 1}/${plateCount}` : undefined,
+      g.bed ? `${g.bed[0]}×${g.bed[1]} mm bed` : undefined,
+      g.minutes === undefined ? undefined : printTime(g.minutes * 60),
+      g.grams === undefined ? undefined : grams(g.grams),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <ol className="space-y-1">
       {plan.tools.length > 0 && <Tools plan={plan} pictures={pictures} ticks={ticks} />}
@@ -99,13 +157,18 @@ function Steps({ sessionId, plan, play, pictures, ticks, shop, ask, onPrint }: P
       )}
       {plan.groups.map((g) => {
         const c = chapters.find((x) => x.group?.id === g.id);
+        const showInfo = printOpen === g.id;
         return (
           <Group key={g.id} title={g.heading} count={1} picture={pictures.get(g.makes[0]?.id ?? WHOLE)} current={!!c && at === c} ticked={done(g.ticks, ticks)} onTick={(on) => ticks.tick(g.ticks, on)} onOpen={open(c)}>
             <div className="space-y-1.5 pl-[52px]">
               {facts(g) && <p className="text-meta text-muted-foreground tabular-nums">{facts(g)}</p>}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <Downloads sessionId={sessionId} printed={g.process === "print"} />
-                {g.process === "print" && <Linked onClick={() => onPrint(g.plate)}>How to print</Linked>}
+                {g.process === "print" && (
+                  <Linked aria-expanded={showInfo} onClick={() => setPrintOpen(showInfo ? null : g.id)}>
+                    How to print
+                  </Linked>
+                )}
                 {ORDERED[g.process] && (
                   <Linked
                     onClick={() => ask(`Find a shop that can ${ORDERED[g.process]} ${g.makes.map((m) => `${m.count} × ${nameOf(plan, m.id)}`).join(", ")}${g.material ? ` in ${g.material}` : ""} for me from the STEP file, and say what to send them and what to ask.`)}
@@ -115,6 +178,22 @@ function Steps({ sessionId, plan, play, pictures, ticks, shop, ask, onPrint }: P
                   </Linked>
                 )}
               </div>
+              {showInfo && g.process === "print" && (
+                <div className="space-y-1.5 rounded-md border border-border bg-surface-3/60 p-2.5 text-meta text-muted-foreground">
+                  <p className="font-medium text-foreground">
+                    {g.plate !== undefined ? `Plate ${g.plate + 1} of ${plateCount}` : "Print plate"}
+                    {g.bed ? ` · Fits ${g.bed[0]} × ${g.bed[1]} mm bed` : ""}
+                    {g.layerMm ? ` · ${g.layerMm} mm layers` : ""}
+                  </p>
+                  <p>{countedOf(plan, g.makes)}</p>
+                  {g.how.length > 0 && <Sentences of={g.how} />}
+                  <div className="pt-0.5">
+                    <Linked onClick={() => onPrint(g.plate)} title="Opens the plate slicer in Editor (use the Build it tab to come back)">
+                      Open Print plate in Editor
+                    </Linked>
+                  </div>
+                </div>
+              )}
             </div>
             {c && at === c && (
               <Numbered chapter={c} current title={g.title}>
@@ -166,10 +245,10 @@ const countedOf = (plan: MakingPlan, makes: MakeGroup["makes"]) => {
   }
   return [...kinds.values()].map((k) => `${k.name}${k.count > 1 ? ` ×${k.count}` : ""}`).join(", ");
 };
-/** A program's own word for a piece as a heading has it: "lid" is "Lid", `front_wheel` "Front wheel". */
+/** A program's own word for a piece as a heading has it: "lid" is "Lid", `front_wheel` "Front wheel", while preserving camelCase brands like "iFlight". */
 const said = (name: string) => {
   const words = wordsOf(name);
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return /^[a-z][A-Z]/.test(words) ? words : words.charAt(0).toUpperCase() + words.slice(1);
 };
 
 function Sentences({ of }: { of: readonly string[] }) {
@@ -257,8 +336,8 @@ function Numbered({ as: As = "div", chapter, current, title, onOpen, ticked, onT
   );
 }
 
-const Linked = ({ children, ...props }: { children: ReactNode; onClick: () => void; title?: string }) => (
-  <button type="button" className={cn(THUMB, "cursor-pointer text-meta text-muted-foreground underline decoration-dim underline-offset-4 hover:text-foreground")} {...props}>
+const Linked = ({ children, ...props }: { children: ReactNode; onClick: () => void; title?: string; "aria-expanded"?: boolean }) => (
+  <button type="button" className={cn(THUMB, "cursor-pointer whitespace-nowrap text-meta text-muted-foreground underline decoration-dim underline-offset-4 hover:text-foreground")} {...props}>
     {children}
   </button>
 );
@@ -292,7 +371,7 @@ function Downloads({ sessionId, printed }: { sessionId: string; printed: boolean
 }
 
 /** A row that opens to a list, above the steps: the tools, the shopping. */
-function Opening({ picture, title, count, children, foot }: { picture: ReactNode; title: string; count: string; children: ReactNode; foot?: ReactNode }) {
+function Opening({ picture, title, count, children }: { picture: ReactNode; title: string; count: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="rounded-lg p-2 hover:bg-surface-2/60">
@@ -302,8 +381,7 @@ function Opening({ picture, title, count, children, foot }: { picture: ReactNode
         <span className="text-meta text-muted-foreground tabular-nums">{count}</span>
         <ChevronRightIcon className={cn("size-4 text-dim transition-transform", open && "rotate-90")} />
       </button>
-      {foot && <div className="mt-1.5 pl-[52px]">{foot}</div>}
-      {open && <ul className="mt-2 space-y-2">{children}</ul>}
+      {open && <div className="mt-2 space-y-2">{children}</div>}
     </li>
   );
 }
@@ -311,63 +389,73 @@ function Opening({ picture, title, count, children, foot }: { picture: ReactNode
 function Tools({ plan, pictures, ticks }: { plan: MakingPlan; pictures: Pictures; ticks: Ticks }) {
   return (
     <Opening picture={<WrenchIcon className="size-5" />} title="Tools" count={String(plan.tools.length)}>
-      {plan.tools.map((t) => (
-        <li key={t.id} className="flex items-center gap-3">
-          <Picture src={t.kind && pictures.get(toolPicture(t.kind))} what={t.name} ticked={ticks.done(assembleTickKey.tool(t.id))} onTick={(on) => ticks.tick([assembleTickKey.tool(t.id)], on)}>
-            <WrenchIcon className="size-4" />
-          </Picture>
-          <span className="min-w-0 flex-1">
-            {t.name}
-            <span className="block text-dim text-meta">{t.notes}</span>
-          </span>
-        </li>
-      ))}
+      <ul className="space-y-2">
+        {plan.tools.map((t) => (
+          <li key={t.id} className="flex items-center gap-3">
+            <Picture src={t.kind && pictures.get(toolPicture(t.kind))} what={t.name} ticked={ticks.done(assembleTickKey.tool(t.id))} onTick={(on) => ticks.tick([assembleTickKey.tool(t.id)], on)}>
+              <WrenchIcon className="size-4" />
+            </Picture>
+            <span className="min-w-0 flex-1">
+              {t.name}
+              <span className="block text-dim text-meta">{t.notes}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
     </Opening>
   );
 }
 
 const STANDS: Record<MakingBuy["purchase"], string> = { buy: "", shipping: "on its way", have: "have it" };
 
-/** What is bought, as the Print tab's shopping list has it: what is still to buy first, and copied. */
+/** What is bought, as the Print tab's shopping list has it: what is still to buy first, with copy/shop actions inside the expanded list. */
 function Shopping({ buy, shop }: { buy: readonly MakingBuy[]; shop: Props["shop"] }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const t = setTimeout(() => setCopyState("idle"), 2500);
+    return () => clearTimeout(t);
+  }, [copyState]);
   const wanted = buy.filter((b) => b.purchase === "buy");
   const text = wanted.map((b) => `${b.count} × ${b.name}${b.url ? ` ${b.url}` : ""}`).join("\n");
   return (
-    <Opening
-      picture={<ListChecksIcon className="size-5" />}
-      title="What to buy"
-      count={wanted.length ? plural(wanted.length, "item") : "you have it all"}
-      foot={
-        wanted.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <CopyButton text={text} size="sm" className="bg-foreground text-background hover:bg-foreground/85 hover:text-background">
-              Copy list
-            </CopyButton>
-            {wanted.some((b) => !b.url) && (
-              <Linked onClick={shop.ask} title={shop.copied ? "Copies a request for your agent to find a shop's page for each" : "Asks the agent to find a shop's page for each"}>
-                Find where to buy
-              </Linked>
-            )}
-          </div>
-        )
-      }
-    >
-      {[...wanted, ...buy.filter((b) => b.purchase !== "buy")].map((b) => (
-        <li key={b.name} className="flex items-baseline gap-2 pl-[52px]">
-          <span className={cn("min-w-0 flex-1", b.purchase !== "buy" && "text-muted-foreground")}>
-            {b.url ? (
-              <a href={b.url} target="_blank" rel="noreferrer" className="underline decoration-dim underline-offset-4 hover:text-primary">
-                {b.name}
-                <ExternalLinkIcon className="ml-1 inline size-3 text-dim" />
-              </a>
-            ) : (
-              b.name
-            )}
-            {STANDS[b.purchase] && <span className="ml-1.5 text-dim text-meta">{STANDS[b.purchase]}</span>}
-          </span>
-          <span className="text-muted-foreground tabular-nums">×{b.count}</span>
-        </li>
-      ))}
+    <Opening picture={<ListChecksIcon className="size-5" />} title="What to buy" count={wanted.length ? plural(wanted.length, "item") : "you have it all"}>
+      {wanted.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-[52px]">
+          <Button
+            type="button"
+            size="sm"
+            className="bg-foreground text-background hover:bg-foreground/85 hover:text-background"
+            onClick={() => void copyToClipboard(text).then((ok) => setCopyState(ok ? "copied" : "failed"))}
+          >
+            {copyState === "copied" ? <CheckIcon /> : copyState === "failed" ? <CircleAlertIcon className="text-warning" /> : <CopyIcon />}
+            <span aria-live="polite">{copyState === "copied" ? "Copied!" : copyState === "failed" ? "Copy failed" : "Copy list"}</span>
+          </Button>
+          {wanted.some((b) => !b.url) && (
+            <Linked onClick={shop.ask} title={shop.copied ? "Copies a request for your agent to find a shop's page for each" : "Asks the agent to find a shop's page for each"}>
+              Find where to buy
+            </Linked>
+          )}
+        </div>
+      )}
+      <ul className="space-y-2">
+        {[...wanted, ...buy.filter((b) => b.purchase !== "buy")].map((b) => (
+          <li key={b.name} className="flex items-baseline gap-2 pl-[52px]">
+            <span className={cn("min-w-0 flex-1", b.purchase !== "buy" && "text-muted-foreground")}>
+              {b.url ? (
+                <a href={b.url} target="_blank" rel="noreferrer" className="underline decoration-dim underline-offset-4 hover:text-primary">
+                  {b.name}
+                  <ExternalLinkIcon className="ml-1 inline size-3 text-dim" />
+                </a>
+              ) : (
+                b.name
+              )}
+              {STANDS[b.purchase] && <span className="ml-1.5 inline-block shrink-0 whitespace-nowrap text-dim text-meta">{STANDS[b.purchase]}</span>}
+            </span>
+            <span className="text-muted-foreground tabular-nums">×{b.count}</span>
+          </li>
+        ))}
+      </ul>
     </Opening>
   );
 }
@@ -377,34 +465,41 @@ const MADE: Record<Process, string> = { print: "Printed", laser: "Cut from a she
 /** Each part by itself: its picture, how many, how it comes to be, and the steps it is in, each a way there. */
 function Parts({ plan, play, pictures }: Props) {
   const { chapters } = play.line;
+  const purchase = new Map(plan.buy.map((b) => [b.name, b.purchase]));
   const inSteps = (p: MakingPiece) => {
     const solids = new Set(play.bodies.filter((b) => b.piece === p.id).flatMap((b) => b.solids));
-    return chapters.filter((c) => c.group?.makes.some((m) => m.id === p.id) || c.step?.about.some((i) => solids.has(i)));
+    return chapters.filter((c) => c.group?.makes.some((m) => m.id === p.id) || c.step?.about.some((i) => solids.has(i)) || (c.step?.pause !== undefined && solids.has(c.step.pause.host)));
   };
-  const [made, bought] = [plan.pieces.filter((p) => p.process !== "buy"), plan.pieces.filter((p) => p.process === "buy")];
+  const [made, bought] = [plan.pieces.filter((p) => p.process !== "buy"), plan.pieces.filter((p) => p.process === "buy" && !p.fixed)];
   return ([["Made", made], ["Bought", bought]] as const).map(
     ([title, pieces]) =>
       pieces.length > 0 && (
         <section key={title} aria-label={title} className="mb-2">
           <h3 className="px-2 pt-1 pb-1.5 text-meta text-muted-foreground">{title}</h3>
           <ul>
-            {pieces.map((p) => (
-              <li key={p.id} data-testid="making-part" className="flex items-center gap-3 rounded-lg p-2 hover:bg-surface-2/60">
-                <span className={cn("grid size-14 shrink-0 place-items-center overflow-hidden rounded-md", LIT)}>{pictures.get(p.id) && <img src={pictures.get(p.id)} alt="" className="size-14" draggable={false} />}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{said(p.name)}</span>
-                  <span className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
-                    {title === "Made" && MADE[p.process]}
-                    {inSteps(p).map((c) => (
-                      <button key={c.number} type="button" title={c.title} onClick={() => play.goTo(c.number - 1)} className="cursor-pointer rounded bg-surface-3 px-1.5 py-0.5 tabular-nums hover:text-foreground pointer-coarse:h-control pointer-coarse:px-3">
-                        Step {c.number}
-                      </button>
-                    ))}
+            {pieces.map((p) => {
+              const status = title === "Bought" ? STANDS[purchase.get(p.name) ?? "buy"] : "";
+              return (
+                <li key={p.id} data-testid="making-part" className="flex items-center gap-3 rounded-lg p-2 hover:bg-surface-2/60">
+                  <span className={cn("grid size-14 shrink-0 place-items-center overflow-hidden rounded-md", LIT)}>{pictures.get(p.id) && <img src={pictures.get(p.id)} alt="" className="size-14" draggable={false} />}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">
+                      {said(p.name)}
+                      {status && <span className="ml-1.5 inline-block shrink-0 whitespace-nowrap font-normal text-dim text-meta">{status}</span>}
+                    </span>
+                    <span className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
+                      {title === "Made" && MADE[p.process]}
+                      {inSteps(p).map((c) => (
+                        <button key={c.number} type="button" title={c.title} onClick={() => play.goTo(c.number - 1)} className="cursor-pointer rounded bg-surface-3 px-1.5 py-0.5 tabular-nums hover:text-foreground pointer-coarse:h-control pointer-coarse:px-3">
+                          Step {c.number}
+                        </button>
+                      ))}
+                    </span>
                   </span>
-                </span>
-                <span className="text-muted-foreground tabular-nums">×{p.count}</span>
-              </li>
-            ))}
+                  <span className="text-muted-foreground tabular-nums">×{p.count}</span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ),

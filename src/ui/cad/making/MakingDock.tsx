@@ -100,6 +100,15 @@ function Scrubber({ play }: { play: Play }) {
       onPointerMove={(e) => going.current !== null && to(e.clientX)}
       onPointerUp={letGo}
       onPointerCancel={letGo}
+      onKeyDown={(e) => {
+        if (e.key === "Home") {
+          e.preventDefault();
+          play.goTo(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          play.goTo(chapters.length - 1);
+        }
+      }}
     >
       {chapters.map((c, i) => (
         <span key={c.number} ref={(el) => void (pieces.current[i] = el)} className="h-1 min-w-[3px] overflow-hidden rounded-full bg-border-strong" style={{ flex: `${c.end - c.start} 1 0` }}>

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { builtDoc, type Doc, OK, rebuild, refused, type Result } from "../../commands/commands";
-import { sayReading } from "../physics/actions";
+import { sayReading, summarizeExcludedLabels } from "../physics/actions";
 import { compilePhysicsScene } from "../physics/compile";
 import { checkInitialPenetrations, listHeadlessScriptChecks, runHeadlessScriptChecks, runHeadlessTrials } from "../physics/nodeRunner";
 import type { PhysicsTrialReport, ScriptCheckReport, TrialAction } from "../physics/types";
@@ -109,10 +109,8 @@ export const CHECK_PHYSICS = {
         if (b.hulls.length > 0) parts.push(`${b.hulls.length} CoACD hulls`);
         if (b.primitives.length > 0) parts.push(`${b.primitives.length} prims`);
         const shape = parts.join(" + ") || "no collisions";
-        const uniqueExcluded = b.collisionExcludedLabels?.length ? [...new Set(b.collisionExcludedLabels)] : [];
-        const excl = uniqueExcluded.length
-          ? `; collision excluded (mass kept): ${uniqueExcluded.join(", ")}`
-          : "";
+        const exclLabels = b.collisionExcludedLabels?.length ? summarizeExcludedLabels(b.collisionExcludedLabels) : "";
+        const excl = exclLabels ? `; collision excluded (mass kept): ${exclLabels}` : "";
         return `${b.label} (${b.fixed ? "fixed" : `${b.massG.toFixed(1)} g`}, ${shape}${excl})`;
       })
       .join(", ");

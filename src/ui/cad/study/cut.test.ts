@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
+import type { MountedHost } from "../../../cad/host";
 import type { DeclaredStudy, Studies } from "../../../cad/study/types";
 import type { BuildMesh } from "../mesh";
 import { whole } from "../spread";
 import { bestCut, boxesOf, cutSolid, drawnOn, middlesOf, type Solids } from "./cut";
-import { CutScene } from "./cutScene";
+import { CutScene, extendHostForCut } from "./cutScene";
 import { areaOf, facesOf, inside, outlines, type Point } from "./outline";
 
 globalThis.devicePixelRatio ??= 1;
@@ -248,6 +249,166 @@ describe("CutScene lifecycle and fill", () => {
       expect(level.value).toBe(-20);
       cut.set(0);
       expect(level.value).toBeCloseTo(-42, 0);
+    } finally {
+      cut.dispose();
+    }
+  });
+
+  it("renders a 3D vector push arrow that scales with input, stays visible when end-on, and disposes cleanly", () => {
+    const built = buildMesh(new THREE.BoxGeometry(100, 120, 80), new THREE.BoxGeometry(40, 60, 40).translate(-60, 0, 20));
+    const pushStudy: DeclaredStudy = {
+      id: "study_1",
+      name: "Lateral bump",
+      about: "",
+      input: { label: "Lateral visor bump", unit: "N", start: 3.5, push: { at: [0, -50, 30], way: [1, 0, 0] } },
+      at: [1, 10, 25],
+      values: [
+        { key: "v1", label: "Tip-over", unit: "x", part: "Arc frame", solids: [0], values: [22, 2.2, 0.9], limit: { side: "min", value: 1.5, label: "min" }, headline: true },
+        { key: "v2", label: "Shear", unit: "MPa", part: "Paddle wing", solids: [1], values: [0.003, 0.03, 0.09], limit: { side: "max", value: 18, label: "max" } },
+      ],
+      assumes: [],
+      sources: [],
+      section: { axis: "x", at: 0 },
+    };
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
+    const matDispose = vi.spyOn(THREE.Material.prototype, "dispose");
+    try {
+      const g0 = new THREE.BufferGeometry().id;
+      const m0 = (new THREE.Material() as THREE.Material & { id: number }).id;
+      const cut = whole(CutScene.of(built, pushStudy, { parts: [], motions: [] }, false));
+      const createdGeos = new THREE.BufferGeometry().id - g0 - 1;
+      const createdMats = (new THREE.Material() as THREE.Material & { id: number }).id - m0 - 1;
+
+      const arrowRoot = cut.scene.getObjectByName("study-push-arrow");
+      expect(arrowRoot).toBeDefined();
+      const arrowMeshes: THREE.Mesh[] = [];
+      arrowRoot!.traverse((o) => {
+        if (o instanceof THREE.Mesh) arrowMeshes.push(o);
+      });
+      // Shaft + cone + their casings + contact ring halo/mark/dot
+      expect(arrowMeshes.length).toBeGreaterThanOrEqual(7);
+
+      // Even when facing the X=0 cut dead-on along push.way=[1,0,0], the 3D arrow cants so its projected tail is clearly offset from push.at.
+      let lastPlaced: { input: Array<{ x: number; y: number }> } | null = null;
+      cut.onFrame = (placed) => {
+        lastPlaced = placed;
+      };
+      const projectOrthoX = ([_x, y, z]: readonly [number, number, number]) => ({ x: 300 - y, y: 300 - z });
+      cut.attach({
+        redraw: () => {},
+        frame: () => {},
+        fly: () => {},
+        look: () => {},
+        eye: () => ({ from: [-500, 0, 20], to: [0, 0, 20] }),
+        before: () => ({ from: [-500, 0, 20], to: [0, 0, 20] }),
+        project: projectOrthoX,
+        size: () => ({ width: 656, height: 660 }),
+        warm: async () => {},
+        room: () => new THREE.Texture(),
+      });
+      cut.tick(100);
+      const atScreen = projectOrthoX(pushStudy.input.push!.at);
+      const tailAt35 = lastPlaced!.input[0]!;
+      const lenAt35 = Math.hypot(tailAt35.x - atScreen.x, tailAt35.y - atScreen.y);
+      expect(lenAt35).toBeGreaterThan(20);
+
+      // Scrubbing from 3.5 N to 25 N visibly grows the 3D arrow.
+      cut.set(25);
+      cut.tick(200);
+      const tailAt25 = lastPlaced!.input[0]!;
+      const lenAt25 = Math.hypot(tailAt25.x - atScreen.x, tailAt25.y - atScreen.y);
+      expect(lenAt25).toBeGreaterThan(lenAt35 * 1.4);
+
+      cut.dispose();
+      expect(new Set(geoDispose.mock.instances).size).toBe(createdGeos);
+      expect(new Set(matDispose.mock.instances).size).toBe(createdMats);
+    } finally {
+      geoDispose.mockRestore();
+      matDispose.mockRestore();
+    }
+  });
+
+  it("stretches a mounted desk host's rear edge without mutating the source buffer and shares stretched positions with the opening front half", () => {
+    // Solid 0: mount under desk; Solid 1: desk cutaway x in [-70, 0], y in [-35, 35], z in [0, 28].
+    const built = buildMesh(
+      new THREE.BoxGeometry(40, 40, 20).translate(10, 0, -10),
+      new THREE.BoxGeometry(70, 70, 28).translate(-35, 0, 14),
+    );
+    const host: MountedHost = {
+      kind: "desk",
+      solids: [1],
+      dAxis: 0,
+      sAxis: 1,
+      frontSign: 1,
+      outward: [1, 0, 0],
+      sMin: -35,
+      sMax: 35,
+      dBack: -70,
+      dFront: 0,
+      dFar: -680,
+      zMin: 0,
+      zMax: 28,
+      widthMm: 1400,
+      depthMm: 680,
+      floorDropMm: 740,
+      profile: [[-680, 0], [0, 0], [0, 28], [-680, 28]],
+      cutProfile: [[-70, 0], [0, 0], [0, 28], [-70, 28]],
+      color: "#c8924a",
+    };
+    const origPos = new Float32Array((built.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array);
+    const s = solids(
+      new THREE.BoxGeometry(40, 40, 20).translate(10, 0, -10),
+      new THREE.BoxGeometry(70, 70, 28).translate(-35, 0, 14),
+    );
+    const ext = extendHostForCut(s, host);
+    expect(ext.dExtFar).toBeLessThan(-120);
+    let minDeskX = Infinity;
+    for (const { start, count } of ext.solids.runs[1]!) {
+      for (let i = start; i < start + count; i++) {
+        minDeskX = Math.min(minDeskX, ext.solids.positions[ext.solids.index[i]! * 3]!);
+      }
+    }
+    expect(minDeskX).toBeCloseTo(ext.dExtFar, 3);
+
+    const study: DeclaredStudy = {
+      id: "study_host",
+      name: "Snag",
+      about: "",
+      input: { label: "Load", unit: "N", start: 2 },
+      at: [0, 5],
+      values: [{ key: "sf", label: "Safety", unit: "x", part: "mount", solids: [0], values: [5, 2], headline: true }],
+      assumes: [],
+      sources: [],
+      section: { axis: "y", at: 0 },
+    };
+    const cut = whole(CutScene.of(built, study, { parts: [], motions: [], host }, true));
+    try {
+      // Source mesh geometry is never mutated in place.
+      expect(Array.from((built.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array)).toEqual(Array.from(origPos));
+      // The opening front half (`renderOrder === 4`) uses stretched host positions and runs its depth pass in the transparent bucket so it never pre-occludes host color passes (`2.1`/`2.15`).
+      const frontMesh = cut.scene.children.find((o): o is THREE.Mesh => o instanceof THREE.Mesh && o.renderOrder === 4);
+      expect(frontMesh).toBeDefined();
+      const frontDepthMat = frontMesh!.material as THREE.ShaderMaterial;
+      expect(frontDepthMat.transparent).toBe(true);
+      expect(frontDepthMat.colorWrite).toBe(false);
+      expect(frontDepthMat.depthWrite).toBe(true);
+      const fp = (frontMesh!.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      let minFrontX = Infinity;
+      for (let i = 0; i < fp.length; i += 3) minFrontX = Math.min(minFrontX, fp[i]!);
+      expect(minFrontX).toBeCloseTo(ext.dExtFar, 3);
+
+      // The extended mounting host renders in its own FrontSide alpha-faded pass (`renderOrder === 2.0`/`2.1`) after normal solids (`0`/`1`),
+      // with `depthWrite: false` and `uHostAlpha = 1` so its faded rear tail writes zero depth and never occludes geometry behind it.
+      const hostDepth = cut.scene.children.find((o): o is THREE.Mesh => o instanceof THREE.Mesh && o.renderOrder === 2.0);
+      expect(hostDepth).toBeDefined();
+      expect((hostDepth!.material as THREE.ShaderMaterial).transparent).toBe(true);
+      const hostSurface = cut.scene.children.find((o): o is THREE.Mesh => o instanceof THREE.Mesh && o.renderOrder === 2.1);
+      expect(hostSurface).toBeDefined();
+      const hostMat = hostSurface!.material as THREE.ShaderMaterial;
+      expect(hostMat.side).toBe(THREE.FrontSide);
+      expect(hostMat.transparent).toBe(true);
+      expect(hostMat.depthWrite).toBe(false);
+      expect(hostMat.uniforms.uHostAlpha?.value).toBe(1);
     } finally {
       cut.dispose();
     }

@@ -3,6 +3,9 @@ import { useLabs } from "../../ui/account/door";
 import { studyIdeas } from "../../ui/cad/tabs/suggest";
 import type { Ask } from "../../ui/workbench/rail";
 
+/** Lowercase a leading prose word while preserving acronyms/model codes like X2HR, FPV, or USB-C. */
+const lowerLead = (s: string) => (/^[A-Z][A-Z0-9]/.test(s) ? s : `${s.charAt(0).toLowerCase()}${s.slice(1)}`);
+
 /** What to do with a part that is built, over the message box while nothing runs: open one of its tabs, or ask the agent. */
 export function NextUp({ view, asks, open, ask }: { view: CadView; /** A model can be asked. */ asks: boolean; open: (tab: string) => void; ask: (a: Ask) => void }) {
   const labs = useLabs();
@@ -12,8 +15,8 @@ export function NextUp({ view, asks, open, ask }: { view: CadView; /** A model c
   const chips: Array<{ label: string; title: string; run: () => void; asks?: true }> = [
     ...(labs ? [{ label: "Try it", title: "Drop it, push it, work it: the part in use, on the stage", run: () => open("try") }] : []),
     { label: "See how it goes together", title: "Each step of making it, played on the stage", run: () => open("build") },
-    ...(study ? [{ label: `See ${study.name.charAt(0).toLowerCase()}${study.name.slice(1)}`, title: "What the part does as one thing about it changes", run: () => open(`study:${study.id}`) }] : []),
-    ...(!study && idea ? [{ label: `Study ${idea.label.charAt(0).toLowerCase()}${idea.label.slice(1)}`, title: idea.why, run: () => ask({ request: "study", text: idea.about }), asks: true as const }] : []),
+    ...(study ? [{ label: `See ${lowerLead(study.name)}`, title: "What the part does as one thing about it changes", run: () => open(`study:${study.id}`) }] : []),
+    ...(!study && idea ? [{ label: `Study ${lowerLead(idea.label)}`, title: idea.why, run: () => ask({ request: "study", text: idea.about }), asks: true as const }] : []),
     { label: "Explain this design", title: "Ask why it is made the way it is", run: says("Explain this design: what each piece does, why it is shaped as it is, and which sizes matter most."), asks: true },
     { label: "More ideas", title: "Ask what else it could be", run: says("What would make this better, or take it further? Give me a few ideas, a line each, and wait for me to pick one."), asks: true },
   ];

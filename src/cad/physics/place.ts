@@ -1,3 +1,4 @@
+import { hostKindOf } from "../host";
 import type { SettingKind, Vec3, Wall } from "./types";
 
 /**
@@ -50,15 +51,22 @@ interface Said {
 /**
  * The place the program asks for, or else the first its title names, then what
  * it calls the whole, then its bodies, then its props. With none named, a desk, where most small things
- * live; but the plain studio for what is held in the air, as its program drew
- * what holds it, and a second desk under that would lie.
+ * live; for a named horizontal host (`desk`, `table`, `workbench`, `shelf`), that
+ * real room extends from the cutaway edge; for other fixed hosts (walls, doors,
+ * rails drawn by main.py), the plain studio keeps a second surface from clashing.
  */
 export function settingFor({ asked, title, called, names, props, fixed }: Said): SettingKind {
   if (asked) return asked;
   const mounted = !!fixed?.length;
   const whole = headOf(title ?? called ?? "");
-  // "Desk & mount" is one body drawn of both.
-  if (fixed?.flatMap((name) => plain(name).split(/ & | and | \+ |, /)).some((name) => HELD_BY.test(name) && name.split(" ").at(-1) !== whole)) return "studio";
+  // "Desk & mount" is one body drawn of both: a named horizontal host extends into its own room.
+  const fixedParts = fixed?.flatMap((name) => plain(name).split(/ & | and | \+ |, /)) ?? [];
+  for (const name of fixedParts) {
+    if (name.split(" ").at(-1) === whole) continue;
+    const hostKind = hostKindOf(name);
+    if (hostKind) return hostKind;
+  }
+  if (fixedParts.some((name) => HELD_BY.test(name) && name.split(" ").at(-1) !== whole)) return "studio";
   for (const words of [title ? [title] : [], called ? [called] : [], names, props.map((p) => THING[p] ?? p)]) {
     const text = words.map(plain).join(", ");
     // A wall holds what is fixed to it, and everything else falls off one: bodies that are all loose stand somewhere.

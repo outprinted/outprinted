@@ -135,8 +135,11 @@ export const checkInitialPenetrations = (scene: CompiledPhysicsScene): Promise<S
 export const overlapsAtStart = (scene: CompiledPhysicsScene, mm: number): Promise<InitialPenetration[]> => solvers.run<InitialPenetration[]>({ ask: { what: "overlaps", scene, mm } }).done;
 
 /** Runs `trials`, or all the scene has, one after another. `timeoutMs` caps each trial individually. */
-export const runHeadlessTrials = (scene: CompiledPhysicsScene, trials?: readonly DeclaredTrial[], opts?: { timeoutMs?: number }): Promise<PhysicsTrialReport[]> =>
-  solvers.run<PhysicsTrialReport[]>({ ask: { what: "trials", scene, trials: trials?.length ? trials : scene.trials }, timeoutMs: opts?.timeoutMs }).done;
+export const runHeadlessTrials = (scene: CompiledPhysicsScene, trials?: readonly DeclaredTrial[], opts?: { timeoutMs?: number }): Promise<PhysicsTrialReport[]> => {
+  const list = trials?.length ? trials : scene.trials;
+  if (list.length === 0) return Promise.resolve([]);
+  return solvers.run<PhysicsTrialReport[]>({ ask: { what: "trials", scene, trials: list }, timeoutMs: opts?.timeoutMs }).done;
+};
 
 /** Runs scripted checks exported by `sim.js` (or one matching `opts.name`). `timeoutMs` caps each check individually and terminates runaway workers. */
 export const runHeadlessScriptChecks = (scene: CompiledPhysicsScene, opts?: { name?: string; timeoutMs?: number }): Promise<ScriptCheckReport[]> =>

@@ -16,7 +16,7 @@ import { disposePhysicsScene, tickPhysics } from "./physics/physicsView";
 import { disposeSimRender } from "./sim/simView";
 import { dropHover } from "./viewportDraw";
 import { placeInk } from "./viewportPose";
-import { disposeMaterial, disposeObject, dress, floorGrid, frameBox, land, lookedFrom, refit, studioBackdrop, syncOrthoCamera, tickInside } from "./viewportScene";
+import { cutOff, disposeMaterial, disposeObject, dress, floorGrid, frame, frameBox, land, lookedFrom, refit, studioBackdrop, syncEditorHost, syncOrthoCamera, tickInside, untouched } from "./viewportScene";
 import { activeCamera, aimSectionPlane, CAMERA_FOV, drawn, FLIGHT_MS, GLIDE_REST, GRID_MIN, labelPill, LAMPS_UNDER_FINISHES, RING_PX, ringObject, SPOT_PX, STANDARD, token, worldPerPixel, type PartDisplay, type State } from "./viewportState";
 import { warm } from "./warm";
 
@@ -123,6 +123,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     main: null,
     hardware: initialHardware,
     withHardware: null,
+    editorHost: null,
     fitMapOn: false,
     fitMap: null,
     bedPose: false,
@@ -152,6 +153,7 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     physics: null,
     inside: outside(),
     sim: null,
+    simActive: false,
   };
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__viewport = st;
 
@@ -248,6 +250,11 @@ export function mountViewport(dom: ViewportDom, initialHardware: boolean, allowZ
     ro.disconnect();
     disposePhysicsScene(st);
     disposeSimRender(st);
+    if (st.editorHost) {
+      st.scene.remove(st.editorHost.visual.group);
+      st.editorHost.visual.dispose();
+      st.editorHost = null;
+    }
     for (const v of st.views) {
       if (v !== st.main) v.mesh.geometry.dispose();
       disposeMaterial(v.mesh.material);
@@ -411,6 +418,7 @@ export function applyDisplay(s: State, display: PartDisplay | null) {
   s.inside.to = display?.xray ? 1 : 0;
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) s.inside.uniform.value = s.inside.to;
   for (const v of s.views) dress(s, v);
+  syncEditorHost(s);
   s.redraw();
 }
 
@@ -449,6 +457,7 @@ export function attachOnStage(s: State, onStage: StageScene): () => void {
   if (onStage.flat) applyOrtho(s, true);
   onStage.scene.background = s.scene.background;
   s.onStage = onStage;
+  syncEditorHost(s);
   dropHover(s);
   frameBox(s, onStage.box, onStage.from ? [...onStage.from] : STANDARD.iso);
   onStage.attach({
@@ -473,6 +482,7 @@ export function attachOnStage(s: State, onStage: StageScene): () => void {
   return () => {
     onStage.attach(null);
     s.onStage = null;
+    syncEditorHost(s);
     if (!!s.ortho !== !!was.ortho) applyOrtho(s, !!was.ortho);
     s.camera.fov = CAMERA_FOV;
     s.camera.position.copy(was.at);
@@ -483,7 +493,11 @@ export function attachOnStage(s: State, onStage: StageScene): () => void {
     syncOrthoCamera(s);
     s.controls.update();
     s.fitted = was.fitted;
-    refit(s);
+    if (s.bedPose && s.shown && s.fitted && untouched(s) && cutOff(s, s.shown.mesh)) {
+      frame(s, s.shown.mesh, s.fitted.dir);
+    } else {
+      refit(s);
+    }
     s.redraw();
   };
 }

@@ -5,9 +5,10 @@ import { Button } from "@platform/ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@platform/ui/dropdown-menu.tsx";
 import { cn } from "@platform/ui/utils.ts";
 import { activeOffer, allListings, effectiveVerdict, listingNeedsReview, receivedQuantity, specDiffs, verdictKey } from "../../../cad/print/bom/listings";
-import { listOf, stockOf } from "../../../cad/print/bom/lists";
+import { listOf, partKey, stockOf } from "../../../cad/print/bom/lists";
 import { inferTools } from "../../../cad/print/bom/tools";
 import { type BomView, type Bought, type BoughtListing, type ListingVerdict, type OnHand, PURCHASES, type Purchase, type ShoppingSummary } from "../../../cad/print/bom/types";
+import type { CadView, PartEntry } from "../../../cad/shared";
 import { formatLinePrice } from "../../../cad/print/cost";
 import { amountWords } from "../../../cad/print/inventory/stock";
 import type { DocumentView } from "../../../shared/types";
@@ -48,9 +49,18 @@ const DOT: Record<Purchase, string> = {
   have: "bg-success",
 };
 
+/** Exclude stationary horizontal mounting hosts (desks, tables, shelves) from the Print tab's bought-parts BOM and cost totals. */
+export function nonHostBought(bought: readonly Bought[] | undefined, parts: readonly PartEntry[] | undefined): Bought[] {
+  if (!bought?.length) return [];
+  if (!parts?.some((p) => p.host)) return [...bought];
+  const hostKeys = new Set(parts.filter((p) => p.host).map((p) => partKey(p.purchase ?? p.name)));
+  return bought.filter((b) => !hostKeys.has(partKey(b.name)));
+}
+
 export function BoughtParts({ sessionId, view, busy, ask: onAsk, own }: TabProps) {
   const queries = useQueryClient();
-  const { bought = [], purchases, bomChoices, rev } = (view ?? {}) as Partial<DocumentView> & BomView;
+  const { bought: rawBought = [], parts: viewParts, purchases, bomChoices, rev } = (view ?? {}) as Partial<DocumentView> & Partial<CadView> & BomView;
+  const bought = nonHostBought(rawBought, viewParts);
   /** Moves and listing picks made here, shown at once until the document's view has them in. */
   const moved = useHeldWrites<Purchase>(rev);
   const pickedHeld = useHeldWrites<string>(rev);

@@ -11,7 +11,7 @@ import { assemblyView, explodeView } from "./explode";
 import { withFields } from "./mesh/meshbin";
 import { handlesOf } from "./handles";
 import { FACE, POINTING_FIELDS } from "./pointed";
-import { buildMesh, meshName } from "./read";
+import { buildMesh, meshName, mountedHostOf } from "./read";
 import { VIEW_NAMES } from "./shapes";
 import type { MeshIdentity } from "./shared";
 import { stagePicture, viewSheet } from "./sheet";
@@ -94,12 +94,14 @@ async function answer(s: Session, query: URLSearchParams): Promise<Response | nu
     const named = { ...(await identityOf(shown)), hardware: true as const };
     const mapped = await treeFitMap(shown, (await assemblyView(shown))?.pieces);
     if (!mapped) return json({ empty: true });
-    return streamed(mapped.mesh, { ...named, fitMap: mapped.stats });
+    const host = shown.shown ? await mountedHostOf(shown.shown).catch(() => null) : null;
+    return streamed(mapped.mesh, { ...named, fitMap: mapped.stats, ...(host ? { host } : {}) });
   }
   if (query.get("hardware")) {
     const { named, made: shown } = await derived((of) => (of.shown ? { of, shown: of.shown } : null));
     if (!shown) return json({ empty: true });
-    return streamed((await hardwareMesh(shown.of)) ?? (await buildMesh(shown.shown)), { ...named });
+    const host = await mountedHostOf(shown.shown).catch(() => null);
+    return streamed((await hardwareMesh(shown.of)) ?? (await buildMesh(shown.shown)), { ...named, ...(host ? { host } : {}) });
   }
   return json({ error: "name a view: ?explode=1, ?poses=1, ?fit_map=1 or ?hardware=1 (the build's own mesh is /mesh/<name>, the document's view its document route)" }, 400);
 }

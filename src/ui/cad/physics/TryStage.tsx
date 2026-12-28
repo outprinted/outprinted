@@ -5,12 +5,12 @@ import { cn } from "@platform/ui/utils.ts";
 import { moved } from "../../../cad/moves";
 import { sayNumber, sayReading, sliderOf } from "../../../cad/physics/actions";
 import { DRAG, type GrabMode } from "../../../cad/physics/sim";
-import type { DeclaredTrial, SimControl, Vec3 } from "../../../cad/physics/types";
+import type { DeclaredTrial, Vec3 } from "../../../cad/physics/types";
 import { ChangeButton, Dock, SoundButton } from "../tabs/Dock";
 import type { ViewportHandle } from "../Viewport";
 import type { Place } from "../Handles";
 import { type Mark, type Placed, placeMarks, type Rect, round } from "./marks";
-import { formatScriptControlValue, type Live, type Physics, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
+import { type Live, type Physics, useLive } from "./usePhysics";
 
 /**
  * What Try it lays over the stage: a mark on the part for each thing that can
@@ -31,7 +31,7 @@ interface Props {
 const CARD = "rounded-xl border border-border-strong bg-surface/90 shadow-black/40 shadow-lg backdrop-blur";
 
 /** What a button is called, where the stage is wide enough to say it beside its icon. */
-const WORDS = "@max-[680px]/stage:hidden";
+const WORDS = "@max-[740px]/stage:hidden";
 
 export function TryStage(props: Props) {
   const { physics, viewport, phone, inside, onInside, ask } = props;
@@ -47,12 +47,12 @@ export function TryStage(props: Props) {
   return (
     <div ref={layer} data-testid="try-stage" className="@container/stage pointer-events-none absolute inset-0 z-10 overflow-hidden">
       {scene && !loading && <Marks physics={physics} viewport={viewport} layer={layer} />}
-      {/* The numbers stand in the middle, and give way to the buttons where the stage is narrow. */}
-      <div className={cn("absolute inset-x-3 top-3 grid items-start gap-2", phone ? "grid-cols-[1fr_auto]" : "grid-cols-[1fr_auto_1fr]")}>
-        <div className={phone ? "" : "col-start-2"}>
+      {/* Readouts flex and wrap inside the remaining width so stage toolbar buttons always stay visible. */}
+      <div className="absolute inset-x-3 top-3 flex items-start justify-between gap-2">
+        <div className={cn("flex min-w-0 flex-1", phone ? "justify-start" : "justify-center")}>
           <Numbers live={physics.live} phone={phone} />
         </div>
-        <div data-covers className={cn("pointer-events-auto flex items-center gap-0.5 justify-self-end p-1", CARD)}>
+        <div data-covers className={cn("pointer-events-auto flex shrink-0 items-center gap-0.5 p-1", CARD)}>
         <Button size="sm" variant={inside ? "active" : "ghost"} aria-pressed={inside} aria-label="See inside" title="See inside the part" onClick={() => onInside(!inside)}>
           <ScanEyeIcon />
           <span className={WORDS}>See inside</span>
@@ -82,17 +82,24 @@ function Numbers({ live, phone }: { live: Live; phone: boolean }) {
   // One text for them all, so this is drawn again only when what is read changes.
   const said = useLive(live, (now) => (now?.readings ?? []).map((r) => `${r.label}\t${sayReading(r)}`).join("\n"));
   if (!said) return null;
+  const items = said.split("\n").map((line) => line.split("\t") as [string, string]);
+  const compact = phone || items.length > 4;
   return (
-    <div data-testid="try-numbers" data-covers className={cn("flex w-fit", phone ? "gap-4 px-3 py-1.5" : "gap-7 px-5 py-2", CARD)}>
-      {said.split("\n").map((line) => {
-        const [label, value] = line.split("\t");
-        return (
-          <div key={label} className="min-w-24">
-            <div className="whitespace-nowrap text-meta text-muted-foreground">{label}</div>
-            <div className={cn("whitespace-nowrap font-light tabular-nums leading-tight", phone ? "text-[22px]" : "text-[28px]")}>{value}</div>
-          </div>
-        );
-      })}
+    <div
+      data-testid="try-numbers"
+      data-covers
+      className={cn(
+        "flex max-w-full flex-wrap items-baseline",
+        compact ? "gap-x-3.5 gap-y-1 px-3 py-1.5" : "gap-x-5 gap-y-1 px-4 py-1.5 @min-[760px]/stage:gap-x-7 @min-[760px]/stage:px-5 @min-[760px]/stage:py-2",
+        CARD,
+      )}
+    >
+      {items.map(([label, value], i) => (
+        <div key={`${label}:${i}`} className={cn("min-w-0", !compact && "min-w-16 @min-[760px]/stage:min-w-20")}>
+          <div className="whitespace-nowrap text-meta text-muted-foreground">{label}</div>
+          <div className={cn("whitespace-nowrap font-light tabular-nums leading-tight", compact ? "text-[19px]" : "text-[22px] @min-[760px]/stage:text-[26px]")}>{value}</div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -103,15 +110,18 @@ const SHOWN = 2;
 /** The marks on the part. They are moved with each frame drawn, past React: it draws them again only when there are others. */
 function Marks({ physics, viewport, layer }: { physics: Physics; viewport: Props["viewport"]; layer: RefObject<HTMLDivElement | null> }) {
   const { scene, live, doing, open, grabbing } = physics;
+  const hasOverlay = useLive(live, (now) => !!(now?.overlay?.length));
   const parts = useRef(new Map<string, HTMLElement>());
   const placeRef = useRef<Place | null>(null);
   const was = useRef(new Map<string, Placed>());
 
   const trials = scene?.trials ?? [];
+  const scripted = !!scene?.script;
   const first = trials.filter((t) => t.id === open);
   const chosen = [...first, ...trials.filter((t) => t.id !== open).slice(0, SHOWN - first.length)];
-  // An action plays with nothing over it so the part stays clear to see.
-  const ids = grabbing || doing ? [] : [...chosen.map((t) => t.id), DRAG];
+  // Hide floating pins while an action/grab runs, and keep scripted simulations (and active `w.draw.*` overlays) free of competing callouts.
+  const ids = grabbing || doing || (scripted && (chosen.length === 0 || hasOverlay)) ? [] : scripted ? chosen.map((t) => t.id) : [...chosen.map((t) => t.id), DRAG];
+  const showDrag = ids.includes(DRAG);
 
   const paint = useCallback(() => {
     const [place, box, now] = [placeRef.current, layer.current, live.get()];
@@ -177,7 +187,7 @@ function Marks({ physics, viewport, layer }: { physics: Physics; viewport: Props
           </button>
         </div>
       ))}
-      {!!ids.length && (
+      {showDrag && (
         // The pointer goes through it to the part it is on.
         <span data-mark={DRAG}>
           <Pointer id={DRAG} part={part} />
@@ -240,58 +250,8 @@ function grabHint(label: string, mode: GrabMode | null): string {
   return `Moving ${label}. Scroll to bring it nearer, A and D turn it.`;
 }
 
-/** Quick interactive `sim.js` controls right in the stage dock. */
-function DockScriptControls({ controls, disabled, onInput }: { controls: readonly SimControl[]; disabled: boolean; onInput: (id: string, value: number | boolean) => void }) {
-  const buttons = controls.filter((c): c is Extract<SimControl, { kind: "button" }> => c.kind === "button");
-  const sliders = controls.filter((c): c is Extract<SimControl, { kind: "slider" }> => c.kind === "slider");
-  return (
-    <div data-testid="physics-dock-script-controls" className="flex max-h-36 flex-col gap-1.5 overflow-y-auto px-1">
-      {buttons.length > 0 && (
-        <div role="group" aria-label="Simulation buttons" className="flex flex-wrap gap-1 rounded-lg bg-surface-2 p-0.5">
-          {buttons.map((c) => (
-            <Button
-              key={c.id}
-              size="sm"
-              variant="ghost"
-              aria-pressed={c.toggle ? c.active : undefined}
-              disabled={disabled}
-              onClick={() => onInput(c.id, c.toggle ? !c.active : true)}
-              className={cn("text-body", c.active ? "bg-border-strong text-foreground hover:bg-border-strong" : "text-foreground/85")}
-            >
-              {c.label}
-            </Button>
-          ))}
-        </div>
-      )}
-      {sliders.map((c) => {
-        const step = scriptControlStep(c.min, c.max, c.step);
-        const shown = formatScriptControlValue(c.value, step, c.unit);
-        return (
-          <label key={c.id} className="flex items-center gap-3 px-0.5 text-body">
-            <span className="whitespace-nowrap font-medium">{c.label}</span>
-            <input
-              type="range"
-              aria-label={c.label}
-              aria-valuetext={shown}
-              min={c.min}
-              max={c.max}
-              step={step}
-              value={c.value}
-              disabled={disabled}
-              onChange={(e) => onInput(c.id, Number(e.currentTarget.value))}
-              className="min-w-0 flex-1 cursor-pointer pointer-coarse:h-control"
-            />
-            <span className="min-w-12 text-right tabular-nums">{shown}</span>
-          </label>
-        );
-      })}
-    </div>
-  );
-}
-
 function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; ask: (words: string) => void }) {
   const { scene, loading, error, playing, slow, doing, open, grabbing, held } = physics;
-  const scriptControls = useScriptControls(physics.live);
   const off = !scene || loading;
   const set = scene?.trials.find((t) => t.id === open);
   const row = useRef<HTMLDivElement>(null);
@@ -357,7 +317,6 @@ function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; as
         grabbing && <div className="px-1 text-center text-body text-muted-foreground">{grabHint(grabbing, physics.grabMode)}</div>
       )}
       {set && !grabbing && <ActionSlider key={set.id} trial={set} physics={physics} />}
-      {scriptControls.length > 0 && !grabbing && <DockScriptControls controls={scriptControls} disabled={off} onInput={physics.setScriptInput} />}
       <div className={cn("flex min-w-0 gap-1.5", phone ? "flex-col" : "items-center")}>
         {actions}
         <div className="flex shrink-0 items-center justify-center gap-0.5">

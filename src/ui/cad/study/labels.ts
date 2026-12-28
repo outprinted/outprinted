@@ -45,8 +45,8 @@ export interface Face {
   loop: readonly Point[];
 }
 
-/** What counts against a side, a line all across another piece being one: its length, of the part's; names over and under a part with room beside it, which are read less easily; the room of a side those there already take; a line that crosses another's. And for the side it is on, so it does not go to and fro as the view turns. */
-const COST = { long: 0.6, upright: 0.15, crowd: 0.3, crossed: 2, stays: -0.5 };
+/** What counts against a side, a line all across another piece being one: its length, of the part's; names over and under a part with room beside it, which are read less easily; the room of a side those there already take; a line that crosses another's. And mild hysteresis for the side it is on, so it stays steady near the middle without sticking on the far side while orbiting. */
+const COST = { long: 1.0, upright: 0.18, crowd: 0.3, crossed: 2, stays: -0.14 };
 
 /** Between the part and a name, the least of that where the stage is tight, and between two names, px. */
 const GAP = { part: 26, least: 12, name: 8 };

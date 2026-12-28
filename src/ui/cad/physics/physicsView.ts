@@ -1836,15 +1836,14 @@ function buildRestGhostNode(
   if (!geom) return null;
   const node = new THREE.Group();
   node.name = `physics-rest-ghost-${body.id}`;
-  applyRowMajor3x4(node, IDENTITY);
   const layers = [new THREE.Mesh(geom, face), new THREE.Mesh(geom, fill), new THREE.LineSegments(new THREE.EdgesGeometry(geom, 28), wire)];
   layers.forEach((o, i) => (o.renderOrder = 3 + i));
   node.add(...layers);
   return node;
 }
 
-/** Show a subtle translucent sky-blue CAD rest-pose silhouette while grabbing a displaced free dynamic body (pure visual depth cue). */
-function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | null) {
+/** A see-through silhouette of a held free body where it began, once it is away from there: a cue for depth. */
+export function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | null) {
   if (!line || line.mode !== "free6dof" || !s.shown) {
     p.restGhostGroup.visible = false;
     p.restGhostBodyId = null;
@@ -1857,11 +1856,7 @@ function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | n
     return;
   }
 
-  const distMm = Math.hypot(
-    line.bodyComMm[0] - body.com[0],
-    line.bodyComMm[1] - body.com[1],
-    line.bodyComMm[2] - body.com[2],
-  );
+  const distMm = new THREE.Vector3(...body.com).applyMatrix4(matrixOf(line.startMove)).distanceTo(new THREE.Vector3(...line.bodyComMm));
   const wasVisibleForBody = p.restGhostGroup.visible && p.restGhostBodyId === body.id;
   if (wasVisibleForBody ? distMm <= 12 : distMm <= 15) {
     p.restGhostGroup.visible = false;
@@ -1891,6 +1886,7 @@ function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | n
   for (const [id, child] of p.restGhostCache) {
     child.visible = id === body.id;
   }
+  applyRowMajor3x4(node, line.startMove);
   p.restGhostGroup.visible = true;
   p.restGhostBodyId = body.id;
 }

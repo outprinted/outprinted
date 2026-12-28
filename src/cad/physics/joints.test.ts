@@ -84,6 +84,10 @@ it("draws along what a lever is on unless steady= holds the base in place", { ti
   expect(notes({})).toMatch(/^"hull" comes along, \d+ mm: pass steady= to hold it in place$/);
   expect(notes({ steady: "hull" })).toBe("");
   sim.close();
+  // Nor told to do what it does already, where that is not enough: a lever that is stuck, and pulled at by 100 N.
+  const stuck = createPhysicsSim(mj, cart({ radiusMm: 3, friction: 0.25 }, 20, { frictionloss: 20 }));
+  expect(stuck.runTrial({ ...pull, steady: "hull", maxTorqueNm: 6 }).notes.join()).toMatch(/"hull" comes along, \d+ mm: this takes more than the 40 N and 1.6 N·m that steady= holds it by$/);
+  stuck.close();
   // Let go of, it rolls as freely as before.
   expect((watched(sc, trial("push", "hull", { forceN: 0.4 }))).ends).toBeGreaterThan(30);
 });

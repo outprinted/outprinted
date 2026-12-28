@@ -388,7 +388,7 @@ export function Program({ sessionId, edits, picked, busy, baseline, checking, fo
               <div className="px-3 pb-3">
                 <p className="mb-1.5 text-dim text-meta">Worked out from other values.</p>
                 {shown.derived.map((d) => (
-                  <div key={d.name} className="flex min-w-0 items-baseline gap-2 py-0.5 font-mono text-meta" title={`line ${d.line}`}>
+                  <div key={`${d.name}:${d.line}`} className="flex min-w-0 items-baseline gap-2 py-0.5 font-mono text-meta" title={`line ${d.line}`}>
                     <span className="shrink-0 text-muted-foreground">{d.name}</span>
                     <span className="text-dim">=</span>
                     <span className="truncate text-dim">{d.expr}</span>

@@ -486,7 +486,7 @@ entries.extend(
                 "- `w.sensor(name)` -> `number | number[] | null`.\n"
                 "- `w.tendon(name)` -> `{ name, length, vel } | null`.\n"
                 "- `w.contacts(body?)` -> `[{ bodyA, bodyB, other, forceN, pos, normal }]` from the solved MuJoCo step.\n"
-                "- Actuation & environment: see `w.applyForce` (`applyLocalForce`, `applyTorque`, `applyLocalTorque`, `setJointTorque`, `setCtrl`, `setEqActive`, `setGravity`, `setWind`).\n"
+                "- Actuation & environment: see `w.applyForce` (`applyLocalForce`, `applyTorque`, `applyLocalTorque`, `setJointTorque`, `setCtrl`, `setEqActive`, `setGravity`, `setWind`) and `w.setJointRange` (stops that move).\n"
                 "- Controls & readouts: see `w.control` (`button`, `slider`, `w.show`).\n"
                 "- 3D overlays: see `w.draw` (`arrow`, `line`, `ring`, `sphere`, `label`).\n\n"
                 "Strict `checks` contract:\n"
@@ -514,6 +514,31 @@ entries.extend(
                 "- `w.setEqActive(eqName, active)` — enable/disable a named `<equality>` constraint (disclosed in check reports).\n"
                 "- `w.setGravity([gx, gy, gz])` — override gravity vector in m/s² (disclosed in check reports).\n"
                 "- `w.setWind([wx, wy, wz])` — set MuJoCo fluid wind vector in m/s (disclosed in check reports)."
+            ),
+        },
+        {
+            "library": "sim.js",
+            "module": "sim.js",
+            "name": "w.setJointRange",
+            "kind": "method",
+            "builtin": True,
+            "signature": "(jointName, min, max)",
+            "doc": (
+                "Move the stops of a hinge or slide while it runs (rad or m; `-Infinity` or `Infinity` is no stop that way): a ratchet, pawl or one-way clutch, a snap latch, an indexed dial, a lock. "
+                "A stop holds and never pushes: one asked for past where the joint stands (by more than 0.5° or 0.2 mm) clicks in when the joint gets there. It is gone on reset. "
+                "A pawl made of `w.setJointTorque` shakes on a light part instead, as that is worked out once a tick.\n\n"
+                "A ratchet between a handle and the spindle hinged in it, whose joint `spindle` is the spindle's turn in the handle. `way` 1: the handle turned to plus takes the spindle along and runs back free. -1: the other way. 0: locked, within one tooth.\n"
+                "```js\n"
+                "const TOOTH = (2 * Math.PI) / 44;\n"
+                "export function step(w) {\n"
+                "  const s = w.state, teeth = w.joint(\"spindle\").q / TOOTH;\n"
+                "  const way = w.control.slider(\"way\", \"Direction\", { min: -1, max: 1, step: 1, value: 1 });\n"
+                "  if (s.way !== way) [s.way, s.low, s.high] = [way, Math.floor(teeth), Math.ceil(teeth)];\n"
+                "  if (way > 0) s.low = Math.max(s.low, Math.floor(teeth)); // the pawl drops into the next tooth, and stays in it\n"
+                "  if (way < 0) s.high = Math.min(s.high, Math.ceil(teeth));\n"
+                "  w.setJointRange(\"spindle\", way < 0 ? -Infinity : s.low * TOOTH, way > 0 ? Infinity : s.high * TOOTH);\n"
+                "}\n"
+                "```"
             ),
         },
         {

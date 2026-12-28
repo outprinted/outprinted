@@ -194,6 +194,8 @@ export interface ScriptHost {
   readTendon(name: string): SimTendonView | null;
   setCtrl(actuatorName: string, value: number): boolean;
   setEqActive(eqName: string, active: boolean): boolean;
+  /** Rad or m; infinite is no stop that way. */
+  setJointRange(jointName: string, min: number, max: number): boolean;
   setGravity(vec: Vec3): void;
   setWind(vec: Vec3): void;
   restoreEnvironment(): void;
@@ -215,6 +217,7 @@ export interface ScriptRuntime {
   readonly gravityOverride: Vec3 | null;
   readonly windOverride: Vec3 | null;
   readonly eqToggled: string[];
+  readonly stopsSet: string[];
   hadIntervention(): boolean;
   resetAndInit(): void;
   beginTick(): void;
@@ -1017,6 +1020,7 @@ export function createScriptRuntime(
   let windOverride: Vec3 | null = null;
   let windOverrideMag = 0;
   const eqToggledSet = new Set<string>();
+  const stopsSet = new Set<string>();
   let eqDirty = false;
   let actuationThisTick = false;
 
@@ -1369,6 +1373,19 @@ export function createScriptRuntime(
             eqDirty = true;
             actuationThisTick = true;
             eqToggledSet.add(name);
+          }
+        }),
+      );
+
+      setOwnedProp(
+        vm,
+        worldHandle,
+        "setJointRange",
+        vm.newFunction("setJointRange", (jointNameH, minH, maxH) => {
+          const name = guestToString(vm, jointNameH, MAX_LABEL_LEN, helpers);
+          if (host.setJointRange(name, guestToNumber(vm, minH, helpers), guestToNumber(vm, maxH, helpers))) {
+            actuationThisTick = true;
+            stopsSet.add(name);
           }
         }),
       );
@@ -1788,6 +1805,7 @@ export function createScriptRuntime(
     windOverride = null;
     windOverrideMag = 0;
     eqToggledSet.clear();
+    stopsSet.clear();
     controls.clear();
     controlValues.clear();
     momentaryClicks.clear();
@@ -2122,6 +2140,7 @@ export function createScriptRuntime(
       gravityOverride !== null ||
       windOverride !== null ||
       eqToggledSet.size > 0 ||
+      stopsSet.size > 0 ||
       teleported ||
       runtimeError !== null
     );
@@ -2160,6 +2179,9 @@ export function createScriptRuntime(
     },
     get eqToggled() {
       return [...eqToggledSet];
+    },
+    get stopsSet() {
+      return [...stopsSet];
     },
     hadIntervention,
     resetAndInit,

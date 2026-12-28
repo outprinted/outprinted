@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { readPublishedProgram } from "../../shared/published";
 import { onlyDraws, reachesOf } from "../../shared/reaches";
 import { block, joint, scene, trial } from "./blocks.testing";
+import { compileMjcf } from "./mjcf";
 import { checkInitialPenetrations, listHeadlessScriptChecks, runHeadlessScriptChecks, stepHeadlessTo } from "./nodeRunner";
 import { createScriptRuntime, loadQuickJs } from "./script";
 import { createPhysicsSim } from "./sim";
@@ -474,6 +475,7 @@ describe("QuickJS-NG sandboxed compiler & deterministic runtime", () => {
             readTendon: () => null,
             setCtrl: () => false,
             setEqActive: () => false,
+            setJointRange: () => false,
             setGravity: () => {},
             setWind: () => {},
             restoreEnvironment: () => {},
@@ -918,7 +920,9 @@ describe("schedule preservation, trial determinism, sleep guard, overlays, poses
     );
     try {
       const rep = cheatSim.runTrial(tiltTr);
-      expect(rep.notes.some((n) => /sim\.js/i.test(n) && /5\.00 N/.test(n))).toBe(true);
+      expect(rep.script).toMatch(/sim\.js.*peak force 5\.00 N/);
+      // It is no reason for how the trial came out, and is not given as one.
+      expect(rep.notes).toEqual([]);
     } finally {
       cheatSim.close();
     }
@@ -936,10 +940,229 @@ describe("schedule preservation, trial determinism, sleep guard, overlays, poses
       qjs,
     );
     try {
-      const rep = throwSim.runTrial(tiltTr);
-      expect(rep.notes.some((n) => /boom in step/.test(n))).toBe(true);
+      const rep = throwSim.runTrial({ ...tiltTr, expect: { max_tilt_deg: 90 } });
+      expect(rep.passed).toBe(false);
+      expect(rep.notes).toContainEqual(expect.stringMatching(/"sim\.js" failed: .*boom in step/));
     } finally {
       throwSim.close();
+    }
+  });
+
+  it("drives, pulls, and scores dynamic w.setJointRange stops consistently across init, step, late changes, exact thresholds, and invalid infinities", () => {
+    const base = scene(
+      [
+        block("anchor", [30, 30, 20], [0, 0, 10], 200, { fixed: true }),
+        block("arm", [40, 10, 10], [20, 0, 25], 20, { parentId: "anchor", restPos: [0, 0, 25] }),
+      ],
+      { joints: [joint("j", "arm", "anchor", [0, 0, 25], { axis: [0, 0, 1], range: [0, 30], damping: 0.002 })] },
+    );
+    // Exact 60° threshold must pass without floating-point rad->deg ULP failure.
+    const drive60 = trial("drive", "j", { targetDeg: 60, speed: 180, maxTorqueNm: 0.5, runMs: 1200, expect: { min_travel: 60 } });
+    // Works both when w.setJointRange runs in init(w) and when it runs dynamically in step(w).
+    for (const hook of ["init", "step"] as const) {
+      const sc = withScript(
+        base,
+        `
+        export function ${hook}(w) {
+          // Invalid same-sign infinite bounds must be ignored without overriding the stop.
+          w.setJointRange("j", Infinity, Infinity);
+          w.setJointRange("j", -Infinity, -Infinity);
+          // Valid dynamic extension from 0..30° to 0..60°.
+          w.setJointRange("j", 0, Math.PI / 3);
+        }
+        `,
+      );
+      const sim = createPhysicsSim(mj, sc, qjs);
+      try {
+        const rep = sim.runTrial(drive60);
+        expect(rep.passed, `${hook} drive: ${JSON.stringify(rep.notes)}`).toBe(true);
+        expect(rep.jointMax).toBeGreaterThan(59.9);
+        expect(rep.notes).toEqual([]);
+        // Pull with settleMs: 0 also follows the runtime step() stop extension from 30° to 60°.
+        const pullRep = sim.runTrial(
+          trial("pull", "arm", { dir: [0, 1, 0], forceN: 10, settleMs: 0, durationMs: 1000, runMs: 1200, expect: { min_travel: 58 } }),
+        );
+        expect(pullRep.passed, `${hook} pull: ${JSON.stringify(pullRep.notes)}`).toBe(true);
+        expect(pullRep.jointMax).toBeGreaterThan(58);
+      } finally {
+        sim.close();
+      }
+    }
+    // Late range lock after traveling 0..30° must preserve earlier travel rather than reporting 0°.
+    const lateLockSim = createPhysicsSim(
+      mj,
+      withScript(
+        base,
+        `
+        export function step(w) {
+          if (w.t >= 0.45) w.setJointRange("j", Math.PI / 6, Math.PI / 6);
+        }
+        `,
+      ),
+      qjs,
+    );
+    try {
+      const rep = lateLockSim.runTrial(trial("drive", "j", { targetDeg: 30, speed: 180, maxTorqueNm: 0.5, runMs: 900, expect: { min_travel: 29 } }));
+      expect(rep.passed, JSON.stringify(rep.notes)).toBe(true);
+      expect(rep.jointMax).toBeGreaterThan(29.5);
+    } finally {
+      lateLockSim.close();
+    }
+    // Late one-sided ratchet extending from [0, 30°] to [30°, Infinity] must credit full 0..60° travel.
+    const lateRatchetSim = createPhysicsSim(
+      mj,
+      withScript(
+        base,
+        `
+        export function step(w) {
+          if (w.t >= 0.35) w.setJointRange("j", Math.PI / 6, Infinity);
+        }
+        `,
+      ),
+      qjs,
+    );
+    try {
+      const rep = lateRatchetSim.runTrial(trial("drive", "j", { targetDeg: 60, speed: 180, maxTorqueNm: 0.5, runMs: 1200, expect: { min_travel: 58 } }));
+      expect(rep.passed, JSON.stringify(rep.notes)).toBe(true);
+      expect(rep.jointMax).toBeGreaterThan(59);
+    } finally {
+      lateRatchetSim.close();
+    }
+    // Same-sign infinite bounds alone must be rejected and leave the original 0..30° stop intact.
+    const badSc = withScript(
+      base,
+      `
+      export function step(w) {
+        w.setJointRange("j", Infinity, Infinity);
+        w.setJointRange("j", -Infinity, -Infinity);
+      }
+      `,
+    );
+    const badSim = createPhysicsSim(mj, badSc, qjs);
+    try {
+      const rep = badSim.runTrial(drive60);
+      expect(rep.passed).toBe(false);
+      expect(rep.jointMax).toBeLessThan(32);
+    } finally {
+      badSim.close();
+    }
+
+    // Pending (not-yet-engaged) stop [30°, Infinity] on an unlimited hinge at 0° must not reverse a negative pull or strip 0..30° from a 60° drive.
+    const unlimitedBase = scene(
+      [
+        block("anchor", [30, 30, 20], [0, 0, 10], 200, { fixed: true }),
+        block("arm", [40, 10, 10], [20, 0, 25], 20, { parentId: "anchor", restPos: [0, 0, 25] }),
+      ],
+      { joints: [joint("j", "arm", "anchor", [0, 0, 25], { axis: [0, 0, 1], range: null, damping: 0.002 })] },
+    );
+    const pendingSim = createPhysicsSim(
+      mj,
+      withScript(unlimitedBase, `export function init(w) { w.setJointRange("j", Math.PI / 6, Infinity); }`),
+      qjs,
+    );
+    try {
+      const negPull = pendingSim.runTrial(trial("pull", "arm", { dir: [0, -1, 0], forceN: 10, settleMs: 0, durationMs: 600, runMs: 900 }));
+      expect(negPull.jointFinal!).toBeLessThan(-50);
+      const posDrive = pendingSim.runTrial(drive60);
+      expect(posDrive.passed, JSON.stringify(posDrive.notes)).toBe(true);
+      expect(posDrive.jointMax).toBeGreaterThan(59.9);
+    } finally {
+      pendingSim.close();
+    }
+
+    // Widening a stop AFTER motion ends must not credit earlier transient overshoot past the old 30° stop.
+    const overshootTrial = trial("turn", "j", { dir: null, torqueNm: 0.4, durationMs: 400, runMs: 900, expect: { min_travel: 30.2 } });
+    const staticSim = createPhysicsSim(mj, withScript(base, `export function step(w) {}`), qjs);
+    const lateWidenSim = createPhysicsSim(
+      mj,
+      withScript(base, `export function step(w) { if (w.t >= 0.7) w.setJointRange("j", 0, Math.PI / 3); }`),
+      qjs,
+    );
+    try {
+      const staticRep = staticSim.runTrial(overshootTrial);
+      const widenedRep = lateWidenSim.runTrial(overshootTrial);
+      expect(staticRep.passed).toBe(false);
+      expect(widenedRep.passed).toBe(false);
+    } finally {
+      staticSim.close();
+      lateWidenSim.close();
+    }
+
+    // Removing a slide stop mid-pull during a 2 s pull must keep advancing instead of reversing to a 600 ms fallback.
+    const slideBase = scene(
+      [
+        block("rail", [300, 30, 20], [150, 0, 10], 500, { fixed: true }),
+        block("slider", [20, 20, 20], [0, 0, 35], 50, { parentId: "rail", restPos: [0, 0, 35] }),
+      ],
+      { joints: [joint("s", "slider", "rail", [0, 0, 35], { kind: "slide", axis: [1, 0, 0], range: [0, 150], damping: 0.2 })] },
+    );
+    const removeStopSim = createPhysicsSim(
+      mj,
+      withScript(slideBase, `export function step(w) { if (w.t >= 1.5) w.setJointRange("s", -Infinity, Infinity); }`),
+      qjs,
+    );
+    try {
+      const rep = removeStopSim.runTrial(
+        trial("pull", "slider", { dir: [1, 0, 0], forceN: 20, settleMs: 0, durationMs: 2000, runMs: 2200, expect: { min_travel: 190 } }),
+      );
+      expect(rep.passed, JSON.stringify({ notes: rep.notes, jointFinal: rep.jointFinal, jointMax: rep.jointMax })).toBe(true);
+      expect(rep.jointFinal!).toBeGreaterThan(190);
+    } finally {
+      removeStopSim.close();
+    }
+
+    // Ordinary unscripted hinges must pass exact min_travel thresholds (90°, 120°, 135°, 360°) without MJCF XML 7-digit rounding loss.
+    for (const deg of [90, 120, 135, 360]) {
+      const hingeSc = scene(
+        [
+          block("anchor", [30, 30, 20], [0, 0, 10], 200, { fixed: true }),
+          block("arm", [40, 10, 10], [20, 0, 25], 20, { parentId: "anchor", restPos: [0, 0, 25] }),
+        ],
+        { joints: [joint("h", "arm", "anchor", [0, 0, 25], { axis: [0, 0, 1], range: [0, deg], damping: 0.002 })] },
+      );
+      const hingeSim = createPhysicsSim(mj, hingeSc);
+      try {
+        const rep = hingeSim.runTrial(trial("drive", "h", { targetDeg: deg, speed: 360, maxTorqueNm: 0.5, runMs: 1400, expect: { min_travel: deg } }));
+        expect(rep.passed, `${deg}°: ${JSON.stringify(rep.notes)}`).toBe(true);
+      } finally {
+        hingeSim.close();
+      }
+    }
+
+    // Reasserting a stop via w.setJointRange after a transient stop breach must never erase the historical breach.
+    const knobBase = scene(
+      [
+        block("panel", [40, 40, 20], [0, 0, 10], 500, { fixed: true }),
+        block("knob", [10, 10, 10], [0, 0, 25], 1, { parentId: "panel", restPos: [0, 0, 25] }),
+      ],
+      { joints: [joint("k", "knob", "panel", [0, 0, 25], { axis: [0, 0, 1], range: [0, 120], damping: 0 })] },
+    );
+    const hardTurn = trial("turn", "k", { dir: null, torqueNm: 0.08, settleMs: 0, durationMs: 250, runMs: 500, expect: { min_travel: 100 } });
+    const knobNoScript = createPhysicsSim(mj, knobBase);
+    const knobLateReassert = createPhysicsSim(
+      mj,
+      withScript(knobBase, `export function step(w) { if (w.t >= 0.3) w.setJointRange("k", 0, (120 * Math.PI) / 180); }`),
+      qjs,
+    );
+    const knobEarlyDynamic = createPhysicsSim(
+      mj,
+      withScript(knobBase, `export function init(w) { w.setJointRange("k", 0, (120 * Math.PI) / 180); }`),
+      qjs,
+    );
+    try {
+      const baseRep = knobNoScript.runTrial(hardTurn);
+      const lateRep = knobLateReassert.runTrial(hardTurn);
+      const dynRep = knobEarlyDynamic.runTrial(hardTurn);
+      expect(baseRep.passed).toBe(false);
+      expect(baseRep.notes.some((n) => n.includes("breached declared stop"))).toBe(true);
+      expect(lateRep.passed).toBe(false);
+      expect(lateRep.notes.some((n) => n.includes("breached declared stop"))).toBe(true);
+      expect(dynRep.passed).toBe(false);
+      expect(dynRep.notes.some((n) => n.includes("breached stop"))).toBe(true);
+    } finally {
+      knobNoScript.close();
+      knobLateReassert.close();
+      knobEarlyDynamic.close();
     }
   });
 });
@@ -1094,6 +1317,168 @@ describe("buffered substep actuation, MuJoCo primitives, and magnetic latch", ()
       expect(rep!.diverged).toBe(false);
       expect(rep!.peakActuatorTorqueNm).toBeCloseTo(0.02, 4);
       expect(rep!.eqToggled).toEqual(["mag_latch"]);
+    } finally {
+      sim.close();
+    }
+  });
+});
+
+it.each([0, 0.002, 0.02])("holds a small part at the end of its travel against a steady hard twist, with a damping of %d", (damping) => {
+  const sc = scene([block("base", [40, 40, 40], [0, 0, 20], 200, { fixed: true }), block("knob", [30, 30, 30], [0, 0, 60], 40, { parentId: "base" })], {
+    joints: [joint("turn", "knob", "base", [0, 0, 60], { axis: [0, 0, 1], damping, range: [0, 90] })],
+  });
+  const sim = createPhysicsSim(mj, withScript(sc, `export function step(w) { w.setJointTorque("turn", -2); }`), qjs);
+  try {
+    sim.reset();
+    for (let ms = 0; ms < 1000; ms += 100) expect(Math.abs(sim.step(100).joints[0]!.value)).toBeLessThan(0.05);
+  } finally {
+    sim.close();
+  }
+});
+
+describe("w.setJointRange", () => {
+  // A handle a hand turns to and fro, and in it a spindle whose far end drives a screw that drags.
+  const screwdriver = (source: string, inScrew = true) => {
+    const base = scene([block("handle", [35, 35, 97], [0, 0, 48], 130), block("spindle", [10, 10, 65], [0, 0, 110], 40)], {
+      joints: [joint("hand", "handle", null, [0, 0, 0], { axis: [0, 0, 1] }), joint("ratchet", "spindle", "handle", [0, 0, 110], { axis: [0, 0, 1], damping: 0.02 })],
+    });
+    const sc: CompiledPhysicsScene = {
+      ...withScript(base, source),
+      actuators: [{ id: "turn", name: "turn", kind: "position", target: "hand", targetKind: "joint", gear: 1, kp: 30, kv: 0.3, ctrlRange: null, forceRange: [-4, 4] }],
+      mjcfFragments: !inScrew ? [] : [
+        {
+          id: "screw",
+          inside: "worldbody",
+          xml: `<body name="screw" pos="0.2 0 0.2">
+            <joint name="screw" type="hinge" axis="0 0 1" frictionloss="2.9" armature="1e-5" solreffriction="0.002 1" solimpfriction="0.9999 0.9999 0.001"/>
+            <inertial pos="0 0 0" mass="0.002" diaginertia="1e-6 1e-6 1e-6"/>
+          </body>`,
+        },
+        {
+          id: "bit",
+          inside: null,
+          xml: `<tendon><fixed name="bit"><joint joint="hand" coef="1"/><joint joint="ratchet" coef="1"/><joint joint="screw" coef="-1"/></fixed></tendon>
+            <equality><tendon name="in screw" tendon1="bit" polycoef="0 0 0 0 0" solref="0.002 1" solimp="0.9999 0.9999 0.001"/></equality>`,
+        },
+      ],
+    };
+    return createPhysicsSim(mj, { ...sc, ...compileMjcf(sc) }, qjs);
+  };
+  const angle = (sim: ReturnType<typeof createPhysicsSim>, id: string) => sim.snapshot().readings.find((r) => r.id === id)!.value!;
+
+  it("makes a ratchet that drives one way and runs back free, locks, and drives the other way", () => {
+    const sim = screwdriver(`
+      const TOOTH = (2 * Math.PI) / 44;
+      export function init(w) { w.state.way = null; }
+      export function step(w) {
+        const s = w.state, way = w.control.slider("way", "Way", { min: -1, max: 1, step: 1, value: 1 });
+        w.setCtrl("turn", 0.5 * Math.sin(2 * Math.PI * w.t));
+        const teeth = w.joint("ratchet").q / TOOTH;
+        if (s.way !== way) [s.way, s.low, s.high] = [way, Math.floor(teeth), Math.ceil(teeth)];
+        if (way > 0) s.low = Math.max(s.low, Math.floor(teeth));
+        if (way < 0) s.high = Math.min(s.high, Math.ceil(teeth));
+        w.setJointRange("ratchet", way < 0 ? -Infinity : s.low * TOOTH, way > 0 ? Infinity : s.high * TOOTH);
+        w.show("screw", "Screw", w.joint("screw").qDeg, "°");
+      }`);
+    /** How far the screw goes on and back, degrees, over two seconds of the hand going 57° to and fro each. */
+    const swings = (way: number) => {
+      sim.setScriptInput("way", way);
+      let [on, back] = [0, 0];
+      let was = angle(sim, "screw");
+      for (let ms = 0; ms < 2000; ms += 20) {
+        sim.step(20);
+        const now = angle(sim, "screw");
+        if (now > was) on += now - was;
+        else back += was - now;
+        was = now;
+      }
+      return { on, back };
+    };
+    try {
+      sim.reset();
+      sim.step(1);
+      const right = swings(1);
+      expect(right.on).toBeGreaterThan(80);
+      expect(right.back).toBeLessThan(1);
+      const locked = swings(0);
+      expect(locked.on).toBeGreaterThan(50);
+      expect(locked.back).toBeGreaterThan(50);
+      const left = swings(-1);
+      expect(left.back).toBeGreaterThan(80);
+      expect(left.on).toBeLessThan(1);
+      expect(sim.snapshot().scriptError ?? null).toBeNull();
+    } finally {
+      sim.close();
+    }
+  });
+
+  it("may be further out than the stop the joint was declared with, which is then no longer held against it", () => {
+    const sc = scene([block("base", [40, 40, 40], [0, 0, 20], 200, { fixed: true }), block("arm", [80, 20, 10], [0, 0, 50], 60, { parentId: "base" })], {
+      joints: [joint("turn", "arm", "base", [0, 0, 50], { axis: [0, 0, 1], damping: 0.02, range: [0, 30] })],
+    });
+    const t = trial("turn", "turn", { dir: null, torqueNm: 0.1, durationMs: 800, runMs: 1000, expect: { joint_final_min: 58 } });
+    const ends = (source: string) => {
+      const sim = createPhysicsSim(mj, withScript(sc, source), qjs);
+      try {
+        const { passed, jointFinal, notes } = sim.runTrial(t);
+        return { passed, at: Math.round(jointFinal!), notes };
+      } finally {
+        sim.close();
+      }
+    };
+    expect(ends("export function step(w) {}")).toMatchObject({ passed: false, at: 30 });
+    expect(ends(`export function step(w) { w.setJointRange("turn", 0, ${Math.PI / 3}); }`)).toEqual({ passed: true, at: 60, notes: [] });
+  });
+
+  it("puts in a stop that never pushes: it clicks in when the joint gets there, holds without creeping, and is gone on reset", () => {
+    const sim = screwdriver(`
+      export function step(w) {
+        const stop = w.control.slider("stop", "Stop", { min: 0, max: 1, step: 0.1, value: 0 });
+        const push = w.control.slider("push", "Push", { min: -0.2, max: 0.2, step: 0.1, value: 0 });
+        if (stop > 0) w.setJointRange("ratchet", stop, Infinity);
+        w.setJointTorque("ratchet", push);
+        w.show("q", "Turned", w.joint("ratchet").q, "rad");
+      }`, false);
+    const go = (ms: number, inputs: Record<string, number>) => {
+      for (const [id, value] of Object.entries(inputs)) sim.setScriptInput(id, value);
+      sim.step(ms);
+      return angle(sim, "q");
+    };
+    try {
+      sim.reset();
+      expect(go(50, {})).toBeCloseTo(0, 3);
+      // Asked for half a radian past where the joint is, and the joint stays.
+      expect(go(300, { stop: 0.5 })).toBeCloseTo(0, 3);
+      expect(go(400, { push: 0.2 })).toBeGreaterThan(0.6);
+      const held = go(600, { push: -0.2 });
+      expect(held).toBeCloseTo(0.5, 1);
+      expect(go(2000, {})).toBeCloseTo(held, 3);
+      sim.reset();
+      expect(go(400, { stop: 0, push: -0.2 })).toBeLessThan(-0.6);
+    } finally {
+      sim.close();
+    }
+  });
+
+  // A script that counts teeth with some slack asks for the tooth the joint has just gone past by that slack.
+  it.each([0.15, -0.15])("holds the joint where it stands by a stop asked for a hair past it: %s°", (past) => {
+    const sim = screwdriver(`
+      export function step(w) {
+        const hair = ${past} * Math.PI / 180;
+        w.setJointRange("ratchet", hair > 0 ? hair : -Infinity, hair > 0 ? Infinity : hair);
+        w.setJointTorque("ratchet", w.control.slider("push", "Push", { min: -0.2, max: 0.2, step: 0.1, value: 0 }));
+        w.show("q", "Turned", w.joint("ratchet").qDeg, "°");
+      }`, false);
+    try {
+      sim.reset();
+      sim.step(50);
+      expect(angle(sim, "q")).toBeCloseTo(0, 2);
+      sim.setScriptInput("push", -0.2 * Math.sign(past));
+      sim.step(500);
+      expect(Math.abs(angle(sim, "q"))).toBeLessThan(0.1);
+      sim.setScriptInput("push", 0.2 * Math.sign(past));
+      sim.step(500);
+      expect(Math.abs(angle(sim, "q"))).toBeGreaterThan(30);
     } finally {
       sim.close();
     }

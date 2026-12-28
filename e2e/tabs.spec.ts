@@ -185,6 +185,155 @@ test("Try it left has nothing running", async ({ page }) => {
   }))).toEqual([0, 23]);
 });
 
+test("a part with guessed actions alone asks for its own from Try it, says it is being set up until the agent is done, and no more once it has them", async ({ page }) => {
+  test.slow();
+  const turns = await heldTurns(page);
+  const id = await seed(page, tank(), "tabs");
+  await open(page, id);
+  await stageTab(page, "Try it").click();
+  const callout = page.getByTestId("physics-setup-callout");
+  const button = callout.getByRole("button");
+  await expect(button).toHaveText("Set up Try it for this part", { timeout: 60_000 });
+  await expect(button).toBeEnabled();
+  // The dock's actions were not there yet as the scene loaded: a bar too long for the stage still says there is more.
+  await page.setViewportSize({ width: 900, height: 700 });
+  const actions = page.getByRole("group", { name: "Actions" });
+  const hidden = () => actions.evaluate((el) => el.scrollWidth - el.clientWidth > 4);
+  await expect.poll(async () => (await page.getByTestId("stage-dock").getByTestId("more-right").count()) > 0 === (await hidden())).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await button.click();
+  await expect.poll(turns.asked).toContain('"try":true');
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveText("Setting up Try it…");
+  await expect(callout.getByRole("status")).toBeVisible();
+  // It is still at it for who looks elsewhere meanwhile.
+  await stageTab(page, "Editor").click();
+  await stageTab(page, "Try it").click();
+  await expect(button).toHaveText("Setting up Try it…", { timeout: 60_000 });
+  await turns.end();
+  await expect(button).toHaveText("Set up Try it for this part", { timeout: 60_000 });
+
+  await write(page, id, tank('trial("Knock it", action="bump", target=tank, force_n=1, dir=(0, 1, 0))'));
+  await expect(callout).toHaveCount(0, { timeout: 60_000 });
+  await expect(actions.getByRole("button")).toHaveText(["Knock it"]);
+});
+
+/** A post that a light knock leaves standing and a hard one tips, among more actions than the dock has room for. */
+const post = (height: number) =>
+  py(`post = ${block(40, 40, height)}
+post.label = "post"
+show(post)
+rigid_body(post)
+trial("Knock it", action="bump", target=post, force_n=0.2, dir=(0, 1, 0), at=(0, 0, 60), slider=("How hard", 0.1, 40), expect={"max_tilt_deg": 10})
+trial("Lean the table it stands on", action="tilt", target=post, target_deg=3, dir=(0, 1, 0))
+trial("Lean the table the other way", action="tilt", target=post, target_deg=3, dir=(1, 0, 0))
+trial("Lift it by its top", action="lift", target=post, target_mm=40)
+trial("Slide it to the edge", action="slide", target=post, target_mm=20, dir=(0, 1, 0))
+trial("Drop it from a hand's height", action="drop", target=post, target_mm=30)`);
+
+test("an action whose slider was dragged is told apart from what passed, and once put back is said once", async ({ page }) => {
+  test.slow();
+  const id = await seed(page, post(90), "tabs");
+  await open(page, id);
+  await stageTab(page, "Try it").click();
+  const row = page.getByRole("list", { name: "Actions" }).getByRole("listitem").filter({ hasText: "Knock it" });
+  await expect(row.getByLabel("Passed")).toBeVisible({ timeout: 60_000 });
+  const asDesigned = await row.innerText();
+  await row.getByRole("button").click();
+  const slider = page.getByRole("slider", { name: "How hard" });
+  await expect(slider).toHaveValue("0.2");
+
+  await slider.focus();
+  await page.keyboard.press("End");
+  const set = row.getByTestId("action-as-set");
+  await expect(set).toContainText(/^At 40 N: .*tips over/, { timeout: 30_000 });
+  await expect(row.getByLabel("Worse than as designed")).toBeVisible();
+  // The one check left is beside the amount it is of.
+  await expect(row.getByLabel("Passed")).toHaveCount(1);
+  await expect(row.getByTestId("action-as-designed").getByLabel("Passed")).toBeVisible();
+  await expect(row.getByTestId("action-as-designed")).toContainText("Passed at 0.20 N:");
+
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveValue("0.2");
+  await expect(set).toHaveCount(0);
+  expect(await row.innerText()).toBe(asDesigned);
+});
+
+test("the dock brings the action playing clear of its arrows, and no number of the last build stands over the next", async ({ page }) => {
+  test.slow();
+  const id = await seed(page, post(90), "tabs");
+  await page.setViewportSize({ width: 900, height: 700 });
+  await open(page, id);
+  await stageTab(page, "Try it").click();
+  const actions = page.getByRole("group", { name: "Actions" });
+  const dock = page.getByTestId("stage-dock");
+  await expect(dock.getByTestId("more-right")).toBeVisible({ timeout: 60_000 });
+  // From the panel, as from a mark on the part: the dock is not where it was pressed.
+  for (const name of ["Lift it by its top", "Lean the table the other way", "Knock it"]) {
+    await page.getByRole("list", { name: "Actions" }).getByRole("button", { name }).click();
+    const clear = () =>
+      actions.getByRole("button", { name }).evaluate((el) => {
+        const [at, dock] = [el.getBoundingClientRect(), el.closest("[data-testid=stage-dock]")!];
+        const end = (id: string) => dock.querySelector(`[data-testid=${id}]`)?.getBoundingClientRect();
+        return at.left >= (end("more-left")?.right ?? -Infinity) - 1 && at.right <= (end("more-right")?.left ?? Infinity) + 1;
+      });
+    await expect.poll(clear, { message: name }).toBe(true);
+  }
+
+  const numbers = page.getByTestId("try-numbers");
+  await expect(numbers).toBeVisible();
+  let answer = () => {};
+  const asked = new Promise<void>((done) => (answer = done));
+  await page.route("**/physics", async (route) => {
+    await asked;
+    await route.continue();
+  });
+  await write(page, id, post(70));
+  await expect(page.getByText("Getting it ready to try…")).toBeVisible();
+  await expect(numbers).toHaveCount(0);
+  answer();
+  await expect(dock.getByTestId("more-right")).toBeVisible({ timeout: 60_000 });
+});
+
+test("a turn of the view that ends over a face picks none, and a face picked in the editor is of the editor alone", async ({ page }) => {
+  const id = await seed(page, tank(DRAIN(9)), "tabs");
+  await open(page, id);
+  const chip = page.locator("[class*='bg-select/15']");
+  const canvas = (await page.locator("canvas").first().boundingBox())!;
+  const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 };
+  await page.mouse.move(middle.x - 60, middle.y);
+  await page.mouse.down();
+  await page.mouse.move(middle.x, middle.y, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  await expect(chip).toHaveCount(0);
+  await page.mouse.click(middle.x, middle.y);
+  await expect(chip).toHaveCount(1);
+  await stageTab(page, "Build it").click();
+  await expect(chip).toHaveCount(0);
+  await stageTab(page, "Editor").click();
+  await expect(chip).toHaveCount(1);
+});
+
+test("Build it plays on through a build that changed a study alone", async ({ page }) => {
+  test.slow();
+  const id = await seed(page, tank(STEP), "tabs");
+  await open(page, id);
+  await stageTab(page, "Build it").click();
+  await page.waitForFunction(() => (window as any).__making);
+  const same = () => page.evaluate(() => (window as any).__making === (window as any).__was);
+  await page.evaluate(() => ((window as any).__was = (window as any).__making));
+  await write(page, id, tank(`${STEP}\n${DRAIN(9)}`));
+  await expect(stageTab(page, "Draining")).toBeVisible();
+  await page.waitForTimeout(2500);
+  expect(await same()).toBe(true);
+  // One that changed the part starts again.
+  await write(page, id, tank(`${STEP}\n${DRAIN(9)}`).replace("40, 30, 20", "40, 30, 24"));
+  await expect.poll(same, { timeout: 30_000 }).toBe(false);
+});
+
 test("the + asks the agent for a tab in words that name its helpers, a safety check among them, and a dashed tab for the study the part's name calls for", async ({ page }) => {
   const turns = await heldTurns(page);
   const id = await seed(page, tank(), "tabs");

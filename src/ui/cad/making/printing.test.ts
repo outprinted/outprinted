@@ -39,6 +39,20 @@ describe("a print's beads", () => {
     expect(print.layers.length * print.high).toBeCloseTo(12);
   });
 
+  it("are whole where an outline goes out and comes back along one line, as at a seam between two colors", () => {
+    // 5 across to 3 up: the two directions, multiplied out, come to a hair under -1.
+    const outline = [[0, 0], [40, 0], [40, 20], [15, 20], [25, 26], [16.25, 20.75], [0, 20]] as const;
+    const walls = outline.flatMap(([x0, y0], i) => {
+      const [x1, y1] = outline[(i + 1) % outline.length]!;
+      return [x0, y0, 0, x1, y1, 0, x1, y1, 4, x0, y0, 0, x1, y1, 4, x0, y0, 4];
+    });
+    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(walls, 3));
+    const { geometry: beads } = whole(layBeads({ geometry, bed: [120, 120], layerMm: 0.2, color: "#ffffff" }));
+    const spots = beads.getAttribute("position").array;
+    expect(spots.length).toBeGreaterThan(0);
+    expect([...spots].findIndex(Number.isNaN)).toBe(-1);
+  });
+
   it("stay within their pieces, in their colors", () => {
     const color = print.geometry.getAttribute("color");
     for (let i = 0; i < at.count; i++) {

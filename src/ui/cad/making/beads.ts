@@ -100,7 +100,8 @@ export function* layBeads({ geometry, layerMm, color }: PlateLoad): Work<Print> 
     const corner = out.map((b, i) => {
       const a = out[(i + n - 1) % n]!;
       const cos = a.x * b.x + a.y * b.y;
-      const reach = 1 / Math.max(0.45, Math.sqrt((1 + cos) / 2));
+      // Where the outline doubles back, rounding takes this below zero.
+      const reach = 1 / Math.max(0.45, Math.sqrt(Math.max(0, (1 + cos) / 2)));
       const long = Math.hypot(a.x + b.x, a.y + b.y) || 1;
       const [x, y] = [(a.x + b.x) / long, (a.y + b.y) / long];
       return { x: x * reach, y: y * reach, soft: cos > 0.8 ? { x, y } : null };

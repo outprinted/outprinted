@@ -1366,6 +1366,149 @@ class TestFeaValidation(unittest.TestCase):
             self.assertTrue(rs["reactionBalance"]["balanced"])
 
     # -----------------------------------------------------------------------
+    # 17b. A mesh over its budget is made coarser, said so, and kept apart from every other budget's
+    # -----------------------------------------------------------------------
+    def test_17b_coarsening_by_budget(self):
+        # The chamfered bar meshes in no time, and is made coarser as a filleted one of 90,000 degrees of freedom is (checked last).
+        root = [f for f in fea_worker.load_step_solid(self.bar_chamfer_step, 0, None)["faces"] if abs(f["bbox"][0]) < 1e-2 and abs(f["bbox"][3]) < 1e-2][0]["name"]
+        radius = 3.0
+
+        def solve(req_id, step=self.bar_chamfer_step, clamp=root, **over):
+            return fea_worker.solve_request({
+                "id": req_id, "stepFile": step, "body": 0,
+                "clamps": [{"id": "c1", "label": "root", "faceIds": [clamp]}],
+                "forces": [{"id": "f1", "label": "pad", "point": [70.0, 0.0, 10.0], "normal": [0.0, 0.0, 1.0], "radius": radius, "vector": [0.0, 0.0, -20.0]}],
+                "material": "PETG", "quality": "fast", "includeFields": False, **over,
+            })
+
+        def said(res):
+            return [w for w in res["warnings"] if "Mesh made coarser" in w]
+
+        fea_worker._MESH_CACHE.clear()
+        full = solve(1780)
+        self.assertTrue(full["ok"], full)
+        self.assertEqual(said(full), [])
+        dofs = full["meshStats"]["dofs"]
+        budget = int(dofs * 0.7)
+
+        # The fine mesh just made does not stand in the way of the smaller budget: it is met by a coarser one, and said.
+        less = solve(1781, maxDofs=budget)
+        self.assertTrue(less["ok"], less)
+        self.assertFalse(less["meshStats"]["meshHit"])
+        self.assertLessEqual(less["meshStats"]["dofs"], budget)
+        self.assertEqual(len(said(less)), 1)
+        self.assertIn(f"{dofs:,}", said(less)[0])
+        self.assertTrue(less["reactionBalance"]["balanced"])
+        # The load is still felt over its own patch, and the plate bends as it did.
+        self.assertAlmostEqual(less["forces"][0]["matchedAreaMm2"], full["forces"][0]["matchedAreaMm2"], delta=0.12 * math.pi * radius**2)
+        self.assertAlmostEqual(less["metrics"]["maxDeflectionMm"], full["metrics"]["maxDeflectionMm"], delta=0.03 * full["metrics"]["maxDeflectionMm"])
+
+        # Nor does the coarse one answer for the larger budget, while each answers for its own, saying the same again.
+        again = solve(1782)
+        self.assertEqual(again["meshStats"]["dofs"], dofs)
+        self.assertEqual(said(again), [])
+        kept = solve(1783, maxDofs=budget)
+        self.assertTrue(kept["meshStats"]["meshHit"])
+        self.assertEqual(said(kept), said(less))
+
+        # A budget no coarser mesh of any worth meets is refused, and a refinement check is never made coarser.
+        for res in (solve(1784, maxDofs=300), solve(1785, maxDofs=budget, maxhOverride=full["meshStats"]["hMm"] * 0.6)):
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["code"], "solver_limit")
+        fil = [f for f in fea_worker.load_step_solid(self.bar_fillet_step, 0, None)["faces"] if abs(f["bbox"][0]) < 1e-2 and abs(f["bbox"][3]) < 1e-2][0]["name"]
+        filleted = solve(1786, step=self.bar_fillet_step, clamp=fil, maxDofs=60_000)
+        self.assertTrue(filleted["ok"], filleted)
+        self.assertLessEqual(filleted["meshStats"]["dofs"], 60_000)
+        self.assertEqual(len(said(filleted)), 1)
+        print(f"\n  [coarsening] {dofs} -> {less['meshStats']['dofs']} DOFs on a budget of {budget}")
+
+    def test_17c_coarsening_leaves_the_loads_fine(self):
+        """The loads and clamps keep the size asked for until the body alone does not do, and never lose more than half of it."""
+        seen = []
+        occ, meshing = fea_worker.occ, fea_worker.ngmeshing
+        real = meshing.MeshingParameters
+
+        class Spy:
+            def __init__(self, **kw):
+                self._mp = real(**kw)
+                self.hints = []
+                seen.append((kw["maxh"], self.hints, kw["grading"]))
+
+            def RestrictH(self, x, y, z, h):
+                self.hints.append(h)
+                self._mp.RestrictH(x, y, z, h)
+
+        class Geometry:
+            def __init__(self, solid):
+                self._geo = occ.OCCGeometry(solid)
+
+            def GenerateMesh(self, mp):
+                return self._geo.GenerateMesh(mp=mp._mp)
+
+        class Occ:
+            OCCGeometry = Geometry
+
+        hint = (50.0, 5.0, 10.0, 1.0)
+        fea_worker._MESH_CACHE.clear()
+        solid = fea_worker.load_step_solid(self.beam_step, 0, None)
+        load = fea_worker.load_step_solid
+        try:
+            fea_worker.load_step_solid = lambda *_: solid
+            fea_worker.occ = Occ
+            fea_worker.ngmeshing = type("Meshing", (), {"MeshingParameters": Spy})
+            with self.assertRaises(fea_worker.FeaRefusal):
+                fea_worker.build_or_get_mesh(self.beam_step, 0, None, "standard", [hint], 500)
+        finally:
+            fea_worker.load_step_solid, fea_worker.occ, fea_worker.ngmeshing = load, occ, meshing
+        self.assertEqual(len(seen), 1 + fea_worker.COARSEN_ATTEMPTS)
+        self.assertTrue(all(h == [1.0] for _, h, _ in seen[:-1]), seen)
+        self.assertLessEqual(seen[-1][1][0], fea_worker.MAX_LOCAL_COARSENING)
+        self.assertGreater(seen[1][0], seen[0][0])
+        self.assertLessEqual(seen[-1][0], seen[0][0] * fea_worker.MAX_BODY_COARSENING + 1e-9)
+        # Nor do the elements grow faster away from them till then.
+        self.assertEqual(len({grading for _, _, grading in seen[:-1]}), 1, seen)
+
+    def test_17d_coarsening_keeps_or_refuses_a_small_load(self):
+        """A 0.5 mm load on a coarsened beam is felt over its own patch, with the stress beside it kept, or it is refused."""
+        root = [f for f in fea_worker.load_step_solid(self.beam_step, 0, None)["faces"] if abs(f["bbox"][0]) < 1e-2 and abs(f["bbox"][3]) < 1e-2][0]["name"]
+        radius = 0.5
+        disc = math.pi * radius**2
+
+        def solve(**over):
+            return fea_worker.solve_request({
+                "id": 1790, "stepFile": self.beam_step, "body": 0,
+                "clamps": [{"id": "c1", "label": "root", "faceIds": [root]}],
+                "forces": [{"id": "f1", "label": "tip", "point": [70.0, 5.0, 10.0], "normal": [0.0, 0.0, 1.0], "radius": radius, "vector": [0.0, 0.0, -20.0]}],
+                "material": "PETG", "quality": "fast", "includeFields": False, **over,
+            })
+
+        fea_worker._MESH_CACHE.clear()
+        full = solve()
+        self.assertTrue(full["ok"], full)
+        self.assertIsNone(full["coarsened"])
+        dofs = full["meshStats"]["dofs"]
+        solved, refused = [], []
+        # 0.7 is the budget of 1327 at which the load was once felt over 1.48 mm2 with its peak stress halved, and nothing said of it.
+        for part in (0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.35):
+            res = solve(maxDofs=int(dofs * part))
+            if not res["ok"]:
+                self.assertEqual(res["code"], "solver_limit", res)
+                refused.append(res["error"])
+                continue
+            solved.append(part)
+            self.assertLessEqual(res["meshStats"]["dofs"], dofs * part)
+            self.assertAlmostEqual(res["forces"][0]["matchedAreaMm2"], disc, delta=0.1 * disc)
+            for of in ("peakStressMpa", "designStressMpa"):
+                self.assertAlmostEqual(res["metrics"][of], full["metrics"][of], delta=0.25 * full["metrics"][of], msg=f"{of} at {part}")
+            self.assertIn(res["coarsened"], res["warnings"])
+            self.assertIn("beside small loads", res["coarsened"])
+            self.assertNotIn("as fine as asked", res["coarsened"])
+        self.assertIn(0.7, solved)
+        # Where the patch is lost in the elements, the refusal names the load and what to do.
+        self.assertTrue(any("does not resolve force 'tip', 0.5 mm in radius" in error for error in refused), refused)
+        print(f"\n  [small load, coarsened] solved at {solved} of {dofs} DOFs, refused {len(refused)}")
+
+    # -----------------------------------------------------------------------
     # 18. Round 3 Finding 7: Real bd_warehouse M4x12 screws (Ø3.24 shank in Ø4.2 hole)
     # -----------------------------------------------------------------------
     def test_18_bd_warehouse_m4_screw_cylindrical_contact(self):

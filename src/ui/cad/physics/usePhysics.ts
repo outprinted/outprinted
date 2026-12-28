@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { sliderOf, withAmount } from "../../../cad/physics/actions";
+import { sayNumber, sliderOf, withAmount } from "../../../cad/physics/actions";
 import { applyMassOverrides } from "../../../cad/physics/mjcf";
 import type { GrabMode, PhysicsSnapshot } from "../../../cad/physics/sim";
 import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, SimControl, Vec3 } from "../../../cad/physics/types";
@@ -18,6 +18,14 @@ import type { PhysicsWorkerIn, PhysicsWorkerOut } from "./worker";
 
 /** What the report of `trial` set to `amount` is kept by, beside the one of it as the program has it. */
 const setTo = (trial: DeclaredTrial, amount: number) => `${trial.id}@${amount}`;
+/** `trial` at `amount`, to be played through for its report: what the program expects of it is of the amount it sets itself. */
+const triedAt = (trial: DeclaredTrial, amount: number): DeclaredTrial => ({ ...withAmount(trial, amount), id: setTo(trial, amount), expect: null });
+
+/** Whether `amount` is what the program sets `trial` to: the nearest its slider can be put back to it counts, as that may stand between two of its steps. */
+export function isAsDeclared(trial: DeclaredTrial, amount: number): boolean {
+  const slider = sliderOf(trial);
+  return !slider || Math.abs(amount - slider.value) <= slider.step / 2 + 1e-9;
+}
 /** Slow plays at a quarter of the speed. */
 const SLOW = 0.25;
 
@@ -28,7 +36,14 @@ interface Options {
   build: string | null;
   viewport: RefObject<ViewportHandle | null>;
   ask: (a: Ask) => void;
+  /** The agent is at work, on anything. */
+  working: boolean;
+  /** No conversation takes what is asked: it is copied for the person's own agent. */
+  own: boolean;
 }
+
+/** How long the agent may take to begin on what was asked before it is taken to have been refused, ms. */
+const BEGINS_MS = 5000;
 
 /** The scene as the solver has it now, told to whoever shows it. */
 export interface Live {
@@ -121,8 +136,15 @@ function hitGain(hitN: number, weightN: number): number {
 
 export type Physics = ReturnType<typeof usePhysics>;
 
-/** What the panel says of an action. */
-export type Outcome = Pick<PhysicsTrialReport, "name" | "said" | "passed" | "notes">;
+/** What the panel says of an action, and by what it tells that one went worse than another. */
+export type Outcome = Pick<PhysicsTrialReport, "name" | "said" | "passed" | "notes"> & Partial<Pick<PhysicsTrialReport, "tippedOver" | "toppled" | "cameOff" | "fell" | "retainedProps">>;
+/** An action with its slider left elsewhere than the program sets it, and how it comes out there once that is known. */
+export interface AsSet {
+  amount: number;
+  report: Outcome | undefined;
+}
+/** The outcome of an action that the solver could not be asked of. */
+const unchecked = (name: string, why?: string): Outcome => ({ name, said: `It could not be played through ahead of time${why ? `: ${why}` : "."}`, passed: null, notes: [] });
 
 /** Worker messages that reply with a `frame` (or `refused`) message, tracked so at most one `step` is ever in flight. */
 const REPLIES = new Set<PhysicsWorkerIn["type"]>(["step", "reset", "act", "grab", "hold", "syncGrabTarget", "releaseGrab", "scriptInput"]);
@@ -130,7 +152,14 @@ const REPLIES = new Set<PhysicsWorkerIn["type"]>(["step", "reset", "act", "grab"
 const SCRIPT_WATCHED = new Set<PhysicsWorkerIn["type"]>(["init", "step", "act", "reset", "scriptInput"]);
 const SCRIPT_WATCHDOG_MS = 8000;
 
-export function usePhysics({ active, sessionId, build, viewport, ask }: Options) {
+/** How `trial` went as it stands now, for the agent: at what its slider was left at, which no expectation of the program's judges. */
+function sayTried(trial: DeclaredTrial, asSet: AsSet | undefined, report: Outcome | undefined): string | undefined {
+  if (!asSet) return report?.said;
+  const at = `at ${sayNumber(asSet.amount, sliderOf(trial)!.unit)}`;
+  return asSet.report ? `${at}: ${asSet.report.said}` : at;
+}
+
+export function usePhysics({ active, sessionId, build, viewport, ask, working, own }: Options) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [baseScene, setBaseScene] = useState<CompiledPhysicsScene | null>(null);
@@ -313,12 +342,19 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
         const checks = make((msg) => {
           if (msg.type === "ready") {
             for (const trial of sc.trials) checks.postMessage({ type: "check", buildId, trial } satisfies PhysicsWorkerIn);
+            // Sliders outlast a part weighed anew, and what they come to is another then.
+            for (const trial of sc.trials) {
+              const amount = now.current.amounts[trial.id];
+              if (amount !== undefined) checks.postMessage({ type: "check", buildId, trial: triedAt(trial, amount) } satisfies PhysicsWorkerIn);
+            }
           }
           if (msg.type === "checked") setReports((had) => ({ ...had, [msg.report.id]: msg.report }));
           if (msg.type === "error") {
             checks.terminate();
-            const said = `It could not be played through ahead of time: ${msg.message}`;
-            setReports((had) => ({ ...Object.fromEntries(sc.trials.map((t) => [t.id, { name: t.name, said, passed: null, notes: [] }])), ...had }));
+            if (workers.current) workers.current.checks = undefined;
+            const amounts = now.current.amounts;
+            const asked = sc.trials.flatMap((t) => [t.id, ...(amounts[t.id] === undefined ? [] : [setTo(t, amounts[t.id]!)])].map((id) => [id, unchecked(t.name, msg.message)]));
+            setReports((had) => ({ ...Object.fromEntries(asked), ...had }));
           }
         });
         workers.current.checks = checks;
@@ -448,15 +484,19 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
 
   /** The slider of `trial` moved to `amount`: a surface leans with it, and anything else is done again once it is let go of. */
   const setAmount = useCallback(
-    (trial: DeclaredTrial, amount: number, done: boolean) => {
-      setAmounts((had) => ({ ...had, [trial.id]: amount }));
+    (trial: DeclaredTrial, to: number, done: boolean) => {
+      const declared = isAsDeclared(trial, to);
+      const amount = declared ? sliderOf(trial)!.value : to;
+      setAmounts(({ [trial.id]: _, ...others }) => (declared ? others : { ...others, [trial.id]: amount }));
       const leaning = trial.action === "tilt" && now.current.open === trial.id && leansRef.current;
       if (leaning) {
         updatePlaying(true);
         post({ type: "leanTo", deg: amount });
       } else if (done) act(trial, amount);
-      // What the program expects of it is of the amount it sets itself.
-      if (done) workers.current?.checks?.postMessage({ type: "check", buildId: buildIdRef.current, trial: { ...withAmount(trial, amount), id: setTo(trial, amount), expect: null } } satisfies PhysicsWorkerIn);
+      if (!done || declared) return;
+      const checks = workers.current?.checks;
+      if (checks) checks.postMessage({ type: "check", buildId: buildIdRef.current, trial: triedAt(trial, amount) } satisfies PhysicsWorkerIn);
+      else setReports((had) => ({ ...had, [setTo(trial, amount)]: unchecked(trial.name) }));
     },
     [act, post, updatePlaying],
   );
@@ -550,19 +590,40 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     ask({ words: `In Try it, parts overlap where they start (${said}). Fix the clearance or where the joint is in main.py, so that nothing overlaps at rest, build it again, and run check_physics.`, add: false });
   }, [ask, penetrations]);
 
+  /** The agent was asked here for the part's own actions, and is not done. */
+  const [settingUp, setSettingUp] = useState(false);
+  const begun = useRef(false);
+  useEffect(() => setSettingUp(false), [sessionId]);
+  useEffect(() => {
+    if (!settingUp || working) {
+      begun.current = settingUp;
+      return;
+    }
+    if (begun.current) return setSettingUp(false);
+    const refused = setTimeout(() => setSettingUp(false), BEGINS_MS);
+    return () => clearTimeout(refused);
+  }, [settingUp, working]);
+  const setUp = useCallback(() => {
+    if (!own) setSettingUp(true);
+    ask({ request: "try" });
+  }, [ask, own]);
+
   /** How `trial` comes out as its slider was left, where that is not as the program sets it. */
-  const reportAsSet = (trial: DeclaredTrial) => (amounts[trial.id] === undefined ? undefined : reports[setTo(trial, amounts[trial.id]!)]);
+  const asSet = (trial: DeclaredTrial): AsSet | undefined => {
+    const amount = amounts[trial.id];
+    return amount === undefined ? undefined : { amount, report: reports[setTo(trial, amount)] };
+  };
 
   /** What the person has been trying, said ahead of a change they ask for. */
   const about = () => {
     const trial = scene?.trials.find((t) => t.id === (doing ?? open));
     const failed = Object.values(reports).filter((r) => r.passed === false);
-    return `About the part in Try it${trial ? `, at "${trial.name}" (${reportAsSet(trial)?.said ?? reports[trial.id]?.said ?? trial.action})` : ""}${failed.length ? `, where ${failed.map((r) => `"${r.name}" fails: ${r.notes.join("; ")}`).join(", ")}` : ""}:`;
+    return `About the part in Try it${trial ? `, at "${trial.name}" (${sayTried(trial, asSet(trial), reports[trial.id]) ?? trial.action})` : ""}${failed.length ? `, where ${failed.map((r) => `"${r.name}" fails: ${r.notes.join("; ")}`).join(", ")}` : ""}:`;
   };
 
   const amount = (trial: DeclaredTrial) => amounts[trial.id] ?? sliderOf(trial)?.value ?? 0;
 
-  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying: updatePlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, resetSeq, setScriptInput, fixOverlap, about };
+  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying: updatePlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, asSet, doing, open, amount, setAmount, act, restart, resetSeq, setScriptInput, fixOverlap, setUp, settingUp, about };
 }
 
 /** `Omit` that keeps a union apart, so each message is held to its own fields. */

@@ -1,6 +1,6 @@
 import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import { beforeAll, describe, expect, it } from "vitest";
-import { amountOf, friendlyLabel, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, summarizeExcludedLabels, whatItShows, withAmount, workedOutTrials } from "./actions";
+import { amountOf, friendlyLabel, isFallbackOnly, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, summarizeExcludedLabels, whatItShows, withAmount, workedOutTrials } from "./actions";
 import { block, car, G, joint, MU, pieces, roller, scene, trial } from "./blocks.testing";
 import { handleOf } from "./handle";
 import { createPhysicsSim } from "./sim";
@@ -277,6 +277,152 @@ describe("a base that is held", () => {
   });
 });
 
+it("says what was declared wrong, and not what MuJoCo then misses", () => {
+  const sc = scene([block("box", [40, 40, 20], [0, 0, 10], 100)]);
+  const broken = { ...sc, mjcf: sc.mjcf.replace("</mujoco>", '<sensor><jointpos joint="gone"/></sensor></mujoco>') };
+  expect(() => createPhysicsSim(mj, broken)).toThrow(/gone/);
+  expect(() => createPhysicsSim(mj, { ...broken, validationErrors: ['joint("screw") child "M4 screw" was not registered with rigid_body()'] })).toThrow(/^joint\("screw"\) child "M4 screw" was not registered/);
+});
+
+describe("a tool lying down, and what is hinged in it", () => {
+  // A handle on its side with a spindle along its middle, and a screw that stands in its own block out of reach.
+  const lying = () =>
+    scene([block("handle", [100, 30, 30], [0, 0, 15], 120), block("spindle", [60, 8, 8], [80, 0, 15], 30, { parentId: "handle" })], {
+      joints: [joint("spin", "spindle", "handle", [50, 0, 15], { label: "the spindle", axis: [1, 0, 0], damping: 0.002 })],
+      props: [
+        { id: "block", label: "Block", kind: "box", pos: [0, 300, 10], eulerDeg: [0, 0, 0], size: [25, 25, 10], massG: 400, color: "#222222", fixed: true, friction: null },
+        { id: "screw", label: "M4 Screw", kind: "box", pos: [0, 300, 25], eulerDeg: [0, 0, 0], size: [4, 4, 5], massG: 3, color: "#222222", fixed: false, friction: null },
+      ],
+    });
+  const turned = trial("drive", "spin", { targetDeg: 90, speed: 180, maxTorqueNm: 0.2, steady: "handle", expect: { joint_final_max: 8.18181818 } });
+
+  it("has not gone over when that is turned, and is not said to have lost what it never had", () => {
+    const { report } = played(lying(), turned);
+    expect(report.jointFinal).toBeCloseTo(90, 0);
+    expect(report).toMatchObject({ tippedOver: false, toppled: [], totalProps: 0 });
+    expect(report.said).toBe("The spindle goes to 90°.");
+  });
+
+  it("keeps the name of a thing in a sentence as it is written, where that is more than a capital first letter", () => {
+    expect(whatItShows(lying())).toContain("in use, with the M4 screw.");
+  });
+
+  it("says where a joint ended with its unit, and no more places than tell it from its limit", () => {
+    const { report } = played(lying(), turned);
+    expect(report.passed).toBe(false);
+    expect(report.notes).toContainEqual(expect.stringMatching(/^The joint ended at (90|89\.\d+|90\.\d+)°, and should end at 8\.18° or less$/));
+  });
+});
+
+describe("a thing given at a lean", () => {
+  /** A phone in a loose stand, its screen's own up 65° off the room's: it leans on a slab, its foot behind a lip. */
+  const seated = () =>
+    scene(
+      [
+        block("Stand", [80, 100, 6], [0, 20, 3], 60, {
+          primitives: [
+            { kind: "box", pos: [0, 20, 3], size: [40, 50, 3] },
+            { kind: "box", pos: [0, -28.5, 11], size: [40, 3, 5] },
+            { kind: "box", pos: [0, 16, 72.9], size: [30, 50, 2.5], eulerDeg: [65, 0, 0] },
+          ],
+          boxMm: [-40, -31.5, 0, 40, 70, 120],
+        }),
+      ],
+      { props: [{ id: "phone", label: "Phone", kind: "box", pos: [0, 10, 75.75], eulerDeg: [65, 0, 0], size: [37.5, 75, 4], massG: 190, color: "#222222", fixed: false, friction: null }], readouts: [{ id: "lean", label: "", measure: "tilt", of: "phone" }] },
+    );
+  const top: Vec3 = [0, 40, 140];
+
+  it("has not fallen over where it stays as it was given", () => {
+    const { report, read } = played(seated(), trial("drop", "phone", { targetMm: 15, settleMs: 0, expect: { min_tilt_deg: 55, max_tilt_deg: 75, retained_count: 1 } }));
+    expect(report).toMatchObject({ tippedOver: false, cameOff: false, toppled: [], retainedProps: 1, passed: true });
+    expect(report.said).toMatch(/^Lands and stays in place\. .* Holds 1 of 1\.$/);
+    // What is measured of it is still its angle in the room, which programs hold it to.
+    expect(Math.abs(read.lean! - 65)).toBeLessThan(3);
+    expect(played(seated(), trial("press", "phone", { dir: [0, 1, 0], forceN: 0.5 })).report.said).toBe("It stays where it is. Holds 1 of 1.");
+  });
+
+  it("is never said to stay upright, nor to be held, once its stand has gone over with it", () => {
+    const { report } = played(seated(), trial("press", "phone", { dir: [0, 1, 0], forceN: 8, durationMs: 150, at: top }));
+    expect(report).toMatchObject({ cameOff: true, toppled: ["Stand"], retainedProps: 0 });
+    expect(report.said).toMatch(/ and comes off\. The stand tips over\. Holds 0 of 1\.$/);
+  });
+
+  // Whichever of the two is leaned, the phone has gone over with its stand: a stand that is the target itself is no less overturned.
+  it.each([
+    ["phone", ["Stand"], /tips over\. The stand tips over\. Holds 0 of 1\.$/],
+    ["Stand", [], /^Slides away at 27° and tips over\. Holds 0 of 1\.$/],
+  ] as const)("does not pass a trial of the %s for what its overturned stand still has on it", (target, toppled, said) => {
+    const { report } = played(seated(), trial("tilt", target, { dir: [0, 1, 0], targetDeg: 40, runMs: 4000, expect: { retained_count: 1 } }));
+    expect(report).toMatchObject({ tippedOver: true, toppled, retainedProps: 0, totalProps: 1, passed: false });
+    expect(report.notes).toContain("It held 0 of 1 things, and should hold at least 1");
+    expect(report.said).toMatch(said);
+    // The same lean, less far: neither goes over, and the phone is held.
+    expect(played(seated(), trial("tilt", target, { dir: [0, 1, 0], targetDeg: 10, runMs: 2000, expect: { retained_count: 1 } })).report).toMatchObject({ tippedOver: false, retainedProps: 1, passed: true });
+    // Even at 60° where the phone's own tilt delta stays near threshold — and even with settleMs: 0 before initial contacts form — an overturned stand still fails retention.
+    const steep = played(seated(), trial("tilt", target, { dir: [0, 1, 0], targetDeg: 60, runMs: 4000, expect: { retained_count: 1 } })).report;
+    expect(steep).toMatchObject({ retainedProps: 0, totalProps: 1, passed: false });
+    const unsettledSteep = played(seated(), trial("tilt", target, { dir: [0, 1, 0], targetDeg: 60, settleMs: 0, runMs: 4000, expect: { retained_count: 1 } })).report;
+    expect(unsettledSteep).toMatchObject({ retainedProps: 0, totalProps: 1, passed: false });
+  });
+
+  it("does not let an unrelated upright fixed holder vouch for an overturned holder on drop", () => {
+    // A light, narrow-base stand that tips back under the dropped phone while keeping the phone off the floor,
+    // alongside an unrelated fixed block 500 mm away that must not restore retention.
+    const tippyStand = block("Stand", [80, 24, 6], [0, 0, 3], 40, {
+      primitives: [
+        { kind: "box", pos: [0, 0, 3], size: [40, 12, 3] },
+        { kind: "box", pos: [0, -10, 11], size: [40, 3, 5] },
+        { kind: "box", pos: [0, 16, 72.9], size: [30, 50, 2.5], eulerDeg: [65, 0, 0] },
+      ],
+      boxMm: [-40, -15, 0, 40, 60, 120],
+    });
+    const base = seated();
+    const standOnly = scene([tippyStand], { props: base.props });
+    const withFarBlock = scene([tippyStand, block("FarBlock", [40, 40, 20], [500, 0, 10], 500, { fixed: true })], { props: base.props });
+    const dropTr = trial("drop", "phone", { targetMm: 10, settleMs: 0, runMs: 2500, expect: { retained_count: 1 } });
+    const solo = played(standOnly, dropTr).report;
+    const paired = played(withFarBlock, dropTr).report;
+    expect(solo).toMatchObject({ toppled: ["Stand"], retainedProps: 0, passed: false });
+    expect(paired).toMatchObject({ toppled: ["Stand"], retainedProps: 0, passed: false });
+  });
+
+  it("keeps a held body's ghost aligned with its body on a tilted surface", () => {
+    const sc = scene([block("box", [40, 40, 20], [0, 0, 10], 100, { friction: [1.5, 0.005, 0.0001] })]);
+    const sim = createPhysicsSim(mj, sc);
+    try {
+      sim.reset(20);
+      expect(sim.act(trial("tilt", "box", { dir: [1, 0, 0], targetDeg: 20, runMs: 1200 }))).toBeNull();
+      for (let i = 0; i < 60; i++) sim.step(16);
+      sim.holdBody("box", 0);
+      const snap = sim.snapshot();
+      const line = snap.grabLine;
+      expect(snap.surface?.leanDeg ?? 0).toBeGreaterThan(10);
+      expect(line).not.toBeNull();
+      const [c0, c1, c2] = sc.bodies[0]!.com;
+      const m = line!.startMove;
+      const startCom: Vec3 = [
+        m[0]! * c0 + m[1]! * c1 + m[2]! * c2 + m[3]!,
+        m[4]! * c0 + m[5]! * c1 + m[6]! * c2 + m[7]!,
+        m[8]! * c0 + m[9]! * c1 + m[10]! * c2 + m[11]!,
+      ];
+      const distMm = Math.hypot(startCom[0] - line!.bodyComMm[0], startCom[1] - line!.bodyComMm[1], startCom[2] - line!.bodyComMm[2]);
+      expect(distMm).toBeLessThan(2);
+    } finally {
+      sim.close();
+    }
+  });
+
+  it("is judged from the pose it starts in, and what rights itself has not gone over", () => {
+    const low = (rot: number) => scene([block("low", [40, 40, 20], [0, 0, 10], 50)], { spawnPoses: [{ id: "turned", name: "Turned", default: false, poses: { low: { offsetMm: [0, 0, rot === 90 ? 10.1 : 8], rotDeg: [rot, 0, 0] } } }] });
+    const end = (rot: number) => played(low(rot), trial("press", "low", { dir: [0, 0, -1], forceN: 0.1, settleMs: 800, spawnPose: "turned" })).report;
+    const onItsSide = end(90);
+    expect(onItsSide.finalTiltDeg).toBeCloseTo(90, 0);
+    expect(onItsSide.tippedOver).toBe(false);
+    expect(onItsSide.said).not.toContain("upright");
+    expect(end(50).tippedOver).toBe(false);
+  });
+});
+
 describe("what a part is turned by", () => {
   /** Boxes as triangles between their corners, one solid each. */
   const mesh = (...boxes: Array<[Vec3, Vec3]>) => {
@@ -361,6 +507,11 @@ describe("the actions a part is given", () => {
     expect(workedOutTrials({ ...drone, script: { name: "sim.js", source: "" } })).toEqual([]);
     expect(workedOutTrials(drone).map((t) => t.name)).toContain("Spin prop rr");
     expect(whatItShows({ ...drone, script: { name: "sim.js", source: "" } })).toBe("How it moves in a live simulation. Use the controls below, drag a movable part, or click one to hold and position it.");
+    expect(whatItShows(scene([block("bracket", [26, 80, 70], [0, 40, 35], 30, { fixed: true })]))).toBe("How it stands when it is handled.");
+    expect(isFallbackOnly({ trials: workedOutTrials(drone) })).toBe(true);
+    expect(isFallbackOnly({ trials: [] })).toBe(true);
+    expect(isFallbackOnly({ trials: [trial("bump", "quad")] })).toBe(false);
+    expect(isFallbackOnly({ trials: [], script: { name: "sim.js", source: "" } })).toBe(false);
 
     const mechanisms = scene(
       [
@@ -611,6 +762,10 @@ describe("live actions, carry, marks, effort, rest and impact sound", () => {
     });
     using(poses, (sim) => {
       expect(sim.rest("shifted").activePoseId).toBe("shifted");
+      // What is held began where its pose put it, not where it is drawn.
+      expect(sim.holdBody("low", 0)).toBe(true);
+      sim.moveGrab([90, 0, 40]);
+      expect(sim.step(300).grabLine!.startMove.map(Math.round)).toEqual([1, 0, 0, 60, 0, 1, 0, 0, 0, 0, 1, 0]);
       sim.act(trial("bump", "low", { forceN: 2, spawnPose: "cad" }));
       expect(sim.rest().activePoseId).toBe("shifted");
     });

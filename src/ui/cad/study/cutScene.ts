@@ -1085,7 +1085,7 @@ function wholeOf({ positions, normals, index, runs }: Solids, solid: number): [n
 }
 
 /** Clone `solids.positions` and stretch the rear cut face (`d ≈ host.dBack`) of `host.solids` outward along `-host.frontSign` so section cuts dissolve naturally instead of ending at a stubby block edge. */
-export function extendHostForCut(
+function extendHostForCut(
   solids: Solids,
   host: MountedHost,
 ): { solids: Solids; dExtFar: number; fadeStartD: number; fadeLen: number } {

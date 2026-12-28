@@ -5,7 +5,7 @@ import type { DeclaredStudy, Studies } from "../../../cad/study/types";
 import type { BuildMesh } from "../mesh";
 import { whole } from "../spread";
 import { bestCut, boxesOf, cutSolid, drawnOn, middlesOf, type Solids } from "./cut";
-import { CutScene, extendHostForCut } from "./cutScene";
+import { CutScene } from "./cutScene";
 import { areaOf, facesOf, inside, outlines, type Point } from "./outline";
 
 globalThis.devicePixelRatio ??= 1;
@@ -356,19 +356,6 @@ describe("CutScene lifecycle and fill", () => {
       color: "#c8924a",
     };
     const origPos = new Float32Array((built.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array);
-    const s = solids(
-      new THREE.BoxGeometry(40, 40, 20).translate(10, 0, -10),
-      new THREE.BoxGeometry(70, 70, 28).translate(-35, 0, 14),
-    );
-    const ext = extendHostForCut(s, host);
-    expect(ext.dExtFar).toBeLessThan(-120);
-    let minDeskX = Infinity;
-    for (const { start, count } of ext.solids.runs[1]!) {
-      for (let i = start; i < start + count; i++) {
-        minDeskX = Math.min(minDeskX, ext.solids.positions[ext.solids.index[i]! * 3]!);
-      }
-    }
-    expect(minDeskX).toBeCloseTo(ext.dExtFar, 3);
 
     const study: DeclaredStudy = {
       id: "study_host",
@@ -395,7 +382,7 @@ describe("CutScene lifecycle and fill", () => {
       const fp = (frontMesh!.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
       let minFrontX = Infinity;
       for (let i = 0; i < fp.length; i += 3) minFrontX = Math.min(minFrontX, fp[i]!);
-      expect(minFrontX).toBeCloseTo(ext.dExtFar, 3);
+      expect(minFrontX).toBeLessThan(-120);
 
       // The extended mounting host renders in its own FrontSide alpha-faded pass (`renderOrder === 2.0`/`2.1`) after normal solids (`0`/`1`),
       // with `depthWrite: false` and `uHostAlpha = 1` so its faded rear tail writes zero depth and never occludes geometry behind it.
@@ -409,6 +396,10 @@ describe("CutScene lifecycle and fill", () => {
       expect(hostMat.transparent).toBe(true);
       expect(hostMat.depthWrite).toBe(false);
       expect(hostMat.uniforms.uHostAlpha?.value).toBe(1);
+      const hp = (hostSurface!.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      let minHostX = Infinity;
+      for (let i = 0; i < hp.length; i += 3) minHostX = Math.min(minHostX, hp[i]!);
+      expect(minHostX).toBeCloseTo(minFrontX, 3);
     } finally {
       cut.dispose();
     }

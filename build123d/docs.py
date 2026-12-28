@@ -10,6 +10,7 @@ import os
 import pkgutil
 import sys
 import sysconfig
+import types
 import typing
 import warnings
 
@@ -259,9 +260,10 @@ entries.extend(
             "builtin": True,
             "signature": "",
             "doc": (
-                "Set `rail.fixed = True` on a bought part, or a group of them, that stays put by design (a rail, a shaft, a wall it mounts on) "
+                "Set `rail.fixed = True` on a bought part, or a group of them, that stays put by design (a rail, a shaft, a wall or desk it mounts on) "
                 "as a pose or motion moves the printed piece it sits in, so the build does not say it is left behind. "
-                "The motion check still weighs it: what moves must clear it."
+                "The motion check still weighs it: what moves must clear it. A bought horizontal mounting surface (`desk`, `table`, `workbench`, `counter`, `shelf`) "
+                "marked `have=True, fixed=True` stays stationary in `Build it` (never gathered or flipped) and extends into a full room surface in `Try it` preserving its exact CAD bevel and thickness."
             ),
         },
         {
@@ -344,7 +346,21 @@ entries.extend(
             "kind": "attribute",
             "builtin": True,
             "signature": "",
-            "doc": "Set `part.finish = 'matte' | 'glossy' | 'satin' | 'metal' | 'glass' | 'rubber'` to control viewport material shading.",
+            "doc": "Set `part.finish = 'matte' | 'satin' | 'gloss paint' | 'metal' | 'chrome' | 'rubber' | 'glass'` for what the part looks made of.",
+        },
+        {
+            "library": "build123d",
+            "module": "build123d",
+            "name": "made_by",
+            "kind": "attribute",
+            "builtin": True,
+            "signature": "",
+            "doc": (
+                "Set `panel.made_by = 'laser' | 'mill' | 'mold' | 'hand'` on a piece that is not printed: laser cut from a sheet, milled (CNC), "
+                "cast in a mold, or cut and shaped by hand. The Build it tab shows it made that way, and no file made to print holds it. "
+                "Say what it is made of with `panel.material = 'birch'` (`bd_materials.material_names()` lists them), before `panel.color`: "
+                "a material brings a color of its own."
+            ),
         },
         {
             "library": "build123d",
@@ -366,15 +382,12 @@ entries.extend(
     ]
 )
 
-# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, assembly.py).
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import assembly  # noqa: E402
-import links  # noqa: E402
-import loads  # noqa: E402
-import physics  # noqa: E402
-import queries  # noqa: E402
-import sizes  # noqa: E402
-import supports  # noqa: E402
+# Built-in runner helpers introspected directly from their modules (queries.py, sizes.py, links.py, supports.py, loads.py, physics.py, making.py, studies.py, assembly.py).
+# They find each other as the runner has them, in a package of its own (runner.py).
+package = types.ModuleType("_cad_runner")
+package.__path__ = [os.path.dirname(os.path.abspath(__file__))]
+sys.modules["_cad_runner"] = package
+from _cad_runner import assembly, links, loads, making, physics, queries, sizes, studies, supports  # noqa: E402
 
 for helper in (
     queries.clearance,
@@ -406,13 +419,22 @@ for helper in (
     physics.couple,
     physics.contact_pair,
     physics.prop,
+    physics.site,
+    physics.tendon,
+    physics.actuator,
+    physics.sensor,
+    physics.mjcf,
     physics.trial,
+    physics.readout,
     physics.spawn_pose,
     physics.physics_scene,
     physics.col_box,
     physics.col_cylinder,
     physics.col_capsule,
     physics.col_sphere,
+    making.build_step,
+    making.before_start,
+    studies.study,
 ):
     entries.append(
         {
@@ -426,20 +448,105 @@ for helper in (
         }
     )
 
-entries.append(
-    {
-        "library": "build123d",
-        "module": "build123d",
-        "name": "material_design_rules",
-        "kind": "constant",
-        "builtin": True,
-        "signature": "",
-        "doc": "Per-material FDM overhang, bridge, and breakaway support design rules:\n"
-        + "\n".join(
-            f"- {mat}: overhang <= {r['overhang_deg']} deg from horizontal, bridge <= {r['bridge_mm']} mm, cantilever <= {r['cantilever_mm']} mm, z_gap = {r['z_gap_layers']} layer(s), xy_gap = {r['xy_gap_mm']} mm. {r['notes']}"
-            for mat, r in supports.MATERIAL_RULES.items()
-        ),
-    }
+entries.extend(
+    [
+        {
+            "library": "build123d",
+            "module": "build123d",
+            "name": "material_design_rules",
+            "kind": "constant",
+            "builtin": True,
+            "signature": "",
+            "doc": "Per-material FDM overhang, bridge, and breakaway support design rules:\n"
+            + "\n".join(
+                f"- {mat}: overhang <= {r['overhang_deg']} deg from horizontal, bridge <= {r['bridge_mm']} mm, cantilever <= {r['cantilever_mm']} mm, z_gap = {r['z_gap_layers']} layer(s), xy_gap = {r['xy_gap_mm']} mm. {r['notes']}"
+                for mat, r in supports.MATERIAL_RULES.items()
+            ),
+        },
+        {
+            "library": "sim.js",
+            "module": "sim.js",
+            "name": "sim.js",
+            "kind": "module",
+            "builtin": True,
+            "signature": "",
+            "doc": (
+                "Sandboxed JavaScript simulation script beside main.py (auto-loaded from `sim.js` or selected via `physics_scene(script=...)`). "
+                "Runs identically in Try it and headless `check_physics`/`look({ physics: ... })` with deterministic seeded randomness and no external imports.\n\n"
+                "Exports:\n"
+                "- `export function init(w)` — runs once on reset; initialize `w.state` and register `w.control` buttons/sliders.\n"
+                "- `export function step(w)` — runs every 1 ms simulation tick (`w.dt` = 0.001 s) before MuJoCo substeps; apply forces/controls, emit `w.show` readouts and `w.draw` overlays.\n"
+                "- `export const checks = [{ name, durationMs?, settleMs?, pose?, inputs?, schedule?, check(summary) }]` — headless verification cases run by `check_physics`.\n\n"
+                "Units (SI everywhere except `w.draw` mm radii): meters (m), kilograms (kg), radians (rad), newtons (N), newton-meters (N·m), seconds (s).\n\n"
+                "World `w` state & queries:\n"
+                "- `w.t` (sim time s), `w.dt` (tick step s), `w.tick` (integer tick), `w.rand()` (deterministic [0, 1)), `w.state` (mutable per-run object), `w.grabbed` (body id currently held by the user, or `null`).\n"
+                "- `w.body(name)` -> `{ id, label, pos, quat, vel, angvel, up, forward, right, mass, grabbed, worldPoint(localM), worldVec(localVec), localVec(worldVec) } | null` (matches id or label).\n"
+                "- `w.site(name)` -> `{ name, pos, mat } | null`.\n"
+                "- `w.joint(name)` -> `{ id, kind, q, qd, qDeg } | null` (`q` in rad for hinge, m for slide).\n"
+                "- `w.sensor(name)` -> `number | number[] | null`.\n"
+                "- `w.tendon(name)` -> `{ name, length, vel } | null`.\n"
+                "- `w.contacts(body?)` -> `[{ bodyA, bodyB, other, forceN, pos, normal }]` from the solved MuJoCo step.\n"
+                "- Actuation & environment: see `w.applyForce` (`applyLocalForce`, `applyTorque`, `applyLocalTorque`, `setJointTorque`, `setCtrl`, `setEqActive`, `setGravity`, `setWind`).\n"
+                "- Controls & readouts: see `w.control` (`button`, `slider`, `w.show`).\n"
+                "- 3D overlays: see `w.draw` (`arrow`, `line`, `ring`, `sphere`, `label`).\n\n"
+                "Strict `checks` contract:\n"
+                "- `schedule`: optional `[{ atMs, inputs?, run?(w) }]` timed events.\n"
+                "- `summary`: `{ t, durationMs, state, readouts, readoutStats, bodies, joints, body(name), joint(name), site(name), sensor(name), tendon(name), contacts(body?), peakScriptForceN, peakScriptTorqueNm, peakActuatorForceN, peakActuatorTorqueNm, peakContactForceN, teleported, diverged }`.\n"
+                "- `check(summary)` MUST return `true` or `{ passed: true, note?, notes? }` to pass. Returning `false`, a string, `undefined`, `{ passed: false, note? }`, throwing, or returning any other value FAILS the check.\n"
+                "- Sandbox limits: synchronous plain functions only (no `async` or generators), at most 32 exported `checks`, 32 MB JS heap / 64 MB WASM memory cap, and a 32 KB call stack (prefer loops over deep recursion)."
+            ),
+        },
+        {
+            "library": "sim.js",
+            "module": "sim.js",
+            "name": "w.applyForce",
+            "kind": "method",
+            "builtin": True,
+            "signature": "(bodyName, forceN, worldPointM?)",
+            "doc": (
+                "Sim.js actuation and environment helpers (SI units: m, N, N·m, m/s², m/s; buffered across MuJoCo substeps and disclosed in `check_physics`):\n"
+                "- `w.applyForce(body, [fx, fy, fz], worldPointM?)` — world-frame force (N), optionally at `worldPointM` (m) adding `r x F` torque.\n"
+                "- `w.applyLocalForce(body, [fx, fy, fz], localPointM?)` — body-frame force (N), optionally at body-local offset `localPointM` (m).\n"
+                "- `w.applyTorque(body, [tx, ty, tz])` — world-frame torque (N·m).\n"
+                "- `w.applyLocalTorque(body, [tx, ty, tz])` — body-frame torque (N·m).\n"
+                "- `w.setJointTorque(joint, effort)` — generalized force/torque on a declared joint (N·m on hinge, N on slide).\n"
+                "- `w.setCtrl(actuator, value)` — set MuJoCo `d.ctrl` for an `actuator()` declared in main.py.\n"
+                "- `w.setEqActive(eqName, active)` — enable/disable a named `<equality>` constraint (disclosed in check reports).\n"
+                "- `w.setGravity([gx, gy, gz])` — override gravity vector in m/s² (disclosed in check reports).\n"
+                "- `w.setWind([wx, wy, wz])` — set MuJoCo fluid wind vector in m/s (disclosed in check reports)."
+            ),
+        },
+        {
+            "library": "sim.js",
+            "module": "sim.js",
+            "name": "w.control",
+            "kind": "object",
+            "builtin": True,
+            "signature": "",
+            "doc": (
+                "Interactive Try it controls and live readouts in `sim.js` (also driven via `inputs` in `checks` and `look({ physics: { inputs } })`):\n"
+                "- `w.control.button(id, label, { toggle?: boolean, active?: boolean }?)` -> `boolean` (momentary fires for one tick; `toggle: true` latches).\n"
+                "- `w.control.slider(id, label, { min, max, step?, value, unit? })` -> `number`.\n"
+                "- `w.show(id, label, value, unit?)` — publish a live telemetry readout shown in Try it and recorded in `check(summary).readouts` / `readoutStats`."
+            ),
+        },
+        {
+            "library": "sim.js",
+            "module": "sim.js",
+            "name": "w.draw",
+            "kind": "object",
+            "builtin": True,
+            "signature": "",
+            "doc": (
+                "Pure-data 3D telemetry overlays emitted in `sim.js` `step(w)` (rendered in Try it and `look({ physics: ... })`; positions in meters, radii in millimeters):\n"
+                "- `w.draw.arrow(fromM, toM, { color?, radiusMm?, label? }?)` — 3D vector arrow with optional floating label.\n"
+                "- `w.draw.line(pointsM, { color?, width? }?)` — 3D polyline / trajectory (at least 2 points in meters).\n"
+                "- `w.draw.ring(centerM, normal, radiusMm, { color? }?)` — circle normal to `normal` with radius in mm.\n"
+                "- `w.draw.sphere(centerM, radiusMm, { color?, alpha? }?)` — translucent marker sphere with radius in mm.\n"
+                "- `w.draw.label(posM, text, { color? }?)` — billboard text badge at `posM` (meters)."
+            ),
+        },
+    ]
 )
 
 # What a class's own documentation leaves out that programs keep getting wrong, said after it.

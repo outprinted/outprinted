@@ -244,6 +244,8 @@ export function usePrintJob(sessionId: string, build: string | null | undefined,
       .finally(() => {
         setRuns(sessionId, (was) => was.filter((r) => r !== run));
         void client.invalidateQueries({ queryKey: slicesAsked.queryKey });
+        // The Build it tab says each plate's time and weight too.
+        void client.invalidateQueries({ queryKey: ["print", "making", sessionId] });
       });
   };
   const ready = !!slices && current;

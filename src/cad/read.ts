@@ -1,7 +1,8 @@
 import { listed } from "@platform/shared/fmt.ts";
+import { memo, perProcess } from "@platform/shared/process.ts";
 import { z } from "zod";
 import type { Timed } from "../engine/build/jobs";
-import { keptOnce } from "../engine/build/outputs";
+import { keptOnce, readMade } from "../engine/build/outputs";
 import type { Build, BuildState } from "../engine/build/state";
 import type { Reading } from "../engine/params/params";
 import type { BuildReport, CheckItem, Diagnostic, DocumentView } from "../shared/types";
@@ -12,7 +13,9 @@ import { madeOf } from "./build123d/poses";
 import { hardwareSetting, hardwareView, isAssembly, laidPieces, saidSolids, treeViewFields } from "./build123d/tree";
 import { buildChecks, buildLine } from "./checks";
 import { explodeView, overlapFault, piecesInside, printLayout } from "./explode";
+import { detectMountedHost, type MountedHost } from "./host";
 import { after } from "./jobs";
+import { readMesh } from "./mesh/meshbin";
 import { objects } from "./mesh/names";
 import { exactMesh, pieceNames } from "./ops";
 import { BOUGHT_NOTES } from "./print/bom/declared";
@@ -57,6 +60,15 @@ export const LOOK_OPTIONS = {
   printed: z.boolean().optional().describe("render printed() layout"),
   pieces: z.array(z.string().min(1)).optional().describe("isolate named pieces"),
   fit_map: z.boolean().optional().describe("bought-part clearance map, and each printed piece and bought part at their tightest, by name"),
+  physics: z
+    .object({
+      trial: z.string().optional().describe("trial name"),
+      at_ms: z.number().min(0).max(30000).optional().describe("sim time ms (default 1000)"),
+      inputs: z.record(z.string(), z.union([z.number(), z.boolean()])).optional().describe("sim.js inputs"),
+    })
+    .strict()
+    .optional()
+    .describe("MuJoCo snapshot at at_ms with overlays"),
 };
 
 /** Blob key for a build's viewport mesh, versioned by MESH_FORMAT. */
@@ -67,6 +79,27 @@ export const buildMesh = (b: Build): Promise<string> => keptOnce(meshName(b.outp
 
 /** The build's mesh including bought hardware solids (1:1 with physics solid indices), rebuilt if missing. */
 export const buildAllMesh = (b: Build): Promise<string> => keptOnce(meshName(`${b.output}-all`), () => exactMesh(objects(b.output, true)));
+
+const hostCache = perProcess("mounted-host", () => memo<string, Promise<MountedHost | null>>({ most: 16 }));
+
+/** Cached stationary horizontal mounting host (`have=True, fixed=True` desk/table/workbench/shelf) for `shown`, if any. */
+export const mountedHostOf = (shown: Build): Promise<MountedHost | null> => {
+  const made = madeOf(shown);
+  if (!made?.fixed?.length || !made.bought) return Promise.resolve(null);
+  return hostCache.get(shown.output, async (drop) => {
+    try {
+      const bytes = await readMade(await buildAllMesh(shown));
+      if (!bytes) {
+        drop();
+        return null;
+      }
+      return detectMountedHost(readMesh(bytes).mesh, made);
+    } catch (err) {
+      drop();
+      throw err;
+    }
+  });
+};
 
 /** Box jobs run side by side after a build exits: measure, viewport mesh, and what its poses leave behind, where one may. */
 export const afterBuild = (key: string, build: string, as: PrintedAs, kept?: Readonly<Record<string, unknown>>) => {
@@ -127,12 +160,22 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
   const made = doc.shown ? madeOf(doc.shown) : undefined;
   const fallbackNames = doc.shown && made && !made.names ? await pieceNames(objects(doc.shown.output, !!made.bought)).catch(() => undefined) : undefined;
   const parts = partsOf(made, fallbackNames);
+  if (doc.shown && made?.fixed?.length && made.bought && parts.length) {
+    const host = await mountedHostOf(doc.shown).catch(() => null);
+    if (host?.solids.length) {
+      const hostSolids = new Set(host.solids);
+      for (const p of parts) {
+        if (p.bodies.length > 0 && p.bodies.every((b) => hostSolids.has(b))) p.host = true;
+      }
+    }
+  }
   const fields: Omit<CadView, keyof DocumentView> = {
     ...(doc.shown ? { motion: (await identityOf(doc, doc.shown)).motion, mesh: meshName(doc.shown.output) } : {}),
     programMotion: (await identityOf(doc)).motion,
     ...(assembly ? { pieces: pieces!.names } : {}),
     ...(parts.length ? { parts } : {}),
     ...(made?.physics?.trials?.length ? { physicsTrials: made.physics.trials.length } : {}),
+    ...(made?.studies?.length ? { studies: made.studies.map(({ id, name }) => ({ id, name })) } : {}),
     ...(made?.loadCases?.length ? { loadCases: made.loadCases.length } : {}),
     ...treeViewFields(doc, report),
   };
@@ -141,17 +184,18 @@ export async function cadView(doc: BuildState, onScreen: BuildReport | undefined
 
 /** Computes assembly piece names, faults, and what sits inside what in the background after a page reads a document. */
 export async function cadAfterRead(doc: BuildState, announce: () => void): Promise<void> {
-  const files = doc.filesId ?? "";
+  const { code } = doc, files = doc.filesId ?? "";
   const cache = cadOf(doc);
   if (!doc.report?.ok || !(isAssembly(doc.report as CadReport) || hardwareView(doc)) || (cache.explode?.code === doc.code && cache.explode.files === files && cache.explode.pieces)) return;
   const pending = Promise.all([explodeView(doc), piecesInside(doc)]);
-  const entry = cache.explode;
   try {
     const [view, inside] = await pending;
-    if (!entry || (!view && !inside)) return;
+    // The one kept now: where Explode was pressed meanwhile, that ask put its own in place of this one's (explode.ts explodeView).
+    const entry = cache.explode;
+    if (entry?.code !== code || entry.files !== files || (!view && !inside)) return;
     const several = !!view && view.pieces.length > 1;
     entry.pieces = { names: view?.pieces.map((p) => p.name) ?? [], faults: several ? view.faults : [], ...(inside?.length ? { overlap: overlapFault(inside) } : {}) };
-    if (cache.explode === entry) announce();
+    announce();
   } catch {
     // Not kept: the next read asks again.
   }

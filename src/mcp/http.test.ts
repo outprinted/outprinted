@@ -277,7 +277,8 @@ describe("a client over HTTP", () => {
         const core = text(await client.callTool({ name: "read_guide", arguments: { topic: "core" } }));
         const motion = text(await client.callTool({ name: "read_guide", arguments: { topic: "motion" } }));
         const physics = await client.callTool({ name: "read_guide", arguments: { topic: "physics" } });
-        return { tools, core, motion, physicsError: !!physics.isError, physicsText: text(physics) };
+        const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
+        return { tools, prompts, core, motion, physicsError: !!physics.isError, physicsText: text(physics) };
       } finally {
         await client.close();
       }
@@ -287,6 +288,8 @@ describe("a client over HTTP", () => {
       const off = await inspect();
       expect(off.tools).not.toContain("check_physics");
       expect(off.tools).not.toContain("check_load");
+      expect(off.prompts).toEqual(expect.arrayContaining(["steps", "study"]));
+      expect(off.prompts).not.toContain("try");
       expect(off.core).not.toContain("- physics:");
       expect(off.motion).not.toContain("check_physics");
       expect(off.physicsError).toBe(true);
@@ -295,6 +298,7 @@ describe("a client over HTTP", () => {
       const on = await inspect();
       expect(on.tools).toContain("check_physics");
       expect(on.tools).toContain("check_load");
+      expect(on.prompts).toContain("try");
       expect(on.core).toContain("- physics:");
       expect(on.motion).toContain("check_physics");
       expect(on.physicsError).toBe(false);

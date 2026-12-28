@@ -1,10 +1,12 @@
+import type { MountedHost } from "../../cad/host";
 import type { ExplodeMap } from "../../cad/pieces";
 import type { FitMapStats, MotionRange } from "../../cad/shared";
+import { buildHostVisual } from "./hostMesh";
 import { fetchDerived, fetchExplode, fetchPoses, paintSelection, type DerivedExplode, type DerivedMesh, type MeshSource, type ShownMesh } from "./mesh";
-import { framePhysicsScene } from "./physics/physicsView";
+import { framePhysicsScene, syncPhysicsFlexMeshes } from "./physics/physicsView";
 import { placeInk, showCurrent } from "./viewportPose";
-import { adopt, buildView, cutOff, derivedViews, dropView, dropViews, dwarfed, frame, placeGrid, recoloring, repaint, untouched } from "./viewportScene";
-import { epochOf, STANDARD, type HardwareState, type LeftPose, type State } from "./viewportState";
+import { adopt, buildView, cutOff, derivedViews, disposeEditorHost, dress, dropView, dropViews, dwarfed, editorHostReplaces, frame, placeGrid, recoloring, repaint, untouched } from "./viewportScene";
+import { epochOf, STANDARD, type HardwareState, type LeftPose, type State, type View } from "./viewportState";
 
 export interface DerivedDeps {
   getState: () => State | null;
@@ -13,6 +15,8 @@ export interface DerivedDeps {
   onEpoch: (build: string | null) => void;
   onPosed: (posed: boolean, left?: LeftPose) => void;
   onHardware: (state: HardwareState) => void;
+  /** Whether hardware toggles may auto-frame the Editor camera (false when Try it enables hardware for physics). */
+  shouldFrameHardware?: () => boolean;
 }
 
 /**
@@ -23,8 +27,39 @@ export interface DerivedDeps {
 export function createDerivedController(deps: DerivedDeps) {
   let hardwareLoads = 0;
   let hardwareLoad: Promise<void> | null = null;
+  let printBedSeq = 0;
   let fitMapLoad: { of: string | null; load: Promise<FitMapStats | null> } | null = null;
   let motionsLoad: { of: number | undefined; load: Promise<MotionRange[] | null> } | null = null;
+
+  const ensureEditorHost = (cur: State, host: MountedHost | undefined, refView: View, replaceExisting: boolean) => {
+    if (!host || (!replaceExisting && cur.editorHost)) return;
+    disposeEditorHost(cur);
+    refView.mesh.geometry.computeBoundingSphere();
+    const viewR = Math.max(40, refView.mesh.geometry.boundingSphere?.radius ?? 80);
+    const cutSpan = Math.max(10, host.sMax - host.sMin);
+    const cutDepth = Math.max(10, Math.abs(host.dFront - host.dBack));
+    // Keep Editor's solid tabletop strictly inside the cardinal-view camera distance (~4.5 * viewR) so Front/Back/Left views never sit inside the desk.
+    const widthMm = Math.min(Math.max(260, cutSpan * 4.5), Math.max(240, viewR * 4.2));
+    const depthMm = Math.min(Math.max(150, cutDepth * 3.2), Math.max(140, viewR * 2.1));
+    const visual = buildHostVisual(host, {
+      includeLegs: false,
+      widthMm,
+      depthMm,
+      clippingPlanes: cur.section.on ? [cur.section.clip] : [],
+    });
+    cur.scene.add(visual.group);
+    cur.editorHost = { host, solids: new Set(host.solids), visual, replaces: false, replacesFit: false };
+    if (cur.withHardware) {
+      dress(cur, cur.withHardware);
+      cur.editorHost.replaces = editorHostReplaces(cur, cur.withHardware);
+    }
+    if (cur.fitMap) {
+      dress(cur, cur.fitMap.view);
+      cur.editorHost.replacesFit = editorHostReplaces(cur, cur.fitMap.view);
+    }
+  };
+
+  const shouldFrameHardware = () => deps.shouldFrameHardware?.() ?? true;
 
   const switched = (s: State, query: string) => (s.hardware ? `${query}&hardware=1` : query);
 
@@ -73,8 +108,15 @@ export function createDerivedController(deps: DerivedDeps) {
         const cur = deps.getState();
         if (!loaded || !cur || cur.withHardware) return;
         cur.withHardware = adopt(cur, loaded);
+        if (cur.physics?.active && syncPhysicsFlexMeshes(cur)) {
+          dress(cur, cur.withHardware);
+        }
+        ensureEditorHost(cur, loaded.host, cur.withHardware, true);
         showCurrent(cur);
         if (cur.physics?.active) framePhysicsScene(cur);
+        else if (shouldFrameHardware() && !cur.onStage && cur.fitted && untouched(cur) && cutOff(cur, cur.withHardware.mesh)) {
+          frame(cur, cur.withHardware.mesh, cur.fitted.dir);
+        }
       } finally {
         if (my === hardwareLoads) {
           const cur = deps.getState();
@@ -161,6 +203,7 @@ export function createDerivedController(deps: DerivedDeps) {
   };
 
   const setPrintBed = async (on: boolean): Promise<boolean> => {
+    const my = ++printBedSeq;
     const s = deps.getState();
     if (!s?.main) return false;
     if (!on) {
@@ -179,7 +222,7 @@ export function createDerivedController(deps: DerivedDeps) {
       cur.printedPose = loaded.printed;
     }
     const cur = deps.getState();
-    if (!cur?.main || !cur.printedPose) return false;
+    if (my !== printBedSeq || !cur?.main || !cur.printedPose || cur.physics?.active) return false;
     const keep = !cur.onStage && !cur.clip && untouched(cur) ? cur.fitted!.dir : null;
     cur.bedPose = true;
     showCurrent(cur);
@@ -193,10 +236,13 @@ export function createDerivedController(deps: DerivedDeps) {
     s.fitMapOn = on;
     if (!on) {
       showCurrent(s);
+      if (!s.hardware && s.fitted?.hardware && shouldFrameHardware() && !s.onStage && !s.physics?.active && !s.clip && untouched(s)) {
+        frame(s, s.main.mesh, s.fitted.dir);
+      }
       return null;
     }
     if (s.fitMap) {
-      showCurrent(s);
+      if (!s.physics?.active) showCurrent(s);
       return s.fitMap.stats;
     }
     const build = s.build;
@@ -214,7 +260,8 @@ export function createDerivedController(deps: DerivedDeps) {
       if (cur.fitMap) dropView(cur, cur.fitMap.view);
       const view = buildView(cur, loaded.geometry, loaded.groups, loaded.edges, loaded.build, loaded.looks);
       cur.fitMap = { view, stats: loaded.fitMap };
-      if (cur.fitMapOn) showCurrent(cur);
+      ensureEditorHost(cur, loaded.host, view, false);
+      if (cur.fitMapOn && !cur.physics?.active) showCurrent(cur);
       return loaded.fitMap;
     };
     const load: Promise<FitMapStats | null> = run().finally(() => {
@@ -250,7 +297,10 @@ export function createDerivedController(deps: DerivedDeps) {
   const showMotions = (values: Record<string, number>) => {
     const s = deps.getState();
     if (!s?.main || !s.poses) return;
-    if (s.bedPose) s.bedPose = false;
+    if (s.bedPose) {
+      ++printBedSeq;
+      s.bedPose = false;
+    }
     const at = { ...(s.values ?? {}), ...values };
     setPose(s, Object.values(at).some((v) => v !== 0) ? at : null);
     showCurrent(s);
@@ -289,6 +339,7 @@ export function createDerivedController(deps: DerivedDeps) {
       if (!heldValues) setPose(s, null, true);
       dropViews(s);
       if (heldValues) s.values = heldValues;
+      ++printBedSeq;
       s.bedPose = false;
       s.derived++;
       s.recolor = null;
@@ -329,11 +380,14 @@ export function createDerivedController(deps: DerivedDeps) {
     const unexploded = !!s.explode && s.explode.value !== s.explode.map.rest;
     const heldValues = s.values;
     if (!heldValues) setPose(s, null);
+    const keepDir = shouldFrameHardware() && !s.onStage && !s.physics?.active && !s.clip && s.fitted && untouched(s) ? s.fitted.dir : null;
     s.explode = null;
     s.poses = null;
     s.derived++;
     showCurrent(s);
-    if (unexploded && s.fitted && untouched(s) && s.shown) frame(s, s.shown.mesh, s.fitted.dir);
+    if (keepDir && s.shown && ((!hardware && s.fitted?.hardware) || unexploded || cutOff(s, s.shown.mesh) || dwarfed(s, s.shown.mesh.geometry.boundingSphere!))) {
+      frame(s, s.shown.mesh, keepDir);
+    }
     if (s.main) deps.onEpoch(epochOf(s.build, hardware));
     if (hardware) void loadHardware();
     else deps.onHardware(null);

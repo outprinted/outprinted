@@ -7,6 +7,27 @@
     "suggestion": "Drag Width to 80 mm and watch the screw holes follow the plate's sides"
   },
   {
+    "id": "toy-car",
+    "title": "Toy car",
+    "prompt": "A little toy car a child can push along the floor: a printed body, a driver that lifts out, and wheels that really turn, with rubber tires.",
+    "description": "A racer with printed wheels on steel axles and O-rings for tires. Build it shows how it goes together. With Labs on in Settings, Try it pushes it across the floor and reads its speed and how often the wheels go round.",
+    "suggestion": "Play Build it and watch the wheels go on their axles"
+  },
+  {
+    "id": "desk-speaker",
+    "title": "Desk speaker",
+    "prompt": "A small desk speaker I can build myself, round a 5 cm driver, with a back that screws on so I can open it again.",
+    "description": "A closed box round a real 5 cm driver, its grille and back held by screws in heat-set inserts. Build it goes through all of it, from the first insert to the feet, and a study says how small the box can get before the bass booms.",
+    "suggestion": "Play Build it, then drag Air in the box in the Box size study"
+  },
+  {
+    "id": "self-watering-planter",
+    "title": "Self-watering planter",
+    "prompt": "A planter for my windowsill that waters itself for ten days while I am away.",
+    "description": "A pot that hangs in a tank by its rim, with two cotton wicks that lift the water to the roots. Say what your plant drinks and how long you are away, and the tank grows to hold it, up to what a wick can lift. A study says how long a filling lasts.",
+    "suggestion": "Set Days between fills to 14 and see the tank grow"
+  },
+  {
     "id": "threaded-jar",
     "title": "Threaded jar",
     "prompt": "A small round jar with a screw-on lid, 60 mm across, printable, with the lid as a separate piece that actually threads on.",

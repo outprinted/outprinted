@@ -125,7 +125,7 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     for (const [name, c] of Object.entries(commands)) expect(byName[name]?.description).toContain(c.description);
     expect(byName.inventory).toBeDefined();
     expect(Object.keys(byName.build_project.inputSchema.properties ?? {})).toEqual(["label", "title", "views", "asked", "document"]);
-    expect(Object.keys(byName.look.inputSchema.properties ?? {})).toEqual(["motions", "params", "views", "corner", "eye", "section", "box", "width", "apart", "hardware", "printed", "pieces", "fit_map", "steps", "document"]);
+    expect(Object.keys(byName.look.inputSchema.properties ?? {})).toEqual(["motions", "params", "views", "corner", "eye", "section", "box", "width", "apart", "hardware", "printed", "pieces", "fit_map", "physics", "steps", "document"]);
     // Every tool that works on a document must name it, by id; one that can work on none may, and open_document, which starts one where it names none; read_guide, which works on none, does not take one.
     // And the view's list of the person's documents, drawn where a call names none.
     const either = [...Object.entries(commands).flatMap(([name, c]) => (c.anyDocument ? [name] : [])), "view_documents", "open_document"];
@@ -1100,8 +1100,8 @@ describe.skipIf(!!cannotRender())("mcp server", () => {
     expect((read.contents[0] as { text: string }).text).toContain("size = 12");
     const prompt = await client.getPrompt({ name: "modeling-guide" });
     expect((prompt.messages[0].content as { text: string }).text).toContain("revolve(face, Axis.Z)");
-    // What a client lists among its own commands (Claude Code's /mcp__<server>__fix): the guide, and the app's Fix, review, /shop and /ams.
-    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["adversarial-review", "ams", "fix", "modeling-guide", "shop"]);
+    // What a client lists among its own commands (Claude Code's /mcp__<server>__fix): the guide, the app's Fix and review, and what its slash commands and its tabs ask for.
+    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["adversarial-review", "ams", "fix", "modeling-guide", "safety", "shop", "steps", "study", "try"]);
   });
 
   it("Fix is a prompt in the app's words, for every problem the checks flag on the document it names, refused when they flag none", async () => {

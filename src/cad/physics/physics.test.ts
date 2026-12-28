@@ -1,7 +1,7 @@
 import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import { describe, expect, it } from "vitest";
 import { OK } from "../../commands/commands";
-import { getSession, mutateCode } from "../../document/session";
+import { deleteDocument, getSession, mutateCode } from "../../document/session";
 import { cannotRender } from "../../engine/build/runner";
 import { CHECK_PHYSICS } from "../checks/physics";
 import { compilePhysicsScene } from "./compile";
@@ -58,8 +58,8 @@ prop("capsule", pos=(12, 0, height + 86), rot=(0, 5, 0), size=(3.8, 76), mass_g=
 prop("capsule", pos=(-10, 11, height + 94), rot=(-5, -4, 0), size=(3.8, 82), mass_g=6, color="#1952ab", friction=0.42, label="Blue pencil")
 prop("capsule", pos=(-9, -11, height + 88), rot=(5, -4, 0), size=(3.8, 72), mass_g=6, color="#fab728", friction=0.42, label="Yellow pencil")
 
-trial("Nudge 0.60 N", action="push", target=cup_body, force_n=0.60, dir=(1, 0, 0), point=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1600, expect={"max_tilt_deg": 35, "retained_count": 3})
-trial("Tip 0.90 N", action="push", target=cup_body, force_n=0.90, dir=(1, 0, 0), point=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1800, expect={"min_tilt_deg": 45})
+trial("Nudge 0.60 N", action="push", target=cup_body, force_n=0.60, dir=(1, 0, 0), at=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1600, expect={"max_tilt_deg": 35, "retained_count": 3})
+trial("Tip 0.90 N", action="push", target=cup_body, force_n=0.90, dir=(1, 0, 0), at=(0, 0, 79), duration_ms=70, settle_ms=1100, run_ms=1800, expect={"min_tilt_deg": 45})
 
 show(cup)
 `;
@@ -154,7 +154,7 @@ b_hp = rigid_body(headphones, mass_g=380, friction=0.55, exclude_collision=inner
 spawn_pose("On desk (Place test)", {b_hp: ((42 - cx, 0, 165), (0, 74, 0))}, default=True)
 
 trial("Settle in cradle", action="drop", target=b_hp, spawn_pose="cad", settle_ms=800, run_ms=600, expect={"max_drop_mm": 15})
-trial("Outward bump 1.2 N", action="push", target=b_hp, spawn_pose="cad", force_n=1.2, dir=(-1, 0, 0), point=(cx, 0, -2), duration_ms=70, settle_ms=600, run_ms=1200, expect={"max_drop_mm": 25})
+trial("Outward bump 1.2 N", action="push", target=b_hp, spawn_pose="cad", force_n=1.2, dir=(-1, 0, 0), at=(cx, 0, -2), duration_ms=70, settle_ms=600, run_ms=1200, expect={"max_drop_mm": 25})
 
 show(Compound(children=[mount, desk, headphones], label="Fidelio X2HR desk mount"))
 `;
@@ -714,6 +714,13 @@ trial("Turn tiny knob", action="turn", target=j_knob, torque_nm=0.004, duration_
 trial("Impossible 150 deg on 120 deg knob", action="turn", target=j_knob, torque_nm=0.004, duration_ms=180, settle_ms=100, run_ms=400, expect={"min_travel": 150})
 # Substep stop-breach detection MUST fail even when min_travel is NOT requested!
 trial("Overdriven 0.08 Nm stop breach", action="turn", target=j_knob, torque_nm=0.08, duration_ms=180, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+# Off-axis push breaching the 120 deg stop MUST produce identical verdicts across body ID, body label, joint ID, and joint label!
+trial("Push stop breach by body ID", action="push", target=b_knob, force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by body label", action="push", target="Tiny undamped knob", force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by joint ID", action="push", target=j_knob, force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+trial("Push stop breach by joint label", action="push", target="Knob dial", force_n=10.0, dir=(0, 1, 0), point=(43, 0, 67), duration_ms=20, settle_ms=100, run_ms=400, expect={"max_tilt_deg": 45})
+# Empty spawn_pose="" MUST fail headless verification just like Live!
+trial("Empty spawn pose rejected", action="turn", target=j_knob, torque_nm=0.004, duration_ms=180, settle_ms=100, run_ms=400, spawn_pose="", expect={"min_travel": 60})
 show(Compound(children=[case_part, handle, button, knob], label="Reversed joints"))
 `;
     const permDoc = await getSession(`phys-perm-${Date.now()}`);
@@ -727,9 +734,23 @@ show(Compound(children=[case_part, handle, button, knob], label="Reversed joints
     // Excessive 0.08 Nm torque breaching the 120 deg stop inside a substep MUST fail even without min_travel!
     expect(permReports[2]!.jointMax!).toBeGreaterThan(123.5);
     expect(permReports[2]!.passed).toBe(false);
+    // All four target references (body ID, body label, joint ID, joint label) MUST report identical stop breaches and fail!
+    const fourRefs = permReports.slice(3, 7);
+    for (const r of fourRefs) {
+      expect(r.passed, `${r.name}: ${r.notes.join("; ")}`).toBe(false);
+      expect(r.jointMax, r.name).not.toBeNull();
+      expect(r.jointMax!, r.name).toBeGreaterThan(123.5);
+      expect(r.jointMax!, r.name).toBeCloseTo(fourRefs[0]!.jointMax!, 2);
+      expect(r.jointFinal!, r.name).toBeCloseTo(fourRefs[0]!.jointFinal!, 2);
+      expect(r.notes.some((n) => n.includes("breached declared stop")), `${r.name}: ${r.notes.join("; ")}`).toBe(true);
+    }
+    // spawn_pose="" MUST fail cleanly in headless verification AND live act().
+    expect(permReports[7]!.passed).toBe(false);
+    expect(permReports[7]!.notes.some((n) => n.includes('Unknown spawn pose ""'))).toBe(true);
 
     const permSim = createPhysicsSim(mj, permScene);
     try {
+      expect(permSim.act(permScene.trials[7]!)).toContain('Unknown spawn pose ""');
       permSim.reset(150);
       // Verify turning the undamped 1 g knob turns the KNOB (not the handle!) and stays completely stable.
       const knobB = permScene.bodies.find((b) => b.label === "Tiny undamped knob")!;
@@ -865,6 +886,24 @@ show(asm)
     expect(rbExcl.diagInertiaGmm2[2]).toBeCloseTo(rbWith.diagInertiaGmm2[2], 2);
     expect(rbWith.primitives.length + rbWith.hulls.length).toBeGreaterThan(rbExcl.primitives.length + rbExcl.hulls.length);
 
+    // 4b. hardware(Compound(...)) clones children, yet exclude_collision=b must still resolve the excluded leaf and keep its sub-part label.
+    const hwExclCode = `from build123d import *
+from ocp_vscode import show
+a = Pos(0, 0, 20) * Box(30, 30, 20)
+a.label = "Rigid shell"
+b = Pos(25, 0, 10) * Box(12, 24, 6)
+b.label = "Soft strap"
+asm = hardware(Compound(children=[a, b]), "Headset", have=True, one_piece=True)
+rigid_body(asm, exclude_collision=b, label="Headset")
+show(asm)
+`;
+    const dHwExcl = await getSession(`phys-ex-hw-${Date.now()}`);
+    expect((await mutateCode(dHwExcl, () => hwExclCode, "hardware exclusion")).ok).toBe(true);
+    const sHwExcl = await compilePhysicsScene(dHwExcl);
+    const rbHw = sHwExcl.bodies[0]!;
+    expect(rbHw.collisionExcludedSolids).toHaveLength(1);
+    expect(rbHw.collisionExcludedLabels).toEqual(["Soft strap"]);
+
     // 5. P2-7: Spawn pose named "pose_2" must NOT shadow the generated ID "pose_2" of the second overlapping pose!
     const shadowCode = `from build123d import *
 from ocp_vscode import show
@@ -919,14 +958,25 @@ show(Compound(children=[wall, bar], label="Hold gizmo test"))
       const snapSynced = hSim.snapshot();
       expect(Math.abs(snapSynced.grabLine!.targetMm[0] - snapSynced.grabLine!.bodyComMm[0])).toBeLessThan(1);
 
-      // 7. Human-hand pinch-and-dangle: grabbing a flat bar by one end lets real gravity swing its heavy body straight down underneath the pinch point!
+      // 7. Default left-drag preserves orientation steady even on an off-center end grab (no pendulum flopping).
       hSim.reset(300);
       const flatSnap = hSim.snapshot().bodies.find((b) => b.id === barId)!;
       expect(flatSnap.tiltDeg).toBeGreaterThan(80);
-      // Bar lies flat along X (`-55..-5 mm`, Z = 5 mm); pinch its right end (`-8, 0, 5`) and lift straight up to Z = 85 mm (ZERO levelGrab / ZERO keys!)
       expect(hSim.grab(barId, [flatSnap.posMm[0] + 22, 0, flatSnap.posMm[2]])).toBe(true);
       for (let i = 1; i <= 20; i++) {
         hSim.moveGrab([flatSnap.posMm[0] + 22, 0, flatSnap.posMm[2] + i * 4]);
+        hSim.step(12);
+      }
+      const steadySnap = hSim.step(300);
+      const steadyBar = steadySnap.bodies.find((b) => b.id === barId)!;
+      expect(Math.abs(steadyBar.tiltDeg - flatSnap.tiltDeg)).toBeLessThan(3);
+
+      // 8. Explicit dangle mode (`{ dangle: true }`) preserves real-gravity pinch-and-dangle swing.
+      hSim.reset(300);
+      const flatSnap2 = hSim.snapshot().bodies.find((b) => b.id === barId)!;
+      expect(hSim.grab(barId, [flatSnap2.posMm[0] + 22, 0, flatSnap2.posMm[2]], { dangle: true })).toBe(true);
+      for (let i = 1; i <= 20; i++) {
+        hSim.moveGrab([flatSnap2.posMm[0] + 22, 0, flatSnap2.posMm[2] + i * 4]);
         hSim.step(12);
       }
       const dangleSnap = hSim.step(600);
@@ -1474,8 +1524,8 @@ blk = Pos(0, 0, 10) * Box(20, 20, 20)
 blk.label = "Block"
 b = rigid_body(blk, mass_g=50, label="Block")
 spawn_pose("Shifted", {b: {"offset": (300, 0, 0)}})
-trial("Push rest", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), run_ms=500, expect={"max_tilt_deg": 5})
-trial("Push shifted", action="push", target=b, force_n=0.3, dir=(0, 1, 0), point=(0, 0, 10), spawn_pose="Shifted", run_ms=500, expect={"max_tilt_deg": 5})
+trial("Push rest", action="push", target=b, force_n=0.3, dir=(0, 1, 0), at=(0, 0, 10), run_ms=500, expect={"max_tilt_deg": 5})
+trial("Push shifted", action="push", target=b, force_n=0.3, dir=(0, 1, 0), at=(0, 0, 10), spawn_pose="Shifted", run_ms=500, expect={"max_tilt_deg": 5})
 show(blk)
 `;
     const ptDoc = await getSession(`phys-p2-point-${Date.now()}`);
@@ -1634,7 +1684,7 @@ from ocp_vscode import show
 pad = Pos(0, 0, -5) * Box(200, 100, 10)
 rigid_body(pad, fixed=True, label="Pad")
 rod = prop("cylinder", pos=(0, 0, 10.5), rot=(0, 90, 0), size=(10, 50), mass_g=40, label="Rod")
-trial("Tip lift", action="push", target=rod, force_n=2.0, dir=(0, 0, 1), point=(50, 0, 10.5), duration_ms=80, settle_ms=100, run_ms=250)
+trial("Tip lift", action="push", target=rod, force_n=2.0, dir=(0, 0, 1), at=(50, 0, 10.5), duration_ms=80, settle_ms=100, run_ms=250)
 show(pad)
 `,
           "N3 rotated prop tip push",
@@ -2289,5 +2339,94 @@ show(Compound(children=[stand, step, fence], label="I1 stand inside fence"))
     const i1Rep = (await runHeadlessTrials(await compilePhysicsScene(i1Doc)))[0]!;
     expect(i1Rep.retainedProps).toBe(0);
     expect(i1Rep.passed).toBe(false);
+  });
+
+  it("compiles a fixed beveled desk host into a desk room and resolves flexing child rigid_body across hardware() clones", async () => {
+    const doc = await getSession(`phys-host-flex-${Date.now()}`);
+    try {
+      const built = await mutateCode(
+        doc,
+        () => `from build123d import *
+from ocp_vscode import show
+desk_face = Polygon((-60, 0), (0, 0), (20, 28), (-60, 28), align=None)
+desk = hardware(extrude(Plane.XZ * desk_face, amount=35, both=True), "Bamboo desk edge", have=True, fixed=True)
+mount = Pos(10, 0, -4) * Box(40, 30, 8)
+mount.label = "mount"
+outer = Pos(25, 0, 14) * Box(18, 90, 6)
+outer.label = "outer band"
+strap = Pos(25, 0, 2) * Box(20, 90, 3)
+strap.label = "elastic hammock"
+strap.gives_way = True
+headset = hardware(Compound(children=[outer, strap]), "Headset", have=True, one_piece=True)
+rigid_body([mount, desk], fixed=True, label="desk_mount")
+hp_b = rigid_body([outer], mass_g=350, label="Headset")
+strap_b = rigid_body(strap, mass_g=8, label="Hammock")
+joint(strap_b, parent=hp_b, kind="slide", axis=(0.8, 0, -0.6), anchor=(25, 0, 2), range=(0, 35), stiffness=25, damping=0.6, collide_parent=False, label="hammock_flex")
+show(Compound(children=[mount, desk, headset]))
+`,
+        "host + flex band",
+      );
+      expect(built.ok).toBe(true);
+      const scene = await compilePhysicsScene(doc);
+      // Compact beveled desk cutaway activates full desk host & real room setting instead of studio.
+      expect(scene.host).toBeDefined();
+      expect(scene.host!.kind).toBe("desk");
+      expect(scene.setting).toBe("desk");
+      expect(scene.floorZ).toBeCloseTo(28 - scene.host!.floorDropMm, 1);
+      // Both rigid_body([outer]) and rigid_body(strap) resolved cleanly across hardware()'s fresh copy,
+      // and the gives_way + slide-joint strap produced a FlexBandSpec for live pinned-end bending.
+      expect(scene.flexBands).toHaveLength(1);
+      expect(scene.flexBands![0]!.bodyId).toBe("body_3");
+      expect(scene.flexBands![0]!.parentBodyId).toBe("body_2");
+      expect(scene.flexBands![0]!.halfSpan).toBeGreaterThan(35);
+      // Compiles and steps cleanly in MuJoCo WASM with extended desk wing collision + floor.
+      const mj = await getNodeMujoco();
+      const sim = createPhysicsSim(mj, scene);
+      try {
+        sim.reset(50);
+        sim.step(50);
+        expect(sim.snapshot().joints.find((j) => j.label === "hammock_flex")).toBeDefined();
+      } finally {
+        sim.close();
+      }
+
+      // Explicit setting="studio" must NOT emit an invisible extended desk collision slab.
+      const studioDoc = await getSession(`phys-studio-no-ghost-desk-${Date.now()}`);
+      try {
+        const sBuilt = await mutateCode(
+          studioDoc,
+          () => `from build123d import *
+from ocp_vscode import show
+desk = hardware(Pos(-30, 0, 0) * Box(60, 40, 25), "25 mm desk edge", have=True, fixed=True)
+mount = Pos(10, 0, -4) * Box(20, 20, 8)
+mount.label = "mount"
+rigid_body([mount, desk], fixed=True, label="desk_mount")
+prop("sphere", pos=(-20, 120, 50), size=(10,), mass_g=50, label="Ball")
+physics_scene(setting="studio", floor_z=-200)
+show(Compound(children=[mount, desk]))
+`,
+          "studio no ghost desk",
+        );
+        expect(sBuilt.ok).toBe(true);
+        const studioScene = await compilePhysicsScene(studioDoc);
+        expect(studioScene.setting).toBe("studio");
+        expect(studioScene.host).toBeUndefined();
+        expect(studioScene.mjcf).not.toContain("host_wing");
+        const sSim = createPhysicsSim(mj, studioScene);
+        try {
+          sSim.reset(0);
+          sSim.step(500);
+          const ballZ = sSim.snapshot().propMatrices[0]![11]!;
+          // Falls straight past the cutaway's Z=0..25 slab to floor_z = -200 (ball radius 10 -> ~ -190 mm).
+          expect(ballZ).toBeLessThan(-150);
+        } finally {
+          sSim.close();
+        }
+      } finally {
+        await deleteDocument(studioDoc.id);
+      }
+    } finally {
+      await deleteDocument(doc.id);
+    }
   });
 });

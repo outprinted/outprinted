@@ -4,7 +4,7 @@ import { expect } from "@playwright/test";
 import { seed, test } from "./page";
 
 /**
- * Interactive 3D FEA `Stress test` lens in the viewport: declared `clamp()` and
+ * The `Stress test` tab, interactive 3D FEA: declared `clamp()` and
  * `load()` scenarios, honest unverified homogeneous-solid advisory banner,
  * reaction equilibrium verification, live 60 fps Gauss-point force-magnitude
  * dragging into overload, scenario switching, and graceful setup fallback when
@@ -29,7 +29,7 @@ load(bar.faces().sort_by(Axis.X)[-1], (0, 0, -20), label="Soft push", case="TPU 
 show(bar)
 `;
 
-test("Stress test lens solves declared scenarios, drags loads live via Gauss-point superposition, and shows honest unverified advisory", async ({ page }) => {
+test("the Stress test tab solves declared scenarios, drags loads live via Gauss-point superposition, and shows honest unverified advisory", async ({ page }) => {
   test.setTimeout(90_000);
   const id = await seed(page, CANTILEVER_CODE, "sim");
 
@@ -51,9 +51,8 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   });
 
   await page.goto(`/?session=${encodeURIComponent(id)}`);
-  await expect(page.getByTestId("viewport-lens-bar")).toBeVisible({ timeout: 25_000 });
-  await expect(page.getByTestId("lens-try-it")).toHaveCount(0);
-  await expect(page.getByTestId("lens-stress-test")).toHaveCount(0);
+  const tabs = page.getByTestId("stage-tabs").getByRole("tab");
+  await expect(tabs).toHaveText(["Editor", "Build it"], { timeout: 25_000 });
 
   // Enable Labs with one click in Settings -> Labs so Try it and Stress test appear.
   await page.getByRole("button", { name: /^Settings/ }).click();
@@ -62,12 +61,10 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
   await page.keyboard.press("Escape");
 
-  await expect(page.getByTestId("lens-try-it")).toBeVisible();
-  const simBtn = page.getByTestId("lens-stress-test");
-  await expect(simBtn).toBeVisible();
-  await simBtn.click();
+  await expect(tabs).toHaveText(["Editor", "Try it", /^Stress test/, "Build it"]);
+  await tabs.filter({ hasText: "Stress test" }).click();
 
-  const panel = page.getByTestId("sim-results-panel");
+  const panel = page.getByRole("complementary", { name: "Stress test" });
   await expect(panel).toBeVisible();
 
   if (!FEA_INSTALLED) {
@@ -130,12 +127,12 @@ test("Stress test lens solves declared scenarios, drags loads live via Gauss-poi
   await page.getByRole("button", { name: "Flip ±" }).click();
   await expect(page.getByTestId("sim-equilibrium-badge")).toContainText("Equilibrium:", { timeout: 35_000 });
 
-  // Turning Labs back off while Stress test is active cleanly exits Stress test and hides both lenses.
+  // Turning Labs back off while Stress test is active goes back to the editor, and neither tab is there.
   await page.getByRole("button", { name: /^Settings/ }).click();
   await settings.getByRole("tab", { name: "Labs" }).click();
   await settings.getByRole("switch", { name: "Simulations & FEA" }).click();
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
-  await expect(page.getByTestId("lens-try-it")).toHaveCount(0);
-  await expect(page.getByTestId("lens-stress-test")).toHaveCount(0);
+  await expect(tabs).toHaveText(["Editor", "Build it"]);
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
 });

@@ -564,7 +564,6 @@ export function updateDropPlumbGuide(
   topPointMm: Vec3,
   surfacePointMm: Vec3 | null,
   floorZ: number,
-  hitFixedSurface: boolean,
 ) {
   const hitZ = surfacePointMm ? surfacePointMm[2] : floorZ;
   const landX = surfacePointMm ? surfacePointMm[0] : topPointMm[0];
@@ -574,7 +573,7 @@ export function updateDropPlumbGuide(
     return;
   }
   rig.dropGroup.visible = true;
-  const color = hitFixedSurface ? 0x34d399 : 0x38bdf8;
+  const color = surfacePointMm ? 0x34d399 : 0x38bdf8;
   rig.dropLineMat.color.setHex(color);
   rig.dropRingMat.color.setHex(color);
   rig.dropDotMat.color.setHex(color);

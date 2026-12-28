@@ -82,6 +82,20 @@ describe.skipIf(!!cannotRender())("an exact build", () => {
     expect((await assembly())?.pieces.map((p) => p.name)).toEqual(["base", "pin"]);
   });
 
+  it("says its pieces after a read though it is pulled apart by hand while they are worked out", { timeout: 120_000 }, async () => {
+    const session = await import("../../document/session");
+    const { ahead } = await import("../../engine/build/ahead");
+    const { cadAfterRead } = await import("../read");
+    const { explodeView } = await import("../explode");
+    const s = await session.newDocument(`${id}-pressed`);
+    await session.mutateCode(s, () => PINNED_BASE(`${id}-pressed`), "a pinned base", { filesId: null });
+    let said = 0;
+    const read = ahead(new AbortController().signal, () => cadAfterRead(s, () => said++));
+    await Promise.all([read, explodeView(s)]);
+    expect(((await session.viewOf(s)) as CadView).pieces).toEqual(["base", "pin"]);
+    expect(said).toBe(1);
+  });
+
   it('maps the fit against bought = "after" hardware, and says each two at their tightest by name', { timeout: 120_000 }, async () => {
     const session = await import("../../document/session");
     const { viewSheet } = await import("../sheet");

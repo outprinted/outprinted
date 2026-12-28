@@ -7,6 +7,7 @@ import { cn } from "@platform/ui/utils.ts";
 import { fmt } from "@platform/shared/fmt.ts";
 import type { Bill } from "../../../cad/print/bill";
 import type { BomView } from "../../../cad/print/bom/types";
+import type { CadView } from "../../../cad/shared";
 import { estimateBuildCost, formatUsd } from "../../../cad/print/cost";
 import { grams, printTime } from "../../../cad/print/shared";
 import { allSliced, totalsOf } from "../../../cad/print/sliced";
@@ -14,7 +15,7 @@ import type { DocumentView } from "../../../shared/types";
 import type { TabProps } from "../../workbench/rail";
 import { Heading, Note, Row } from "../../workbench/rows";
 import { focusPart, samePart, setHoveredPart, useHoveredPart } from "../partFocus";
-import { BoughtParts, useOnHand } from "./BoughtParts";
+import { BoughtParts, nonHostBought, useOnHand } from "./BoughtParts";
 import { billQuery, type PrintJob } from "./job";
 import { Swatches } from "./Part";
 import { printedPieceKey } from "./readiness";
@@ -26,7 +27,8 @@ import { printedPieceKey } from "./readiness";
  */
 export function Bom({ job, ...tab }: TabProps & { job: PrintJob }) {
   const { sessionId, build, view } = tab;
-  const { ticked, rev, bought, purchases, bomChoices } = (view ?? {}) as Partial<DocumentView> & BomView & { ticked?: string[] };
+  const { ticked, rev, bought: rawBought, parts: viewParts, purchases, bomChoices } = (view ?? {}) as Partial<DocumentView> & Partial<CadView> & BomView & { ticked?: string[] };
+  const bought = nonHostBought(rawBought, viewParts);
   const ticks = useHeldWrites<boolean>(rev);
   const isPrinted = (name: string) => ticks.held(printedPieceKey(name)) ?? (ticked ?? []).includes(printedPieceKey(name));
   const toggle = (name: string) => {
@@ -69,7 +71,7 @@ export function Bom({ job, ...tab }: TabProps & { job: PrintJob }) {
               </span>
             )}
           </Heading>
-          {bill.printed.length === 0 && <Note>Nothing to print: the part has no geometry.</Note>}
+          {bill.printed.length === 0 && <Note>Nothing to print: no pieces of this part are printed.</Note>}
           {bill.printed.map((row, i) => (
             <PrintedPart key={row.setting ?? i} row={row} done={isPrinted(row.name)} hovered={samePart(hovered, { kind: "printed", name: row.name })} onHover={(on) => setHoveredPart(sessionId, on ? { kind: "printed", name: row.name } : null)} onToggle={() => toggle(row.name)} onFocus={() => focusPart(sessionId, { kind: "printed", name: row.name })} />
           ))}

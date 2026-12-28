@@ -307,8 +307,7 @@ export function SimAnnotations({
       }
     };
 
-    view.onFrame(projectFrame);
-    return () => view.onFrame(null);
+    return view.onFrame(projectFrame);
   }, [viewport, scenario.clamps.length, scenario.forces.length, result?.build]);
 
   const startMagDrag = (fc: SimForce, idx: number) => (e: PointerEvent<HTMLButtonElement>) => {

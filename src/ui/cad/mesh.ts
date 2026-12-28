@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { MountedHost } from "../../cad/host";
 import { readMesh } from "../../cad/mesh/meshbin";
 import { colorLight, type Look } from "../../cad/mesh/triangles";
 import type { Moments } from "../../cad/moves";
@@ -42,10 +43,11 @@ export interface ShownMesh extends BuildMesh {
   motion: string;
 }
 
-/** A derived binary mesh view (?hardware, ?fit_map): geometry, server identity, hardware flag, and optional Fit Map stats. */
+/** A derived binary mesh view (?hardware, ?fit_map): geometry, server identity, hardware flag, and optional Fit Map stats or mounted host. */
 export interface DerivedMesh extends MeshIdentity, BuildMesh {
   hardware: boolean;
   fitMap?: FitMapStats;
+  host?: MountedHost;
 }
 
 /** Lightweight JSON explode layout response (`/api/session/$id/mesh?explode=1`). */
@@ -93,6 +95,19 @@ export async function fetchPlates(sessionId: string): Promise<PlatesMesh> {
   return { geometry, groups, edges, plates: header.plates, pieces: header.pieces };
 }
 
+async function fetchMakingMesh(sessionId: string, build: string): Promise<BuildMesh> {
+  const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}/making/mesh/${encodeURIComponent(build)}`);
+  if (!res.ok) throw new Error(`the build's mesh answered ${res.status}`);
+  return buildMeshOf(await res.arrayBuffer());
+}
+
+/**
+ * The build's mesh with its bought parts drawn (`GET …/making/mesh/<build>`), each solid a body by its place in the build, as a study and
+ * the steps name them: the query Build it and every study read it by. A build's never changes, so the tabs are gone between on one
+ * download, and large, so it is not kept long after the last of them.
+ */
+export const makingMesh = (sessionId: string, build: string) => ({ queryKey: ["making-mesh", sessionId, build], queryFn: () => fetchMakingMesh(sessionId, build), staleTime: Infinity, gcTime: 60_000, structuralSharing: false });
+
 /** Optional client-side source override for derived viewport views (used by the web viewer on static published files). */
 export interface MeshSource {
   fetchDerived?: (sessionId: string, query: string) => Promise<DerivedMesh | null>;
@@ -115,6 +130,7 @@ export async function fetchDerived(sessionId: string, query: string): Promise<De
     hardware: !!header.hardware,
     ...(header.looks ? { looks: header.looks } : {}),
     ...(header.fitMap ? { fitMap: header.fitMap as FitMapStats } : {}),
+    ...(header.host ? { host: header.host as MountedHost } : {}),
   };
 }
 

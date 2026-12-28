@@ -4,8 +4,8 @@ import { fail } from "../engine/checks/verify";
 import { held } from "@platform/shared/process.ts";
 import type { Diagnostic } from "../shared/types";
 import { barePart, hardwareView, isAssembly, layoutView, pressedOf, printInPlaceOf, treeBoughtOverlaps, treeExplode, treeMoments, treeNamed, wholePart } from "./build123d/tree";
-import { madeOf } from "./build123d/poses";
-import { type Held, joined } from "./mesh/names";
+import { madeOf, printedSolids, supportsIn } from "./build123d/poses";
+import { type Held, joined, output } from "./mesh/names";
 import { phaseOf, sweepSeconds } from "./moves";
 import type { ExplodeMap, Overlap, Piece } from "./pieces";
 import type { CadReport } from "./shared";
@@ -94,9 +94,15 @@ export function printedTogether(s: BuildState, pieces: Piece[]): Array<{ name: s
   });
 }
 
+/** The pieces that are printed: all but those the program says are made another way (`panel.made_by = "laser"`), which no file made to print holds. */
+export function toPrint<P extends Pick<Piece, "statements">>(s: BuildState, pieces: P[]): P[] {
+  const otherwise = s.shown && madeOf(s.shown)?.madeBy;
+  return otherwise ? pieces.filter((p) => !p.statements.every((i) => otherwise[i])) : pieces;
+}
+
 /** The part as the files made to print have it: each piece at rest, a `print_in_place` group of them as one, or the whole of it by its document's name where it is one. */
 export async function printMeshes(s: BuildState): Promise<PrintMesh[]> {
-  // A stale/broken draft exports the last good build whole.
+  // A stale/broken draft exports the last good build's printed solids whole.
   const stale = isStale(s);
   const view = stale ? null : await explodeView(s);
   /** Several pieces as one thing to print, with what holds them up. */
@@ -105,10 +111,19 @@ export async function printMeshes(s: BuildState): Promise<PrintMesh[]> {
     return { ...(supports.length ? { supports } : {}), ...(blanks.length ? { blanks } : {}) };
   };
   if (!view || view.pieces.length === 1) {
-    const whole = partOf(s);
+    const made = s.shown && madeOf(s.shown);
+    const whole = view
+      ? toPrint(s, view.pieces).length ? partOf(s) : null
+      : made?.madeBy
+        ? (() => {
+            const printedIds = printedSolids(made);
+            const kept = printedIds.length ? [...printedIds, ...supportsIn(made)].map((i) => output(s.shown!.output, i)) : [];
+            return kept.length ? joined(kept) : null;
+          })()
+        : partOf(s);
     return whole ? [{ name: s.title?.trim() || "part", mesh: whole, ...(!stale && printInPlaceOf(s).length ? { together: true as const } : {}), ...printed(view?.pieces ?? []) }] : [];
   }
-  return printedTogether(s, view.pieces).map(({ name, pieces, together }) => ({ name, mesh: joined(pieces.map((p) => p.mesh)), ...(together ? { together } : {}), ...printed(pieces) }));
+  return printedTogether(s, toPrint(s, view.pieces)).map(({ name, pieces, together }) => ({ name, mesh: joined(pieces.map((p) => p.mesh)), ...(together ? { together } : {}), ...printed(pieces) }));
 }
 
 /** A piece as a file that says nothing of supports has it: one mesh with those made to hold it up, and each of its blanks one of its own. */

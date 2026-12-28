@@ -18,6 +18,7 @@ import GUIDE_SVG_PY from "../../../build123d/guide_svg.py?raw";
 import KEPT_PY from "../../../build123d/kept.py?raw";
 import LETTERS_PY from "../../../build123d/letters.py?raw";
 import LINKS_PY from "../../../build123d/links.py?raw";
+import MAKING_PY from "../../../build123d/making.py?raw";
 import LOADS_PY from "../../../build123d/loads.py?raw";
 import MESH_PY from "../../../build123d/mesh.py?raw";
 import OPCACHE_PY from "../../../build123d/opcache.py?raw";
@@ -29,6 +30,7 @@ import QUERIES_PY from "../../../build123d/queries.py?raw";
 import RUNNER_PY from "../../../build123d/runner.py?raw";
 import SIZES_PY from "../../../build123d/sizes.py?raw";
 import SOURCES_PY from "../../../build123d/sources.py?raw";
+import STUDIES_PY from "../../../build123d/studies.py?raw";
 import SUPPORTS_PY from "../../../build123d/supports.py?raw";
 import WARM_PY from "../../../build123d/warm.py?raw";
 import { fontsIn, pythonBootstrap, type PythonInstall, pythonUnder } from "./locate";
@@ -69,6 +71,7 @@ const RUNNER_MODULES: Record<string, string> = {
   kept: KEPT_PY,
   letters: LETTERS_PY,
   links: LINKS_PY,
+  making: MAKING_PY,
   loads: LOADS_PY,
   mesh: MESH_PY,
   opcache: OPCACHE_PY,
@@ -79,6 +82,7 @@ const RUNNER_MODULES: Record<string, string> = {
   queries: QUERIES_PY,
   sizes: SIZES_PY,
   sources: SOURCES_PY,
+  studies: STUDIES_PY,
   supports: SUPPORTS_PY,
 };
 

@@ -119,6 +119,9 @@ def _fresh_copy(shape):
         val = getattr(shape, attr, None)
         if val is not None and (attr != "label" or val):
             setattr(out, attr, val)
+    # Preserve original Python identity so downstream references like rigid_body(..., exclude_collision=child)
+    # still resolve after hardware(Compound([..., child])) creates a fresh copy.
+    out._copied_from_id = getattr(shape, "_copied_from_id", id(shape))
     return out
 
 

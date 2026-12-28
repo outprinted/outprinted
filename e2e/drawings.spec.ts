@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { block, py, sized } from "../src/cad/build123d/programs.testing";
 import type { Drawing } from "../src/cad/drawings";
 import { mcp } from "./mcp";
-import { inspector, open, screenAt, seed, test } from "./page";
+import { explodeSlider, inspector, open, screenAt, seed, test, viewportTools } from "./page";
 
 /**
  * 3D viewport drawing (`src/ui/cad/Draw.tsx`, `src/ui/cad/ink.ts`): verifies
@@ -82,13 +82,16 @@ test("a stroke drawn on the part is kept with it at the depth it began at, drawn
   expect(line.points.length).toBeGreaterThan(2);
   await expect.poll(() => drawn(page)).toEqual({ strokes: 1, labels: 0 });
 
-  // Kept with the document, it is drawn again on a page opened afresh, and the toolbar's eye hides it on this page alone.
+  // Kept with the document, it is drawn again on a page opened afresh, and More's Drawings hides it on this page alone.
   await page.reload();
   await open(page, id);
   await expect.poll(() => drawn(page)).toEqual({ strokes: 1, labels: 0 });
-  const eye = page.getByRole("button", { name: "Drawings", exact: true });
+  const { more, panel } = viewportTools(page);
+  const eye = panel.getByRole("button", { name: /^Drawings/ });
+  await more.click();
   await eye.click();
   await expect.poll(() => drawn(page)).toEqual({ strokes: 0, labels: 0 });
+  await more.click();
   await eye.click();
   await expect.poll(() => drawn(page)).toEqual({ strokes: 1, labels: 0 });
 
@@ -288,9 +291,10 @@ test("ink drawn on an assembly pulled apart is kept where the program has its pi
   await open(page, id);
   await page.getByRole("radio", { name: "Draw" }).click();
   await pick(page, "Surface");
-  const explode = page.getByRole("slider", { name: "explode", exact: true });
+  const explode = await explodeSlider(page);
   await explode.fill("100");
   await expect.poll(() => page.evaluate(() => Math.round((window as any).__viewport.shown.mesh.geometry.boundingBox.max.z))).toBe(73);
+  await page.getByRole("button", { name: "View", exact: true }).click();
   await page.getByTitle("Fit the whole part in view").click();
   // Across the lid's top, 50 mm up on screen.
   await stroke(page, [5, 5, 73], [20, 20, 73], [35, 8, 73]);
@@ -351,8 +355,8 @@ test("drawing works standalone before any model is built: sketch on the grid, la
   for (const [, , z] of sketch.strokes[0].points) expect(Math.abs(z)).toBeLessThan(0.01);
 
   // Grid depth in Front elevation view falls back to the facing XZ plane instead of hitting the camera eye at z = 0.
-  await page.getByRole("button", { name: "View" }).click();
-  await page.getByRole("button", { name: "Front" }).click();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("button", { name: "Front", exact: true }).click();
   await page.mouse.move(x0, box.y + box.height * 0.45);
   await page.mouse.down();
   await page.mouse.move(x1, box.y + box.height * 0.45, { steps: 12 });

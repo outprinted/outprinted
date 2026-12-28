@@ -431,7 +431,7 @@ def _file_sha256(path):
 
 
 # What a program says of a part by an attribute, which every copy of the part keeps.
-MARKS = ("bought", "finish", "press_fit", "one_piece", "print_material", "url", "have", "price", "pack", "specs", "listings", "fixed", "gives_way", "snaps_over", "print_in_place", "support", "pause_z")
+MARKS = ("bought", "finish", "press_fit", "one_piece", "print_material", "url", "have", "price", "pack", "specs", "listings", "fixed", "gives_way", "snaps_over", "print_in_place", "support", "pause_z", "made_by")
 _VXPT_HEAD = struct.Struct("<4s3I")
 
 

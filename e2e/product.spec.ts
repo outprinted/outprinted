@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator } from "@playwright/test";
 import { mcp } from "./mcp";
-import { BRAND, open, screenAt, seed, tabTo, test, viewportTools, write } from "./page";
+import { BRAND, explodeSlider, open, screenAt, seed, tabTo, test, viewportTools, write } from "./page";
 
 /** The app's name as it shows. */
 const { name: NAME } = BRAND;
@@ -31,7 +31,7 @@ test("opens its threaded jar, two pieces pulled apart by the slider its build br
       return Math.round(g.boundingBox.max.z - g.boundingBox.min.z);
     });
   const rest = await height();
-  await page.getByRole("slider", { name: "explode", exact: true }).fill("100");
+  await (await explodeSlider(page)).fill("100");
   await expect.poll(height).toBeGreaterThan(rest + 20);
 
   // The STEP is the build's own file.
@@ -350,7 +350,7 @@ test("a pose set by hand stays across the Hardware switch and a rebuild, within 
 /** The turntable dressed as a car is: its base painted and its cap chrome and bought, so the toolbar has every control it can — Finishes, Hardware, Explode, Play with its two motions and speed, and Move. */
 const DRESSED = TURNTABLE.replace('base.color = Color("gray")', 'base.color = Color("gray")\nbase.finish = "gloss paint"').replace('cap.color = Color("white")', 'cap.color = Color("white")\ncap.bought = True\ncap.finish = "chrome"');
 
-test("the toolbar is one row at 1440 and 1280 px with the rails as they start and at a phone's width, Hardware, Explode, Play and Move on it and the rest in More by name, which works from the keyboard, and Move's panel opens over the model", async ({ page }) => {
+test("the toolbar is one row at 1440 and 1280 px with the rails as they start and at a phone's width, Reset view, Explode, Play, Move and Parts on it and the rest on it or in More by name, which works from the keyboard, and Move's panel opens over the model", async ({ page }) => {
   const id = await seed(page, DRESSED, "dressed");
   const { toolbar, more, panel, rows } = viewportTools(page);
   const stage = page.getByRole("main");
@@ -359,19 +359,19 @@ test("the toolbar is one row at 1440 and 1280 px with the rails as they start an
     await page.setViewportSize({ width, height });
     await open(page, id);
     await expect(toolbar.getByRole("button", { name: "Play", exact: true })).toBeVisible({ timeout: 60_000 });
-    for (const name of ["Hardware", "Move"]) await expect(toolbar.getByRole("button", { name, exact: true }), `${name} at ${width} px`).toBeVisible();
-    await expect(toolbar.getByRole("slider", { name: "explode", exact: true }).or(toolbar.getByRole("button", { name: "Explode", exact: true })), `Explode at ${width} px`).toBeVisible();
+    for (const name of ["Reset view", "Explode", "Move", "Parts"]) await expect(toolbar.getByRole("button", { name, exact: true }), `${name} at ${width} px`).toBeVisible();
     expect(await rows(), `rows at ${width} px`).toBe(1);
     expect((await stage.boundingBox())!.width, `the model's room at ${width} px`).toBeGreaterThanOrEqual(room);
 
     // Each of the rest is on the row or in More, once, named there.
-    if (await more.isVisible()) await more.click();
+    await more.click();
     const placed: Array<[string, Locator, Locator]> = [
+      ["Hardware", toolbar.getByRole("button", { name: "Hardware", exact: true }), panel.getByRole("button", { name: /^Hardware/ })],
+      ["X-ray", toolbar.getByRole("button", { name: "X-ray", exact: true }), panel.getByRole("button", { name: /^X-ray/ })],
       ["Section", toolbar.getByRole("button", { name: "Section", exact: true }), panel.getByRole("button", { name: /^Section/ })],
       ["Finishes", toolbar.getByRole("button", { name: "Finishes", exact: true }), panel.getByRole("button", { name: /^Finishes/ })],
-      ["Fit", toolbar.getByRole("button", { name: "Fit", exact: true }), panel.getByRole("button", { name: /^Fit/ })],
       ["View", toolbar.getByRole("button", { name: "View", exact: true }), panel.getByRole("group", { name: "View" }).getByRole("button", { name: "Top" })],
-      ["Capture", toolbar.getByRole("button", { name: "Capture", exact: true }), panel.getByRole("group", { name: "Capture" }).getByRole("button", { name: /^Screenshot/ })],
+      ["Capture", toolbar.getByRole("button", { name: /^Screenshot/ }), panel.getByRole("group", { name: "Capture" }).getByRole("button", { name: /^Screenshot/ })],
       ["the motion", toolbar.getByRole("button", { name: /^Motion spin/ }), panel.getByRole("group", { name: "Which motion Play plays" }).getByRole("button", { name: /^lift/ })],
       ["the speed", toolbar.getByRole("button", { name: /^Speed 1×/ }), panel.getByRole("group", { name: "Play's speed" }).getByRole("button", { name: /^0\.5×/ })],
     ];

@@ -170,7 +170,7 @@ async function makeInput(s: PrintDoc, region?: Region): Promise<Input | NoInput>
   const project = await bambuProject(s, s.printChoices, region);
   if ("refused" in project) return notWritten(project);
   const made = await printJobs.inBox("slicePlates", project.input);
-  if (!made) return { unavailable: region ? "the box holds none of the part" : "there is nothing to print: the part has no geometry, or every piece of it is left off, counted 0" };
+  if (!made) return { unavailable: region ? "the box holds none of the part" : "there is nothing to print: the part has no printed pieces, or every piece of it is left off, counted 0" };
   if ("refused" in made) return notWritten(made);
   const settings = made.project as ProjectSettings;
   const { printer_settings_id: printer, print_settings_id: process, filament_settings_id: filaments = [], filament_colour: colors = [] } = settings;

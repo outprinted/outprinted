@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { ActivityIcon, CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, HandIcon, Layers3Icon, LayoutGridIcon, ListTreeIcon, PrinterIcon, ShoppingCartIcon, TruckIcon } from "lucide-react";
+import { BoltIcon, CheckIcon, CircleCheckBigIcon, CrosshairIcon, EyeIcon, EyeOffIcon, FocusIcon, GaugeIcon, Layers3Icon, LayoutGridIcon, PrinterIcon, ShoppingCartIcon, SparklesIcon, SplineIcon, SplitSquareHorizontalIcon, TruckIcon, UnfoldVerticalIcon, XIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
+import { useKeptSwitch } from "@platform/ui/keptSwitch.ts";
 import { useUndo } from "@platform/ui/undo.tsx";
 import { cn } from "@platform/ui/utils.ts";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -13,12 +14,12 @@ import { computeReadiness, ghostIdsFor, readinessColorMap, readinessSummaryText,
 import type { CadView, FitMapStats, PartEntry } from "../../cad/shared";
 import { brand } from "../../shared/built";
 import type { DocumentView, Spot } from "../../shared/types";
-import { useDoor } from "../account/door";
+import { useLabs } from "../account/door";
 import type { Shown } from "../state/document";
-import type { Ask, Commands } from "../workbench/rail";
+import type { Ask, Commands, Doing } from "../workbench/rail";
 import { DrawPanel, type LabelDraft, postedTo, useDrawings, usePen } from "./Draw";
-import { ExplodeControl } from "./Explode";
-import { HardwareControl } from "./Hardware";
+import { EditorDock } from "./EditorDock";
+import { ExplodeCard, useExplode } from "./Explode";
 import type { Pick as MeasurePick, Reading } from "./measure";
 import { Handles } from "./Handles";
 import { carried, fetchBuildMesh, type FaceGroup, selectedNote, type ShownMesh } from "./mesh";
@@ -26,22 +27,31 @@ import { MoveControl } from "./Move";
 import { useOnStage } from "./onStage";
 import { matchesPart, setHoveredPart, useFocusPartAsked, useHoveredPart, type PartRef } from "./partFocus";
 import { PartsTree } from "./PartsTree";
-import { PhysicsInspectorPanel, PhysicsStageOverlays } from "./physics/PhysicsHud";
+import { TryPanel } from "./physics/TryPanel";
+import { TryStage } from "./physics/TryStage";
 import { usePhysics } from "./physics/usePhysics";
-import { SimAnnotations } from "./sim/SimAnnotations";
-import { SimResultsPanel, SimStageOverlays } from "./sim/SimHud";
-import { useSimulation } from "./sim/useSimulation";
 import { useTellPicked } from "./picked";
 import { billQuery, slicesQuery } from "./print/job";
 import { useOnHand } from "./print/BoughtParts";
 import { useLoaded } from "./print/Loaded";
+import { choose } from "./print/shown";
 import { SectionControls } from "./Section";
+import { SimAnnotations } from "./sim/SimAnnotations";
+import { SimResultsPanel, SimStageOverlays } from "./sim/SimHud";
+import { useSimulation } from "./sim/useSimulation";
 import { useSpotAsked } from "./spot";
+import { AtWorkBar, AtWorkLabel } from "./tabs/AtWork";
+import { useUnseen } from "./tabs/seen";
+import { addsWith, drawTab, type StageTab, stageTabsOf, tabsChanged, tabsWritten } from "./tabs/stageTab";
+import { useStageTab } from "./tabs/useStageTab";
+import { STAGE_PANEL, stageTabId, StageTabs } from "./tabs/StageTabs";
+import { TabFrame } from "./tabs/TabPanel";
+import { studyIdeas } from "./tabs/suggest";
 import { playOffered, SpinControl } from "./Spin";
 import { ViewCube } from "./ViewCube";
 import { type HardwareState, type LeftPose, Viewport, type ViewMode, type ViewportHandle } from "./Viewport";
 import type { PartDisplay } from "./viewportState";
-import { useCapture, ViewportToolbar } from "./ViewportToolbar";
+import { type Switch, useCapture, ViewportToolbar } from "./ViewportToolbar";
 import { PartPicture, webglRefused } from "./webgl";
 import { sendJson } from "@platform/ui/fetch.ts";
 import { plural } from "@platform/shared/fmt.ts";
@@ -55,7 +65,13 @@ interface StageProps {
   rendering: boolean;
   ask: (a: Ask) => void;
   own: boolean;
+  /** The agent can be asked for something: a part is built, and nothing else is asked of it. */
+  asks: boolean;
+  /** What the agent is at, while it works on the document. */
+  doing?: Doing;
   phone: boolean;
+  /** Opens one of the inspector's tabs. */
+  showTab: (tab: "print") => void;
 }
 
 /** A thing pointed at on the stage, shown as a chip in the message box. */
@@ -88,13 +104,15 @@ export interface Stage {
   drawing: boolean;
   /** The document has persisted drawings on the server, so a nameless document can be promoted into `?session=`. */
   savedDrawings: boolean;
-  /** True while interactive Try it physics owns the stage, so the right-hand Parameters pane collapses out of the way. */
+  /** True while a tab other than the editor owns the stage, whose own panel takes the inspector's place. */
   fullStage: boolean;
+  /** Open a tab over the stage: "editor", "try", "build", a study's. */
+  open: (tab: StageTab) => void;
   commands: Pick<Commands, "picture" | "clip" | "draw">;
 }
 
 /** What the conversation rail reads from the stage via ref. */
-export type StageHandle = Pick<Stage, "pointing" | "body" | "picture">;
+export type StageHandle = Pick<Stage, "pointing" | "body" | "picture" | "open" | "fullStage">;
 
 /**
  * CAD 3D stage controller: manages viewport mode (select/measure/draw),
@@ -102,11 +120,21 @@ export type StageHandle = Pick<Stage, "pointing" | "body" | "picture">;
  * annotations synced to `/pointing`, and stage-override scenes (`useOnStage`).
  */
 
+/** Every piece shows. */
+const NONE_HIDDEN: ReadonlySet<string> = new Set();
+
 /** No drawings shown: the toolbar's eye has them hidden on this page. */
 const NO_DRAWINGS: readonly Drawing[] = [];
 
 /** How many pairs at their tightest the Fit map card shows a button for, so it stays small over the part. */
 const FIT_PAIRS = 3;
+
+/** Turns a lens off from the card that says what it shows: its switch is in the toolbar's More. */
+const LensOff = ({ name, onOff }: { name: string; onOff: () => void }) => (
+  <Button size="icon-sm" variant="ghost" className="absolute top-0.5 right-0.5" aria-label={`Turn ${name} off`} title={`Turn ${name} off`} onClick={onOff}>
+    <XIcon />
+  </Button>
+);
 
 /** The build's mesh, by the name the view gives it (CadView.mesh); none where it names none, which keeps what is shown. */
 export async function fetchMesh(sessionId: string, view: DocumentView): Promise<ShownMesh | undefined> {
@@ -122,10 +150,28 @@ function drawingChip(d: Drawing): string {
   return [d.name, holds, pieces.slice(0, 3).join(", ") + (pieces.length > 3 ? ` +${pieces.length - 3}` : "")].filter(Boolean).join(" · ");
 }
 
-export function useCadStage({ sessionId, view: shownView, shown, building, rendering, ask, own, phone }: StageProps): Stage {
+/** How long after a turn ends a build that lands is still its last one, ms: the document says so a moment after the conversation does. */
+const LANDS_MS = 4000;
+
+export function useCadStage({ sessionId, view: shownView, shown, building, rendering, ask, own, asks, doing, phone, showTab }: StageProps): Stage {
   const view = shownView as CadView | null;
   const mesh = shown?.of ?? null;
   const onScreen = shown !== null;
+  const built = !!sessionId && onScreen;
+  /** Why the part cannot be drawn in 3D here, where it cannot: the stage shows its picture instead, with no toolbar, whose every control works on the 3D view. */
+  const refused = useMemo(webglRefused, []);
+  // Wait for an existing build's mesh before unlocking Draw so strokes land on the part rather than the blank floor.
+  const loadingBuild = !!view?.mesh && !onScreen;
+  const labs = useLabs();
+  const tabs = useMemo(() => stageTabsOf(view, built && !refused, !!labs), [view, built, refused, labs]);
+  const [tab, openTab] = useStageTab(tabs, !!view && !loadingBuild && !building && labs !== undefined);
+  /**
+   * The part as it is edited is on the stage. What the person has it drawn
+   * as there — cut open, pulled apart, pieces hidden, a lens over it — is the
+   * editor's alone: another tab takes the part as it is built, and the
+   * editor has it as it was once they are back.
+   */
+  const editing = tab === "editor";
   /**
    * What a click in the viewport does. Select is the default; measure picks
    * edges and points and reports distances; draw keeps ink and labels on
@@ -133,98 +179,74 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
    */
   const [mode, setMode] = useState<ViewMode>("select");
   const [measured, setMeasured] = useState<{ picks: MeasurePick[]; reading: Reading | null }>({ picks: [], reading: null });
-  const [section, setSectionState] = useState(false);
-  /** Finishes, off as the page opens: offered only where a piece of the part on screen has one. */
-  const [finishes, setFinishes] = useState(false);
-  const [readinessOn, setReadinessOn] = useState(false);
+  const [section, setSection] = useState(false);
+  /** The part cut open while it is under load, to see the stress inside it: the editor's cut is the editor's. */
+  const [stressCut, setStressCut] = useState(false);
+  const cutOpen = editing ? section : tab === "stress" && stressCut;
+  useEffect(() => viewport.current?.setSection(cutOpen), [cutOpen]);
+  /** What the part's surfaces are painted to say, one at a time: their finish, what is on hand, what is inside, how the bought parts fit. */
+  const [lens, setLens] = useState<"finishes" | "readiness" | "xray" | "fit" | null>(null);
+  const finished = !!mesh?.looks?.some((look) => look?.finish);
+  const finishes = editing && lens === "finishes" && finished;
+  const readinessOn = editing && lens === "readiness";
+  const xrayOn = editing && lens === "xray";
+  /** What is inside shows while the part is tried, whatever the editor paints it with. */
+  const [inside, setInside] = useState(false);
+  const seeInside = xrayOn || (tab === "try" && inside);
+  const fitMapOn = editing && lens === "fit";
   const [readinessFilter, setReadinessFilter] = useState<ReadinessFilter>("all");
-  const [xrayOn, setXrayOn] = useState(false);
-  const [fitMapOn, setFitMapOn] = useState(false);
   const [fitMapLoading, setFitMapLoading] = useState(false);
   const [fitMapStats, setFitMapStats] = useState<FitMapStats | null>(null);
   const fitShown = useMemo(() => fitMapStats && fitTold(fitMapStats), [fitMapStats]);
+  /** The pieces as they lie on the print bed. */
   const [bedPose, setBedPose] = useState(false);
-  const [simOn, setSimOn] = useState(false);
-  const [simResultsOpen, setSimResultsOpen] = useState(true);
+  const onBed = bedPose && editing;
   const [ortho, setOrthoState] = useState(false);
-  const fitMapReq = useRef(0);
-  const bedPoseReq = useRef(0);
-  const finished = !!mesh?.looks?.some((look) => look?.finish);
-  const clearFitMap = () => {
-    fitMapReq.current += 1;
-    if (!fitMapOn) return;
-    setFitMapOn(false);
-    setFitMapLoading(false);
-    void viewport.current?.setFitMap(false);
-  };
-  const switchFinishes = (on: boolean) => {
-    setFinishes(on);
-    if (on) {
-      setReadinessOn(false);
-      setXrayOn(false);
-      clearFitMap();
-    }
-  };
-  const switchReadiness = (on: boolean) => {
-    setReadinessOn(on);
-    if (on) {
-      setFinishes(false);
-      setXrayOn(false);
-      clearFitMap();
-      if (view?.panel.hardware) setHardware(true);
-    }
-  };
-  const switchXray = (on: boolean) => {
-    setXrayOn(on);
-    if (on) {
-      setFinishes(false);
-      setReadinessOn(false);
-      clearFitMap();
-    }
-  };
-  const switchFitMap = (on: boolean) => {
-    const req = ++fitMapReq.current;
-    setFitMapOn(on);
-    if (on) {
-      setFinishes(false);
-      setReadinessOn(false);
-      setXrayOn(false);
-      if (bedPose) {
-        bedPoseReq.current += 1;
-        setBedPose(false);
-        void viewport.current?.setPrintBed(false);
-      }
-      setFitMapLoading(true);
-      void viewport.current
-        ?.setFitMap(true)
-        .then((stats) => {
-          if (fitMapReq.current !== req) return;
-          setFitMapStats(stats);
-          if (!stats) setFitMapOn(false);
-        })
-        .finally(() => {
-          if (fitMapReq.current === req) setFitMapLoading(false);
-        });
-    } else {
-      setFitMapLoading(false);
-      void viewport.current?.setFitMap(false);
-    }
+  const switchLens = (to: NonNullable<typeof lens>) => (on: boolean) => {
+    setLens(on ? to : null);
+    if (on && to === "readiness" && view?.panel.hardware) setHardware(true);
+    if (on && to === "fit") setBedPose(false);
   };
   const switchBedPose = (on: boolean) => {
-    const req = ++bedPoseReq.current;
-    if (on) clearFitMap();
-    void viewport.current?.setPrintBed(on).then((active) => {
-      if (bedPoseReq.current === req) setBedPose(active);
-    });
+    setBedPose(on);
+    if (on && lens === "fit") setLens(null);
   };
+  // Measured again for each build it is on for.
+  useEffect(() => {
+    if (!fitMapOn || !view?.build) return;
+    let gone = false;
+    setFitMapLoading(true);
+    void viewport.current?.setFitMap(true).then((stats) => {
+      if (gone) return;
+      setFitMapLoading(false);
+      setFitMapStats(stats);
+      if (!stats) setLens(null);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [fitMapOn, view?.build]);
+  useEffect(() => {
+    if (!fitMapOn) return;
+    return () => {
+      setFitMapLoading(false);
+      void viewport.current?.setFitMap(false);
+    };
+  }, [fitMapOn]);
+  useEffect(() => {
+    if (!onBed) return;
+    let gone = false;
+    void viewport.current?.setPrintBed(true).then((lies) => {
+      if (!gone && !lies) setBedPose(false);
+    });
+    return () => {
+      gone = true;
+      void viewport.current?.setPrintBed(false);
+    };
+  }, [onBed]);
   const switchOrtho = (on: boolean) => {
     setOrthoState(on);
     viewport.current?.setOrtho(on);
-  };
-  const toggleSection = () => {
-    const next = !section;
-    setSectionState(next);
-    viewport.current?.setSection(next);
   };
 
   /** Faces the user has clicked; clicking one again removes it. */
@@ -286,19 +308,20 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const inkChanged = inkNow !== "" && inkSent.current !== null && inkNow !== inkSent.current;
   /** The numbers the person's strokes shown go by, as the viewport tags them and a model is told them. */
   const inkNumbers = useMemo(() => strokeNumbers(drawn ?? NO_DRAWINGS), [drawn]);
-  /** Why the part cannot be drawn in 3D here, where it cannot: the stage shows its picture instead, with no toolbar, whose every control works on the 3D view. */
-  const refused = useMemo(webglRefused, []);
-  /** What another control asks the stage to show: a scene in the part's place (the plates, a plate's layers), or the part with a control more. */
-  const shows = useOnStage(sessionId);
+  /** What another control asks the stage to show: a scene in the part's place (the plates, a plate's layers, a tab's own), or the part with a control more. */
+  const shows = useOnStage(sessionId, editing);
   const onStage = !refused && shows?.scene ? shows : null;
   /** A spot asked to be shown, until the part is on the stage to show it on: the Print tab gives the stage back as it is asked (PrintStage.tsx). */
   const [spot, setSpot] = useState<{ spot: Spot } | null>(null);
-  useSpotAsked(sessionId, (asked) => setSpot({ spot: asked }));
+  useSpotAsked(sessionId, (asked) => {
+    setSpot({ spot: asked });
+    openTab("editor");
+  });
   useEffect(() => {
-    if (!spot || onStage || !viewport.current) return;
+    if (!spot || onStage || !editing || !viewport.current) return;
     viewport.current.showSpot(spot.spot);
     setSpot(null);
-  }, [spot, onStage]);
+  }, [spot, onStage, editing]);
 
   /**
    * What the person points at — the faces selected, and their own view of
@@ -367,14 +390,16 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   /** The Hardware switch: the part shown with its bought parts drawn (CAD's explode.ts hardwareView), only for a program that draws any. */
   const [hardware, setHardware] = useState(false);
   const [hardwareState, setHardwareState] = useState<HardwareState>(null);
-  const hardwareOn = hardware && !!view?.panel.hardware;
+  // Hardware belongs to Editor (when switched on) and Try it (always); Stress test operates strictly on printed solids.
+  const hardwareOn = (tab === "try" || (editing && hardware)) && !!view?.panel.hardware;
   // A project's assembly is of the things its parts fit as much as of what is printed: its reference parts show from the start.
   const assemblyWithHardware = !!view?.members && !!view?.panel.hardware;
   useEffect(() => {
     if (assemblyWithHardware) setHardware(true);
   }, [assemblyWithHardware, sessionId]);
   const parts = view?.parts ?? [];
-  const [treeOpen, setTreeOpen] = useState(false);
+  const [tree, setTree] = useState(false);
+  const treeOpen = tree && editing;
   const bomView = view as (CadView & BomView & { ticked?: string[] }) | null;
   const onHand = useOnHand(parts.length > 0 || (bomView?.bought?.length ?? 0) > 0);
   const printer = useLoaded(readinessOn || treeOpen);
@@ -407,38 +432,9 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     for (const p of parts) for (const b of p.bodies) map.set(b, p);
     return map;
   }, [parts]);
-  // Reset hidden parts, fit map, and print bed pose when switching documents, and prune stale ids on rebuild.
-  useEffect(() => {
-    setHiddenIds(new Set());
-    setHoveredBody(null);
-    setPartMenu(null);
-    setFitMapOn(false);
-    setFitMapStats(null);
-    setFitMapLoading(false);
-    setBedPose(false);
-    setSimOn(false);
-  }, [sessionId]);
   useEffect(() => {
     if (!view?.hasPrintedPose && bedPose) setBedPose(false);
   }, [view?.hasPrintedPose, bedPose]);
-  useEffect(() => {
-    if (!fitMapOn || !view?.build) return;
-    let cancelled = false;
-    setFitMapLoading(true);
-    void viewport.current
-      ?.setFitMap(true)
-      .then((stats) => {
-        if (cancelled) return;
-        setFitMapStats(stats);
-        if (!stats) setFitMapOn(false);
-      })
-      .finally(() => {
-        if (!cancelled) setFitMapLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view?.build]);
   useEffect(() => {
     if (!partMenu) return;
     const close = () => setPartMenu(null);
@@ -486,34 +482,32 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
       return new Set(parts.filter((p) => !keep.has(p.id)).map((p) => p.id));
     });
   const focusPart = (ref: PartRef) => {
-    if (ref.kind === "bought" && view?.panel.hardware && !hardwareOn) {
-      pendingFocus.current = ref;
-      setHardware(true);
-      return;
-    }
-    viewport.current?.focusPart(ref);
+    const undrawn = ref.kind === "bought" && !!view?.panel.hardware && !hardwareOn;
+    if (!undrawn && editing) return viewport.current?.focusPart(ref);
+    pendingFocus.current = ref;
+    if (undrawn) setHardware(true);
+    openTab("editor");
   };
   useFocusPartAsked(sessionId, focusPart);
   useEffect(() => {
-    if (pendingFocus.current && hardwareOn && hardwareState === null) {
-      const ref = pendingFocus.current;
-      pendingFocus.current = null;
-      viewport.current?.focusPart(ref);
-    }
-  }, [hardwareOn, hardwareState]);
+    const ref = pendingFocus.current;
+    if (!ref || !editing || (ref.kind === "bought" && !!view?.panel.hardware && (!hardwareOn || hardwareState !== null))) return;
+    pendingFocus.current = null;
+    viewport.current?.focusPart(ref);
+  }, [hardwareOn, hardwareState, editing]);
   const ghostIds = useMemo(() => (readinessOn ? ghostIdsFor(readiness.statuses, readinessFilter) : undefined), [readinessOn, readiness.statuses, readinessFilter]);
   const display = useMemo<PartDisplay | null>(
     () =>
       parts.length
         ? {
             parts,
-            hiddenIds,
+            hiddenIds: editing ? hiddenIds : NONE_HIDDEN,
             highlight: hoveredPart,
             ...(readinessOn ? { readinessColors: readinessColorMap(readiness.statuses), ghostIds } : {}),
-            ...(xrayOn ? { xray: true } : {}),
+            ...(seeInside ? { xray: true } : {}),
           }
         : null,
-    [parts, hiddenIds, hoveredPart, readinessOn, readiness.statuses, ghostIds, xrayOn],
+    [parts, hiddenIds, editing, hoveredPart, readinessOn, readiness.statuses, ghostIds, seeInside],
   );
   const hoveredEntry = (hoveredPart ? parts.find((p) => matchesPart(p, hoveredPart)) : null) ?? (hoveredBody !== null ? (bodyToPart.get(hoveredBody) ?? null) : null);
   const hoveredStatus: ReadinessStatus | undefined = hoveredEntry ? readiness.statuses.get(hoveredEntry.id) : undefined;
@@ -526,15 +520,12 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   /** The stage's own box, which the toolbar's panels stay inside. */
   const [pane, setPane] = useState<HTMLDivElement | null>(null);
 
-  const built = !!sessionId && onScreen;
-  // Wait for an existing build's mesh before unlocking Draw so strokes land on the part rather than the blank floor.
-  const loadingBuild = !!view?.mesh && !onScreen;
   const canDraw = !!sessionId && !refused && !loadingBuild;
   const inkVisible = inkShown && drawings.shown.length > 0;
   const waiting = building || rendering;
   const showBottomLeft =
+    editing &&
     !onStage &&
-    !simOn &&
     ((!refused && built && mode !== "draw" && (!!hoveredEntry || (!treeOpen && hiddenIds.size > 0) || (readinessOn && parts.length > 0) || (fitMapOn && (!!fitMapStats || fitMapLoading)))) ||
       (own && mode === "select" && selected.length > 0) ||
       mode === "measure");
@@ -551,68 +542,91 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
     }),
   ];
 
+  const trying = tab === "try" && !onStage;
+  const physics = usePhysics({ active: trying, sessionId, build: view?.build ?? null, viewport, ask });
+  const stressing = tab === "stress" && !onStage;
+  const sim = useSimulation({ sessionId, build: view?.build, active: stressing, viewport, onAsk: (words) => ask({ words }) });
   const printedParts = useMemo(() => parts.filter((p) => p.kind === "printed"), [parts]);
-  const door = useDoor().data;
-  const labsOn = door?.labs === true;
-
-  const physics = usePhysics({
-    sessionId,
-    build: view?.build ?? null,
-    viewport,
-    ask,
-    onExit: () => undefined,
-  });
-
-  const sim = useSimulation({
-    sessionId,
-    build: view?.build,
-    active: labsOn && simOn && !refused && !onStage,
-    viewport,
-    onAsk: (words) => ask({ words }),
-  });
-
+  // A go with the pen, or a measurement, is the editor's: it ends as the person leaves.
   useEffect(() => {
-    // Only close active modes on a known server state with Labs off, not a transient null refetch.
-    if (door == null || door.labs === true) return;
-    if (physics.active) physics.close();
-    if (simOn) setSimOn(false);
-  }, [door, physics.active, physics.close, simOn]);
+    if (!editing) setMode("select");
+  }, [editing]);
+  const exploded = useExplode({ programMotion, explode, epoch, viewport, showing: editing });
 
-  const switchTryIt = () => {
-    if (!physics.active) {
-      // Turn off mutually exclusive lenses and turn on Hardware when the assembly has bought context parts.
-      setSimOn(false);
-      setReadinessOn(false);
-      setXrayOn(false);
-      if (fitMapOn) void switchFitMap(false);
-      if (bedPose) void switchBedPose(false);
-      if (section) toggleSection();
-      setTreeOpen(false);
-      setHiddenIds(new Set());
-      setMode("select");
-      if (view?.panel.hardware && !hardwareOn) setHardware(true);
-    }
-    physics.toggle();
+  const unseen = useUnseen(sessionId, tabs, tab);
+  const writing = useMemo(() => tabsWritten(doing?.writing ?? "", tabs, view?.code ?? ""), [doing?.writing, tabs, view?.code]);
+  const ideas = useMemo(() => (view && built ? studyIdeas(view) : []), [view, built]);
+  /** Follow: as a build of the agent's lands, the tab it changed opens; the editor where it changed the part alone. */
+  const [follow, setFollow] = useKeptSwitch(`${brand().id}.follow`, false);
+  const workedAt = useRef(0);
+  if (doing) workedAt.current = Date.now();
+  const landed = useRef({ build: view?.build, tabs });
+  useEffect(() => {
+    const was = landed.current;
+    landed.current = { build: view?.build, tabs };
+    if (!follow || !built || !was.build || was.build === view?.build || Date.now() - workedAt.current > LANDS_MS) return;
+    const changed = tabsChanged(was.tabs, tabs);
+    openTab((changed.find((t) => !was.tabs.some((w) => w.label === t.label)) ?? changed[0])?.id ?? "editor");
+  }, [view?.build, tabs]);
+  /** Why nothing more can be asked for from the bar now, where it cannot. */
+  const refusal = building || doing ? "The agent is at work: ask when it is done" : view?.report?.ok === false ? "The part has to build first" : asks ? undefined : "The measuring sheet is waiting for you first";
+  /** A tab picked: the editor gives the stage back to the part, where the Print tab's plates or layers were over it. */
+  const pick = (to: StageTab) => {
+    if (to === "editor" && editing && onStage && sessionId) choose(sessionId, { stage: "model" });
+    openTab(to);
   };
+  /** The agent's words stand by the part while the part is what is on the stage. */
+  const labeled = !!doing && editing && built && !refused && !onStage && mode !== "draw";
 
-  const switchStressTest = () => {
-    if (!simOn) {
-      if (physics.active) physics.close();
-      setReadinessOn(false);
-      setXrayOn(false);
-      if (fitMapOn) void switchFitMap(false);
-      if (bedPose) void switchBedPose(false);
-      setTreeOpen(false);
-      setHiddenIds(new Set());
-      setMode("select");
-      setSimResultsOpen(true);
-    }
-    setSimOn((v) => !v);
-  };
+  const hasParts = built && parts.length > 0;
+  const switches: Switch[] = [
+    ...(built && exploded.offered ? [{ id: "explode", label: "Explode", icon: UnfoldVerticalIcon, on: exploded.on, onChange: exploded.toggle, disabled: (waiting && !exploded.on) || !epoch, busy: exploded.preparing, about: "pull the assembly's pieces apart, as far as its slider says, and put them together again" }] : []),
+    ...(built ? [{ id: "section", label: "Section", icon: SplitSquareHorizontalIcon, on: section, onChange: setSection, about: "cut the part open on a plane to see walls and cavities" }] : []),
+    ...(hasParts ? [{ id: "xray", label: "X-ray", icon: Layers3Icon, on: xrayOn, onChange: switchLens("xray"), about: "see through what holds other parts, so what is inside it shows" }] : []),
+    ...(built && view?.panel.hardware
+      ? [
+          {
+            id: "hardware",
+            label: "Hardware",
+            icon: BoltIcon,
+            on: hardwareOn,
+            onChange: setHardware,
+            disabled: waiting,
+            busy: hardwareState === "loading",
+            about: "draw the bought parts — screws, nuts, bearings — where they go. A view: the program, its checks and its exports stay without them",
+            ...(hardwareOn && hardwareState === "not drawn" ? { fault: { said: "not drawn", about: "The part with its hardware drawn did not come: it does not build with the switch on, or the server did not answer. Turn Hardware off and on to ask again; the next build asks again too." } } : {}),
+          },
+        ]
+      : []),
+  ];
+  const more: Switch[] = [
+    ...(hasParts ? [{ id: "readiness", label: "Readiness", icon: CircleCheckBigIcon, on: readinessOn, onChange: switchLens("readiness"), about: "Color each part by what is had, on its way, to buy and to print" }] : []),
+    ...(hasParts && view?.panel.hardware ? [{ id: "fit", label: "Fit map", icon: GaugeIcon, on: fitMapOn, onChange: switchLens("fit"), busy: fitMapLoading, about: "Color the printed surfaces by the room they leave the bought parts" }] : []),
+    ...(built && view?.hasPrintedPose ? [{ id: "bed", label: "Print bed", icon: LayoutGridIcon, on: onBed, onChange: switchBedPose, about: "Lay the pieces out as they go on the print bed" }] : []),
+    ...(built && finished ? [{ id: "finishes", label: "Finishes", icon: SparklesIcon, on: finishes, onChange: switchLens("finishes"), about: "Show each piece in its finish — paint, chrome, glass — without the feature lines" }] : []),
+    ...(drawings.shown.length ? [{ id: "drawings", label: "Drawings", icon: SplineIcon, on: inkShown, onChange: setDrawingsShown, disabled: !canDraw, about: "Show the drawings, on this page only" }] : []),
+  ];
 
   return {
     pane: (cover) => (
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {sessionId && (
+        <StageTabs
+          tabs={tabs}
+          tab={tab}
+          onTab={pick}
+          unseen={unseen}
+          writing={writing}
+          ideas={ideas}
+          adds={addsWith(!!labs)}
+          ask={built ? ask : undefined}
+          refusal={refusal}
+          own={own}
+          atWork={doing && <AtWorkBar said={labeled ? undefined : doing.said} follow={follow} onFollow={setFollow} phone={phone} />}
+          boundary={pane}
+        />
+      )}
+      <div id={STAGE_PANEL} role={sessionId ? "tabpanel" : undefined} aria-labelledby={sessionId ? stageTabId(tab) : undefined} className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", phone && "flex-col")}>
       <div ref={setPane} className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--viewport)]">
         {sessionId && refused && <PartPicture picture={built && view?.build ? `/api/session/${encodeURIComponent(sessionId)}/picture?build=${encodeURIComponent(view.build)}` : undefined} refused={refused} />}
         {sessionId && !refused && (
@@ -628,32 +642,20 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             onEpoch={setEpoch}
             onPosed={onPosed}
             hardware={hardwareOn}
+            frameHardware={editing}
             onHardware={setHardwareState}
-            finishes={finishes && finished}
+            finishes={finishes}
             display={display}
             onStage={onStage}
             drawings={drawn}
             draw={mode === "draw" ? { pen, onInk: drawings.draw, onErase: drawings.erase, onLabel: (at, { x, y }, of) => setLabelDraft({ at, x, y, of }) } : undefined}
             numbered={mode === "draw" || inkChanged}
-            physicsGrab={
-              physics.active
-                ? {
-                    heldBodyId: physics.heldBody?.bodyId ?? null,
-                    onStart: physics.onGrabStart,
-                    onHold: physics.onHoldBody,
-                    onMove: physics.onGrabMove,
-                    onRotate: physics.onGrabRotate,
-                    onLevel: physics.onGrabLevel,
-                    onSyncTarget: physics.onSyncGrabTarget,
-                    onEnd: physics.onGrabEnd,
-                  }
-                : undefined
-            }
-            onSimPick={simOn && (sim.tool === "clamp" || sim.tool === "force") ? sim.handleSurfacePick : undefined}
-            simPickBody={simOn && (sim.scenario.clamps.length > 0 || sim.scenario.forces.length > 0) ? sim.scenario.body : undefined}
-            onHoverBody={parts.length && !physics.active && !simOn ? setHoveredBody : undefined}
+            physicsGrab={trying ? { heldBodyId: physics.held?.bodyId ?? null, ...physics.grab } : undefined}
+            onSimPick={stressing && (sim.tool === "clamp" || sim.tool === "force") ? sim.handleSurfacePick : undefined}
+            simPickBody={sim.scenario.clamps.length > 0 || sim.scenario.forces.length > 0 ? sim.scenario.body : undefined}
+            onHoverBody={parts.length && editing ? setHoveredBody : undefined}
             onBodyContextMenu={
-              parts.length && !physics.active && !simOn
+              parts.length && editing
                 ? (body, pos) => {
                     const part = bodyToPart.get(body);
                     if (!part || !pane) return;
@@ -665,25 +667,14 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           />
         )}
 
-        {sessionId && !refused && !onStage && built && mode === "select" && !physics.active && !simOn && <Handles sessionId={sessionId} viewport={viewport} />}
+        {sessionId && !refused && !onStage && built && mode === "select" && editing && <Handles sessionId={sessionId} viewport={viewport} />}
 
-        <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-2 p-2", (refused || onStage) && "hidden")}>
+        {labeled && <AtWorkLabel said={doing.said} viewport={viewport} />}
+
+        <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-end gap-2 p-2", (refused || onStage || !editing) && "hidden")}>
           <ViewportToolbar
-            mode={mode}
-            onMode={(m) => {
-              if (m !== "select") {
-                if (physics.active) physics.close();
-                if (simOn) setSimOn(false);
-              }
-              setMode(m);
-            }}
-            section={section}
-            onSection={() => {
-              if (physics.active) physics.close();
-              toggleSection();
-            }}
-            finishes={finished ? { on: finishes, onChange: switchFinishes } : undefined}
-            drawings={drawings.shown.length ? { shown: inkShown, onChange: setDrawingsShown } : undefined}
+            switches={switches}
+            more={more}
             ortho={ortho}
             onOrtho={switchOrtho}
             viewport={viewport}
@@ -693,199 +684,55 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             inkVisible={inkVisible}
             boundary={pane}
             // Of the build on screen, the last good one where the latest edit did not build: its own views go on working (the view's panel and CAD's routes are of it).
-            has={{
-              explode: built && explodes && !physics.active && !simOn,
-              speed: built && playOffered(view?.motions) && !physics.active && !simOn,
-              motion: built && (view?.motions?.length ?? 0) > 1 && !physics.active && !simOn,
-            }}
+            has={{ speed: built && playOffered(view?.motions), motion: built && (view?.motions?.length ?? 0) > 1 }}
             controls={
-              sessionId && onScreen && !physics.active && !simOn
+              sessionId && onScreen
                 ? (room) => (
                     <>
-                      <HardwareControl available={!!view?.panel.hardware} on={hardwareOn} state={hardwareState} busy={waiting} onChange={setHardware} compact={room.compact} />
-                      <ExplodeControl programMotion={programMotion} explode={explode} busy={waiting} pieces={view?.pieces ?? []} totalCount={visiblePieceCount} epoch={epoch} viewport={viewport} compact={room.compact} folded={room.folded} boundary={room.boundary} />
                       <SpinControl programMotion={programMotion} motions={view?.motions} posed={posed} busy={waiting} epoch={epoch} viewport={viewport} sessionId={sessionId} room={room} hardwareOn={hardwareOn} onRequireHardware={() => setHardware(true)} />
-                      <MoveControl motions={view?.motions} programMotion={programMotion} busy={waiting} epoch={epoch} posed={posed} viewport={viewport} compact={room.compact} boundary={room.boundary} hardwareOn={hardwareOn} onRequireHardware={() => setHardware(true)} />
+                      <MoveControl motions={view?.motions} programMotion={programMotion} busy={waiting} epoch={epoch} posed={posed} viewport={viewport} boundary={room.boundary} hardwareOn={hardwareOn} onRequireHardware={() => setHardware(true)} />
                     </>
                   )
                 : undefined
             }
+            parts={hasParts ? { open: tree, onOpen: setTree } : undefined}
           />
-          {shows && !shows.scene && <div className="flex w-full">{shows.overlay}</div>}
-          {section && (
+          {exploded.on && (
+            <div className="pointer-events-auto max-w-full">
+              <ExplodeCard exploded={exploded} pieces={visiblePieceCount ?? 0} busy={waiting || !epoch} />
+            </div>
+          )}
+          {cutOpen && (
             <div className="pointer-events-auto max-w-full">
               <SectionControls viewport={viewport} />
             </div>
           )}
+          {shows && !shows.scene && <div className="flex w-full">{shows.overlay}</div>}
           {undo.notice && <div className="pointer-events-auto w-[min(420px,100%)]">{undo.notice}</div>}
-          {built && mode !== "draw" && parts.length > 0 && (
-            <div className="pointer-events-none flex w-full flex-col items-start gap-1.5">
-              <div
-                data-testid="viewport-lens-bar"
-                className="pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border-strong bg-surface/95 p-1 shadow-lg shadow-black/30 backdrop-blur"
-              >
-                {!physics.active && !simOn && (
-                  <>
-                    <Button
-                      size="xs"
-                      variant={treeOpen ? "active" : "ghost"}
-                      aria-pressed={treeOpen}
-                      onClick={() => setTreeOpen((v) => !v)}
-                      title="Show the Parts Tree to search, highlight, and hide or isolate individual pieces"
-                    >
-                      <ListTreeIcon />
-                      Parts
-                    </Button>
-                    <span className="h-4 w-px bg-border" aria-hidden />
-                  </>
-                )}
-                <div className="inline-flex items-center gap-0.5" role="radiogroup" aria-label="Viewport lens">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={readinessOn}
-                    onClick={() => {
-                      if (physics.active) physics.close();
-                      if (simOn) setSimOn(false);
-                      switchReadiness(!readinessOn);
-                    }}
-                    title="Color each part by build readiness — Have, Shipping, To buy, Printed, and To print"
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                      readinessOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                    )}
-                  >
-                    <CircleCheckBigIcon className="size-3.5" />
-                    Readiness
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={xrayOn}
-                    onClick={() => {
-                      if (physics.active) physics.close();
-                      if (simOn) setSimOn(false);
-                      switchXray(!xrayOn);
-                    }}
-                    title="Make printed shells translucent so internal cavities and bought hardware show through"
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                      xrayOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                    )}
-                  >
-                    <Layers3Icon className="size-3.5" />
-                    X-Ray
-                  </button>
-                  {view?.panel.hardware && (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={fitMapOn}
-                      data-testid="lens-fit-map"
-                      onClick={() => {
-                        if (physics.active) physics.close();
-                        if (simOn) setSimOn(false);
-                        switchFitMap(!fitMapOn);
-                      }}
-                      title="Color printed surfaces by exact signed clearance to bought hardware (red interfering, amber touching, green close fit, blue clear)"
-                      className={cn(
-                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                        fitMapOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                      )}
-                    >
-                      <GaugeIcon className={cn("size-3.5", fitMapLoading && "animate-pulse")} />
-                      {fitMapLoading ? "Fit map…" : "Fit map"}
-                    </button>
-                  )}
-                  {labsOn && (
-                    <>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={physics.active}
-                        data-testid="lens-try-it"
-                        onClick={switchTryIt}
-                        title="Test gravity, tipping, contact, and articulated joints live in MuJoCo physics"
-                        className={cn(
-                          "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                          physics.active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                        )}
-                      >
-                        <HandIcon className="size-3.5" />
-                        Try it
-                        {view?.physicsTrials ? (
-                          <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
-                            {view.physicsTrials}
-                          </span>
-                        ) : null}
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={simOn}
-                        data-testid="lens-stress-test"
-                        onClick={switchStressTest}
-                        title="Run interactive quadratic-tet linear-elastic FEA stress and deflection analysis"
-                        className={cn(
-                          "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium text-meta transition-colors",
-                          simOn ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-surface-3/60 hover:text-foreground",
-                        )}
-                      >
-                        <ActivityIcon className="size-3.5" />
-                        Stress test
-                        {view?.loadCases ? (
-                          <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] text-primary">
-                            {view.loadCases}
-                          </span>
-                        ) : null}
-                      </button>
-                    </>
-                  )}
-                </div>
-                {view?.hasPrintedPose && !physics.active && !simOn && (
-                  <>
-                    <span className="h-4 w-px bg-border" aria-hidden />
-                    <Button
-                      size="xs"
-                      variant={bedPose ? "active" : "ghost"}
-                      aria-pressed={bedPose}
-                      data-testid="pose-print-bed"
-                      onClick={() => switchBedPose(!bedPose)}
-                      title="Preview the printed() build-plate layout pose instantaneously without rebuilding"
-                    >
-                      <LayoutGridIcon />
-                      Print bed
-                    </Button>
-                  </>
-                )}
-              </div>
-
-              {treeOpen && !physics.active && !simOn && (
-                <PartsTree
-                  parts={parts}
-                  hiddenIds={hiddenIds}
-                  onToggleHidden={toggleHidden}
-                  onToggleHiddenMany={toggleHiddenMany}
-                  onIsolate={isolateIds}
-                  onShowAll={() => setHiddenIds(new Set())}
-                  hovered={hoveredPart}
-                  onHover={(ref) => setHoveredPart(sessionId, ref)}
-                  onFocus={(p) => focusPart({ kind: p.kind, name: p.name })}
-                  onClose={() => setTreeOpen(false)}
-                  statusById={readiness.statuses}
-                  reasonById={readiness.reasons}
-                  ghostIds={ghostIds}
-                  hardwareOn={hardwareOn}
-                />
-              )}
-            </div>
+          {treeOpen && hasParts && mode !== "draw" && (
+            <PartsTree
+              parts={parts}
+              hiddenIds={hiddenIds}
+              onToggleHidden={toggleHidden}
+              onToggleHiddenMany={toggleHiddenMany}
+              onIsolate={isolateIds}
+              onShowAll={() => setHiddenIds(new Set())}
+              hovered={hoveredPart}
+              onHover={(ref) => setHoveredPart(sessionId, ref)}
+              onFocus={(p) => focusPart({ kind: p.kind, name: p.name })}
+              onClose={() => setTree(false)}
+              statusById={readiness.statuses}
+              reasonById={readiness.reasons}
+              ghostIds={ghostIds}
+              hardwareOn={hardwareOn}
+            />
           )}
         </div>
 
-        {onStage && <div className={cn("pointer-events-none absolute inset-x-0 top-0", phone ? "bottom-11" : "bottom-0")}>{onStage.overlay}</div>}
+        {onStage && <div className={cn("pointer-events-none absolute inset-x-0 top-0", phone && editing ? "bottom-11" : "bottom-0")}>{onStage.overlay}</div>}
 
         {showBottomLeft && (
-          <div className={cn("pointer-events-none absolute bottom-3 left-3 z-10 flex flex-col items-start gap-1.5", phone ? "max-w-[calc(100%-68px)]" : "max-w-[calc(100%-196px)]")}>
+          <div className={cn("pointer-events-none absolute bottom-16 left-3 z-10 flex flex-col items-start gap-1.5 pointer-coarse:bottom-[76px]", phone ? "max-w-[calc(100%-24px)]" : "max-w-[calc(100%-124px)]")}>
             {!refused && built && hoveredEntry && (
               <div
                 data-testid="viewport-part-badge"
@@ -940,9 +787,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             {!refused && built && readinessOn && parts.length > 0 && (
               <div
                 data-testid="readiness-bar"
-                className="pointer-events-auto flex max-w-full flex-col gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 py-1.5 text-meta shadow-lg shadow-black/40 backdrop-blur"
+                className="pointer-events-auto relative flex max-w-full flex-col gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 py-1.5 text-meta shadow-lg shadow-black/40 backdrop-blur"
               >
-                <div className="flex flex-wrap items-center gap-2">
+                <LensOff name="Readiness" onOff={() => setLens(null)} />
+                <div className="flex flex-wrap items-center gap-2 pr-7">
                   <span data-testid={hoveredEntry ? undefined : "viewport-part-badge"} className="inline-flex items-center gap-1.5 font-medium text-foreground">
                     <span
                       className={cn(
@@ -1011,13 +859,14 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             {!refused && built && fitMapOn && (fitMapStats || fitMapLoading) && (
               <div
                 data-testid="fit-map-bar"
-                className="pointer-events-auto flex max-w-full flex-col gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 py-1.5 text-meta shadow-lg shadow-black/40 backdrop-blur"
+                className="pointer-events-auto relative flex max-w-full flex-col gap-1.5 rounded-lg border border-border-strong bg-surface/95 px-2.5 py-1.5 text-meta shadow-lg shadow-black/40 backdrop-blur"
               >
+                <LensOff name="Fit map" onOff={() => setLens(null)} />
                 {fitMapLoading && !fitMapStats ? (
                   <span className="animate-pulse text-muted-foreground">Measuring clearance against bought hardware…</span>
                 ) : fitMapStats ? (
                   <>
-                    <div className="flex flex-col items-start gap-0.5">
+                    <div className="flex flex-col items-start gap-0.5 pr-7">
                       {fitShown?.far && <span className="font-medium text-foreground">Nothing within {FIT_REACH} mm of bought hardware</span>}
                       {fitShown?.told.slice(0, FIT_PAIRS).map((pair) => (
                         <Button
@@ -1202,35 +1051,15 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           </div>
         )}
 
-        {!phone && (onStage ? onStage.cube : built || inkVisible) && !refused && mode !== "draw" && <ViewCube viewport={viewport} ortho={ortho} onOrtho={switchOrtho} />}
+        {!phone && (onStage ? onStage.cube : built || inkVisible) && !refused && !trying && mode !== "draw" && <ViewCube viewport={viewport} ortho={ortho} onOrtho={switchOrtho} tools={!editing || !!onStage} />}
+
+        {sessionId && !refused && editing && !onStage && mode !== "draw" && <EditorDock mode={mode} onMode={setMode} off={(m) => (m === "draw" ? !canDraw : !onScreen)} ask={built ? (words) => ask({ words, send: true }) : undefined} />}
 
         {cover}
 
         {mode === "draw" && !onStage && canDraw && <DrawPanel drawings={drawings} pen={pen} onPen={setPen} onDone={() => setMode("select")} viewport={viewport} boundary={pane} label={labelDraft} onLabel={setLabelDraft} phone={phone} hasPart={built} />}
 
-        {physics.active && !onStage && !refused && (
-          <PhysicsStageOverlays
-            scene={physics.scene}
-            loading={physics.loading}
-            playing={physics.playing}
-            slowMo={physics.slowMo}
-            showCollisions={physics.showCollisions}
-            panelOpen={physics.panelOpen}
-            grabbingLabel={physics.grabbingLabel}
-            grabMode={physics.grabMode}
-            heldLabel={physics.heldBody?.label ?? null}
-            onLevelHeld={physics.onGrabLevel}
-            onDropHeld={physics.onGrabEnd}
-            onTriggerLiveTrial={physics.onTriggerLiveTrial}
-            onTogglePlay={() => physics.setPlaying((v) => !v)}
-            onReset={physics.onReset}
-            onToggleSlowMo={() => physics.setSlowMo((v) => !v)}
-            onToggleCollisions={physics.onToggleCollisions}
-            onTogglePanel={() => physics.setPanelOpen((v) => !v)}
-            onClose={physics.close}
-          />
-        )}
-        {simOn && !onStage && !refused && (
+        {stressing && (
           <>
             <SimAnnotations
               viewport={viewport}
@@ -1261,40 +1090,21 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
               onUpdateScenario={sim.updateScenario}
               onResetScenario={sim.handleResetScenario}
               hasResult={!!sim.result}
-              resultsOpen={simResultsOpen}
-              onToggleResults={() => setSimResultsOpen((v) => !v)}
+              cut={stressCut}
+              onCut={setStressCut}
+              cutControls={cutOpen && <SectionControls viewport={viewport} />}
               onStrengthen={sim.handleStrengthen}
-              onClose={() => setSimOn(false)}
             />
           </>
         )}
+
+        {trying && <TryStage physics={physics} viewport={viewport} phone={phone} inside={inside} onInside={setInside} ask={(words) => ask({ words, send: true })} />}
       </div>
 
-      {physics.active && physics.panelOpen && !onStage && !refused && (
-        <PhysicsInspectorPanel
-          scene={physics.scene}
-          snapshot={physics.snapshot}
-          penetrations={physics.penetrations}
-          posePenetrations={physics.posePenetrations}
-          activePoseId={physics.activePoseId}
-          loading={physics.loading}
-          error={physics.error}
-          massOverrides={physics.massOverrides}
-          trialReports={physics.trialReports}
-          verifyingTrialId={physics.verifyingTrialId}
-          onSelectPose={physics.onSelectPose}
-          onMassOverride={physics.onMassOverride}
-          onTriggerLiveTrial={physics.onTriggerLiveTrial}
-          onVerifyTrial={physics.onVerifyTrial}
-          onVerifyAll={physics.onVerifyAll}
-          onFixOverlap={physics.onFixOverlap}
-          onAskChange={physics.onAskChange}
-          onCollapse={() => physics.setPanelOpen(false)}
-        />
-      )}
-
-      {simOn && simResultsOpen && !onStage && !refused && (
+      {trying && <TryPanel physics={physics} phone={phone} />}
+      {stressing && (
         <SimResultsPanel
+          phone={phone}
           scenario={sim.scenario}
           onUpdateScenario={sim.updateScenario}
           feaAvailable={sim.feaAvailable}
@@ -1313,12 +1123,28 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
           onExaggerateFactor={sim.setExaggerateFactor}
           onFindWeakPoint={sim.handleFindWeakPoint}
           onExplain={sim.handleExplain}
-          onCollapse={() => setSimResultsOpen(false)}
         />
       )}
+      {sessionId && view?.build && !editing && (
+        <TabFrame key={tab} label={tabs.find((t) => t.id === tab)?.label ?? ""} phone={phone}>
+          {drawTab(tab, {
+            sessionId,
+            build: view.build,
+            ticked: (view as { ticked?: string[] }).ticked,
+            rev: view.rev,
+            phone,
+            own,
+            ask: (words) => ask({ words, send: true }),
+            request: (request) => ask({ request }),
+            showPrint: () => showTab("print"),
+          })}
+        </TabFrame>
+      )}
+      </div>
       </div>
     ),
-    fullStage: physics.active || simOn,
+    fullStage: !editing,
+    open: pick,
     drawing: mode === "draw" || inkVisible,
     savedDrawings: (view?.drawings?.length ?? 0) > 0,
     pointing: {

@@ -118,10 +118,10 @@ export function usePrintStage(job: PrintJob, plate: number): void {
   const scene = stage === "layers" && layers ? layers : stage === "model" ? null : plates;
   useShowOnStage(
     useMemo<StageScene | PartOnStage | null>(() => {
-      if (stage === "model") return laid && { sessionId, overlay: pills };
+      if (stage === "model") return laid && { sessionId, overlay: pills, overEditor: true };
       if (!scene) return null;
       const { attach, box } = scene;
-      const as = { sessionId, scene: scene.scene, box, from: FRONT, attach };
+      const as = { sessionId, scene: scene.scene, box, from: FRONT, attach, overEditor: true as const };
       return scene instanceof PlatesScene ? { ...as, over: scene.over, click: scene.click, overlay: bar(), cube: true } : { ...as, overlay: <LayerControls preview={scene} bar={bar} /> };
     }, [scene, sessionId, stage, plate, count, !laid, laid?.own, !state, slicing, reading, gone?.said, gone?.why]),
   );

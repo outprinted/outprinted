@@ -8,6 +8,16 @@ import linecache
 import re
 import traceback
 
+
+class AtLine(ValueError):
+    """What is wrong with something the program declares, at the line that says it: it may be found only once all of the program has run."""
+
+    def __init__(self, message, file, line):
+        super().__init__(message)
+        self.file = file
+        self.line = line
+
+
 _OPERATORS = {
     "__add__": ("+", "other"),
     "__radd__": ("+", "other"),

@@ -41,10 +41,15 @@ describe.skipIf(!installed)("library_docs for build123d", () => {
     expect((await searchDocs("measured")).text).toMatch(/^measured\b.* — function, build123d[^]*measurements\.json/);
     // The class Part is found first, the same word.
     expect((await searchDocs("part")).text).toMatch(/^part\(name, piece=None, \*\*params\) — function, build123d[^]*part\("tray",\s+width=40\)/m);
-    for (const helper of ["hardware", "fastener", "heat_set_insert", "clearance_hole", "insert_hole", "cable", "ribbon", "cable_length", "spin_about", "cached_part"]) {
+    for (const helper of ["hardware", "fastener", "heat_set_insert", "clearance_hole", "insert_hole", "cable", "ribbon", "cable_length", "spin_about", "cached_part", "site", "tendon", "actuator", "sensor", "mjcf"]) {
       const hit = await searchDocs(helper);
       expect(hit.confidence, helper).toBe("exact");
     }
+  });
+
+  it("finds what fills the tabs beside the model by the words an agent would look for", async () => {
+    const finds = { trial: ["tilt", "tip over", "push", "drop", "lift", "carried", "lever", "steady", "hold it still", "comes along"], joint: ["hinge friction", "wheel axle rubs"], readout: ["speed", "wheel turns"], build_step: ["assembly instructions", "assembly steps"], made_by: ["laser cut", "milled", "mold"], study: ["chart", "wall stress", "pressure limit", "formula", "lever pulled", "lid open", "label place"] };
+    for (const [helper, asked] of Object.entries(finds)) for (const words of asked) expect((await searchDocs(words)).text, words).toMatch(new RegExp(`^(- )?${helper}\\b`, "m"));
   });
 
   it("lists word matches and reports when nothing matches", async () => {
@@ -65,5 +70,40 @@ describe.skipIf(!installed)("library_docs for build123d", () => {
     expect((await searchDocs("show")).text).toMatch(/^show\(.*\) — function, ocp_vscode \(from ocp_vscode import show\)/);
     expect((await searchDocs("have")).text).toMatch(/^have — attribute, build123d/);
     expect((await searchDocs("gear mesh")).text).toContain("Rot(Z=180 + 180 / n1)");
+  });
+
+  it("documents the sim.js w API and strict checks contract", async () => {
+    const sim = await searchDocs("sim.js");
+    expect(sim.confidence).toBe("exact");
+    expect(sim.text).toContain("init(w)");
+    expect(sim.text).toContain("step(w)");
+    expect(sim.text).toContain("{ passed: true");
+    expect(sim.text).toContain("w.contacts");
+
+    const force = await searchDocs("applyForce");
+    expect(force.confidence).toBe("exact");
+    expect(force.text).toContain("w.applyLocalForce");
+    expect(force.text).toContain("w.setCtrl");
+    expect(force.text).toContain("w.setGravity");
+    expect(force.text).toContain("w.setWind");
+    expect(force.text).toContain("w.setEqActive");
+
+    const draw = await searchDocs("w.draw");
+    expect(draw.confidence).toBe("exact");
+    expect(draw.text).toContain("w.draw.arrow");
+    expect(draw.text).toContain("w.draw.line");
+    expect(draw.text).toContain("w.draw.ring");
+    expect(draw.text).toContain("w.draw.sphere");
+    expect(draw.text).toContain("w.draw.label");
+
+    const control = await searchDocs("w.control");
+    expect(control.confidence).toBe("exact");
+    expect(control.text).toContain("w.control.button");
+    expect(control.text).toContain("w.control.slider");
+    expect(control.text).toContain("w.show");
+
+    const scene = await searchDocs("physics_scene");
+    expect(scene.confidence).toBe("exact");
+    expect(scene.text).toContain("sim.js");
   });
 });

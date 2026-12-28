@@ -9,6 +9,7 @@ import { partsToShop } from "../../cad/print/bom/lists";
 import type { BomView } from "../../cad/print/bom/types";
 import { printsInColors } from "../../cad/print/shared";
 import type { CheckItem, DocumentView } from "../../shared/types";
+import { useLabs } from "../account/door";
 import type { TabProps } from "../workbench/rail";
 import { SheetButton, SheetCard, SheetWaiting } from "./measure/SheetCard";
 import { useOnHand } from "./print/BoughtParts";
@@ -57,9 +58,9 @@ export const CAD_CHECKS = {
  * the server words it under (src/commands/requests.ts), as the page offers
  * it: its command in the message box, what the conversation shows of the
  * turn it starts, whether the document as the page holds it has anything to
- * ask it of, and whether a button puts the command in the message box for
- * words after it (`fills`: the BOM's /shop, for a shop's name) rather than
- * asking at once (print's /ams). Fix is the workbench's own, the status
+ * ask it of, and whether a button with no words of its own puts the command
+ * in the message box for words after it (`fills`: the BOM's /shop, for a
+ * shop's name) rather than asking at once (print's /ams). Fix is the workbench's own, the status
  * bar's button.
  */
 interface PageRequest {
@@ -94,6 +95,34 @@ export const CAD_REQUESTS: readonly PageRequest[] = [
     command: { description: "The agent reworks the part so an AMS wastes less filament changing colors, as Optimize for AMS on the Print tab does" },
     display: () => "Optimize for AMS printing",
     useOffered: (view) => !!view && printsInColors(view.report),
+  },
+  {
+    name: "try",
+    command: { description: "The agent sets the part up to be tried in use, on its Try it tab; words after it say doing what", takesText: true },
+    display: (doing) => `Set it up to be tried in use${doing ? `: ${doing}` : ""}`,
+    useOffered: (view) => {
+      const labs = useLabs();
+      return !!view && !!labs;
+    },
+  },
+  {
+    name: "steps",
+    command: { description: "The agent writes how the part is made and put together, for its Build it tab", takesText: true },
+    display: (about) => `Show how it goes together${about ? `: ${about}` : ""}`,
+    useOffered: (view) => !!view,
+  },
+  {
+    name: "study",
+    command: { description: "The agent adds a study: a tab that shows what the part does as one thing changes; words after it say what", takesText: true },
+    display: (of) => `Study ${of || "what matters most to it"}`,
+    useOffered: (view) => !!view,
+    fills: true,
+  },
+  {
+    name: "safety",
+    command: { description: "The agent looks the part over for what could hurt someone: advice, not a certification", takesText: true },
+    display: (focus) => `Check its safety${focus ? `: ${focus}` : ""}`,
+    useOffered: (view) => !!view,
   },
 ];
 

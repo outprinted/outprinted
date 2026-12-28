@@ -2,14 +2,15 @@ import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isAsDeclared } from "../../../cad/physics/actions";
 import type { PhysicsSnapshot } from "../../../cad/physics/sim";
 import type { CompiledPhysicsScene, DeclaredTrial } from "../../../cad/physics/types";
 import type { State } from "../viewportState";
 import { createPhysicsGizmoRig } from "./physicsGizmo";
-import { applyPhysicsFrame, framePhysicsScene, type PhysicsVisualState, tickPhysics, updateRestPoseGhost } from "./physicsView";
+import { applyPhysicsFrame, framePhysicsScene, type PhysicsVisualState, tickPhysics } from "./physicsView";
 import { SetupCallout } from "./SetupCallout";
-import { Action, TryPanel } from "./TryPanel";
-import { type AsSet, formatScriptControlValue, isAsDeclared, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, usePhysics } from "./usePhysics";
+import { TryPanel } from "./TryPanel";
+import { type AsSet, formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, usePhysics } from "./usePhysics";
 
 describe("script slider stepping and formatting", () => {
   it("refines HTML range input step when a slider value falls between declared step increments", () => {
@@ -344,14 +345,33 @@ describe("physics auto-framing for moving bodies and telemetry pills, and where 
   it("shows a held body's silhouette where its pose had it begin, once it is away from there", () => {
     const { state, physics } = makeStageHarness();
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(190, 190, 55));
-    const shown = { mesh, groups: [{ body: 0, start: 0, count: mesh.geometry.getIndex()!.count }], xform: { worldBoxes: [] } };
+    const shown = { mesh, groups: [{ body: 0, start: 0, count: mesh.geometry.getIndex()!.count }], xform: { worldBoxes: [], localBoxes: [], bodyOfSolid: [0], set: () => {}, rest: () => {} } };
     const [face, fill, wire] = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.LineBasicMaterial()];
-    Object.assign(state, { shown });
-    Object.assign(physics, { restGhostCache: new Map(), restGhostSourceGeom: null, restGhostBodyId: null, restGhostMaterials: { face, fill, wire } });
+    Object.assign(state, { shown, section: { on: false } });
+    Object.assign(physics, { laid: { at: [0, 0] }, restGhostCache: new Map(), restGhostSourceGeom: null, restGhostBodyId: null, restGhostMaterials: { face, fill, wire } });
     const heldAt = (x: number) => {
       const at: [number, number, number] = [x, 0, 30];
       const startMove = [1, 0, 0, 300, 0, 1, 0, 0, 0, 0, 1, 0];
-      updateRestPoseGhost(state, physics, { bodyId: "body_1", anchorMm: at, targetMm: at, bodyComMm: at, bodyQuat: [1, 0, 0, 0], startMove, mode: "free6dof", held: true });
+      const snap: PhysicsSnapshot = {
+        simTimeS: 0.1,
+        activePoseId: "cad",
+        doing: null,
+        surface: null,
+        readings: [],
+        marks: {},
+        follow: null,
+        placed: false,
+        hitN: 0,
+        solidMoves: [[1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0]],
+        propMatrices: [],
+        bodies: [],
+        joints: [],
+        contactCount: 0,
+        peakContactForceN: 0,
+        grabLine: { bodyId: "body_1", anchorMm: at, targetMm: at, bodyComMm: at, bodyQuat: [1, 0, 0, 0], startMove, mode: "free6dof", held: true },
+        still: false,
+      };
+      applyPhysicsFrame(state, snap, () => {});
       return physics.restGhostGroup.visible;
     };
     // Put 300 mm from where it is drawn, and only picked up.
@@ -510,7 +530,19 @@ describe("TryPanel fallback setup callout", () => {
   const NUDGE: DeclaredTrial = { ...sampleTrial(false), id: "nudge", name: "Nudge the stand", action: "bump", forceN: 0.5, slider: { label: "How hard", min: 0.1, max: 5 } };
   const passed: Outcome = { name: NUDGE.name, said: "It stays where it is. Holds 2 of 2.", passed: true, notes: [], tippedOver: false, toppled: [], cameOff: false, fell: [], retainedProps: 2 };
   const toppled: Outcome = { name: NUDGE.name, said: "It moves 402 mm and comes off. The phone stand tips over. Holds 0 of 2.", passed: null, notes: [], tippedOver: false, toppled: ["Stand"], cameOff: true, fell: [], retainedProps: 0 };
-  const row = (report: Outcome | undefined, asSet?: AsSet) => renderToStaticMarkup(createElement(Action, { trial: NUDGE, report, asSet, on: true, off: false, play: () => {} }));
+  const row = (report: Outcome | undefined, asSet?: AsSet) => {
+    const html = renderToStaticMarkup(
+      createElement(TryPanel, {
+        physics: {
+          ...makePhysics({ declared: true, trials: [NUDGE] }),
+          reports: report ? { [NUDGE.id]: report } : {},
+          asSet: (t) => (t.id === NUDGE.id ? asSet : undefined),
+        },
+        phone: false,
+      }),
+    );
+    return html.match(/<li[\s\S]*?<\/li>/)![0];
+  };
   const text = (html: string) => html.replace(/<[^>]*>/g, "");
 
   it("says how an action came out once with its default amount where its slider is as the program sets it", () => {

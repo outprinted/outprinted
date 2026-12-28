@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { sayNumber, sliderOf, withAmount } from "../../../cad/physics/actions";
+import { isAsDeclared, sayNumber, sliderOf, withAmount } from "../../../cad/physics/actions";
 import { applyMassOverrides } from "../../../cad/physics/mjcf";
 import type { GrabMode, PhysicsSnapshot } from "../../../cad/physics/sim";
 import type { CompiledPhysicsScene, DeclaredTrial, InitialPenetration, PhysicsTrialReport, SimControl, Vec3 } from "../../../cad/physics/types";
@@ -21,11 +21,6 @@ const setTo = (trial: DeclaredTrial, amount: number) => `${trial.id}@${amount}`;
 /** `trial` at `amount`, to be played through for its report: what the program expects of it is of the amount it sets itself. */
 const triedAt = (trial: DeclaredTrial, amount: number): DeclaredTrial => ({ ...withAmount(trial, amount), id: setTo(trial, amount), expect: null });
 
-/** Whether `amount` is what the program sets `trial` to: the nearest its slider can be put back to it counts, as that may stand between two of its steps. */
-export function isAsDeclared(trial: DeclaredTrial, amount: number): boolean {
-  const slider = sliderOf(trial);
-  return !slider || Math.abs(amount - slider.value) <= slider.step / 2 + 1e-9;
-}
 /** Slow plays at a quarter of the speed. */
 const SLOW = 0.25;
 

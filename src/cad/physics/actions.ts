@@ -67,6 +67,12 @@ export function sliderOf(t: DeclaredTrial): { label: string; min: number; max: n
   return { label: t.slider.label || amountKind(t).label, min: t.slider.min, max: t.slider.max, step: unit === "deg" && span >= 10 ? 1 : 10 ** Math.floor(Math.log10(span / 40)), value: wayOf(t) * value, unit };
 }
 
+/** Whether `amount` is what the program sets `trial` to: the nearest its slider can be put back to it counts, as that may stand between two of its steps. */
+export function isAsDeclared(trial: DeclaredTrial, amount: number): boolean {
+  const slider = sliderOf(trial);
+  return !slider || Math.abs(amount - slider.value) <= slider.step / 2 + 1e-9;
+}
+
 const digits = (v: number, n: number) => v.toFixed(n).replace(/^-(0(\.0+)?)$/, "$1");
 
 /** A number with its unit, as short as says it: "11°", "0.7 m/s", "2.7". */

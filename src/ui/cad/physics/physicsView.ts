@@ -1843,7 +1843,7 @@ function buildRestGhostNode(
 }
 
 /** A see-through silhouette of a held free body where it began, once it is away from there: a cue for depth. */
-export function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | null) {
+function updateRestPoseGhost(s: State, p: PhysicsVisualState, line: GrabLine | null) {
   if (!line || line.mode !== "free6dof" || !s.shown) {
     p.restGhostGroup.visible = false;
     p.restGhostBodyId = null;

@@ -193,7 +193,7 @@ function SetVerdict({ report, than }: { report: Outcome | undefined; than: Outco
  * left elsewhere (`asSet`) how it comes out there leads, and what passed is
  * said under it with the amount it passed at.
  */
-export function Action({ trial, report, asSet, on, off, play }: { trial: DeclaredTrial; report: Outcome | undefined; asSet?: AsSet; on: boolean; off: boolean; play: () => void }) {
+function Action({ trial, report, asSet, on, off, play }: { trial: DeclaredTrial; report: Outcome | undefined; asSet?: AsSet; on: boolean; off: boolean; play: () => void }) {
   const defaultSlider = sliderOf(trial);
   const slider = asSet && defaultSlider;
   const notes = report?.passed === false && report.notes.map((n) => <span key={n} className="block text-destructive">{n}.</span>);

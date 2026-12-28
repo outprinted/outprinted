@@ -1,10 +1,14 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhysicsSnapshot } from "../../../cad/physics/sim";
+import type { CompiledPhysicsScene, DeclaredTrial } from "../../../cad/physics/types";
 import type { State } from "../viewportState";
 import { createPhysicsGizmoRig } from "./physicsGizmo";
 import { applyPhysicsFrame, framePhysicsScene, type PhysicsVisualState, tickPhysics } from "./physicsView";
-import { formatScriptControlValue, scriptControlInputStep, scriptControlStep } from "./usePhysics";
+import { TryPanel } from "./TryPanel";
+import { formatScriptControlValue, type Physics, scriptControlInputStep, scriptControlStep } from "./usePhysics";
 
 describe("script slider stepping and formatting", () => {
   it("refines HTML range input step when a slider value falls between declared step increments", () => {
@@ -334,5 +338,106 @@ describe("physics auto-framing for moving bodies and telemetry pills", () => {
     sprite.position.set(0, 0, 120);
     framePhysicsScene(state, [0.6, -0.75, 0.55]);
     expect(physics.userMovedCamera).toBe(false);
+  });
+});
+
+describe("TryPanel fallback setup callout", () => {
+  const sampleTrial = (workedOut?: boolean): DeclaredTrial => ({
+    id: workedOut ? "worked_1" : "t1",
+    name: workedOut ? "Tilt it" : "Twist the sun",
+    action: "tilt",
+    target: "b1",
+    forceN: null,
+    dir: [1, 0, 0],
+    torqueNm: null,
+    durationMs: 70,
+    settleMs: 800,
+    runMs: 2200,
+    ...(workedOut ? { workedOut: true } : {}),
+    expect: null,
+  });
+
+  const makePhysics = (scene: Partial<CompiledPhysicsScene>): Physics =>
+    ({
+      loading: false,
+      error: null,
+      scene: {
+        build: "b1",
+        declared: false,
+        material: "PLA",
+        infill: 20,
+        floorZ: 0,
+        gravity: [0, 0, -9.81],
+        defaultFriction: [0.4, 0.005, 0.0001],
+        timestep: 0.002,
+        solidCount: 1,
+        bodies: [],
+        joints: [],
+        couplings: [],
+        pairs: [],
+        props: [],
+        trials: [],
+        spawnPoses: [],
+        readouts: [],
+        warnings: [],
+        mjBodyIds: [],
+        ...scene,
+      } as CompiledPhysicsScene,
+      live: { get: () => null, subscribe: () => () => {} },
+      penetrations: [],
+      posePenetrations: {},
+      activePoseId: "cad",
+      playing: true,
+      setPlaying: () => {},
+      slow: false,
+      setSlow: () => {},
+      showCollisions: false,
+      toggleCollisions: () => {},
+      coin: false,
+      toggleCoin: () => {},
+      grabbing: null,
+      grabMode: null,
+      held: null,
+      grab: { onStart: () => {}, onHold: () => {}, onMove: () => {}, onRotate: () => {}, onLevel: () => {}, onSyncTarget: () => {}, onEnd: () => {} },
+      massOverrides: {},
+      setMass: () => {},
+      reports: {},
+      reportAsSet: () => undefined,
+      doing: null,
+      open: null,
+      amount: () => 0,
+      setAmount: () => {},
+      act: () => {},
+      restart: () => {},
+      resetSeq: 0,
+      setScriptInput: () => {},
+      fixOverlap: () => {},
+      setUp: () => {},
+      about: () => "",
+    }) as unknown as Physics;
+
+  it("shows a setup callout for undeclared scenes with only fallback actions, and disables it on refusal", () => {
+    const html = renderToStaticMarkup(createElement(TryPanel, { physics: makePhysics({ declared: false, trials: [sampleTrial(true)] }), phone: false }));
+    expect(html).toContain('data-testid="physics-setup-callout"');
+    expect(html).toContain("Not set up for Try it yet");
+    expect(html).toContain("guessed from the part&#x27;s shape");
+    expect(html).toContain("Set up Try it for this part");
+
+    const refused = renderToStaticMarkup(
+      createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [sampleTrial(true)] }), phone: false, refusal: "The agent is at work: ask when it is done" }),
+    );
+    expect(refused).toContain("No custom actions yet");
+    expect(refused).toContain("disabled");
+    expect(refused).toContain("The agent is at work: ask when it is done");
+  });
+
+  it("hides the setup callout when trials or a simulation script are declared", () => {
+    const withTrial = renderToStaticMarkup(createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [sampleTrial(false)] }), phone: false }));
+    expect(withTrial).not.toContain('data-testid="physics-setup-callout"');
+
+    const withScript = renderToStaticMarkup(
+      createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [], script: { name: "sim.js", source: "" } }), phone: false }),
+    );
+    expect(withScript).not.toContain('data-testid="physics-setup-callout"');
   });
 });

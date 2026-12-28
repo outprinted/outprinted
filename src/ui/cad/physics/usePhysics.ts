@@ -550,6 +550,10 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
     ask({ words: `In Try it, parts overlap where they start (${said}). Fix the clearance or where the joint is in main.py, so that nothing overlaps at rest, build it again, and run check_physics.`, add: false });
   }, [ask, penetrations]);
 
+  const setUp = useCallback(() => {
+    ask({ request: "try" });
+  }, [ask]);
+
   /** How `trial` comes out as its slider was left, where that is not as the program sets it. */
   const reportAsSet = (trial: DeclaredTrial) => (amounts[trial.id] === undefined ? undefined : reports[setTo(trial, amounts[trial.id]!)]);
 
@@ -562,7 +566,7 @@ export function usePhysics({ active, sessionId, build, viewport, ask }: Options)
 
   const amount = (trial: DeclaredTrial) => amounts[trial.id] ?? sliderOf(trial)?.value ?? 0;
 
-  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying: updatePlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, resetSeq, setScriptInput, fixOverlap, about };
+  return { loading, error, scene, live, penetrations, posePenetrations, activePoseId, playing, setPlaying: updatePlaying, slow, setSlow, showCollisions, toggleCollisions, coin, toggleCoin, grabbing, grabMode, held, grab, massOverrides, setMass, reports, reportAsSet, doing, open, amount, setAmount, act, restart, resetSeq, setScriptInput, fixOverlap, setUp, about };
 }
 
 /** `Omit` that keeps a union apart, so each message is held to its own fields. */

@@ -1,6 +1,6 @@
 import loadMujoco, { type MainModule } from "@mujoco/mujoco";
 import { beforeAll, describe, expect, it } from "vitest";
-import { amountOf, friendlyLabel, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, summarizeExcludedLabels, whatItShows, withAmount, workedOutTrials } from "./actions";
+import { amountOf, friendlyLabel, isFallbackOnly, type Reading, readoutsFor, sayNumber, sayReading, sliderOf, summarizeExcludedLabels, whatItShows, withAmount, workedOutTrials } from "./actions";
 import { block, car, G, joint, MU, pieces, roller, scene, trial } from "./blocks.testing";
 import { handleOf } from "./handle";
 import { createPhysicsSim } from "./sim";
@@ -361,6 +361,10 @@ describe("the actions a part is given", () => {
     expect(workedOutTrials({ ...drone, script: { name: "sim.js", source: "" } })).toEqual([]);
     expect(workedOutTrials(drone).map((t) => t.name)).toContain("Spin prop rr");
     expect(whatItShows({ ...drone, script: { name: "sim.js", source: "" } })).toBe("How it moves in a live simulation. Use the controls below, drag a movable part, or click one to hold and position it.");
+    expect(isFallbackOnly({ trials: workedOutTrials(drone) })).toBe(true);
+    expect(isFallbackOnly({ trials: [] })).toBe(true);
+    expect(isFallbackOnly({ trials: [trial("bump", "quad")] })).toBe(false);
+    expect(isFallbackOnly({ trials: [], script: { name: "sim.js", source: "" } })).toBe(false);
 
     const mechanisms = scene(
       [

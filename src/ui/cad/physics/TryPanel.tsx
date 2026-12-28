@@ -1,16 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { AlertTriangleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, PlayIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, PlayIcon, PointerIcon, XIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@platform/ui/collapsible.tsx";
 import { SwitchRow } from "@platform/ui/switch.tsx";
 import { cn } from "@platform/ui/utils.ts";
-import { friendlyLabel, jointSaid, sayNumber, sliderOf, summarizeExcludedLabels, whatItShows } from "../../../cad/physics/actions";
+import { friendlyLabel, isFallbackOnly, jointSaid, sayNumber, sliderOf, summarizeExcludedLabels, whatItShows } from "../../../cad/physics/actions";
 import type { CompiledPhysicsScene, DeclaredJoint, DeclaredTrial, SimControl } from "../../../cad/physics/types";
 import { TabPanel } from "../tabs/TabPanel";
 import { formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
 
 /** Beside the stage of Try it: what can be done to the part and how it comes out, and the numbers it stands on in a fold. */
-export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean }) {
+export function TryPanel({ physics, phone, refusal, own }: { physics: Physics; phone: boolean; refusal?: string; own?: boolean }) {
   const { scene, error, penetrations } = physics;
   const scriptControls = useScriptControls(physics.live);
   const scriptError = useLive(physics.live, (now) => now?.scriptError ?? null);
@@ -20,6 +20,30 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
   return (
     <TabPanel label="Try it" phone={phone} className={cn("gap-4 p-4", phone && "max-h-[36%]")}>
       <p className="text-muted-foreground">{scene ? whatItShows(scene) : "How the part moves, falls and holds in use."}</p>
+      {scene && isFallbackOnly(scene) && (
+        <div data-testid="physics-setup-callout" className="flex flex-col gap-2 rounded-lg border border-primary/25 bg-primary/8 p-3">
+          <div className="flex items-center gap-2 font-medium text-foreground">
+            <PointerIcon className="size-4 shrink-0 text-primary" />
+            {scene.declared ? "No custom actions yet" : "Not set up for Try it yet"}
+          </div>
+          <p className="text-muted-foreground">
+            {scene.trials.length === 0
+              ? "No actions are declared yet. Set up Try it to test how this part actually works in use."
+              : scene.declared
+                ? "These actions were worked out automatically. Set up Try it to test how this part actually works in use."
+                : "These actions were guessed from the part's shape, without its joints or how it moves in use."}
+          </p>
+          <Button
+            size="sm"
+            className="w-fit"
+            disabled={!!refusal || physics.loading}
+            title={refusal ?? (own ? "Copies the request, for your own agent" : "Ask the agent to declare joints, props, and real actions")}
+            onClick={physics.setUp}
+          >
+            Set up Try it for this part
+          </Button>
+        </div>
+      )}
       {error && <p className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">{error}</p>}
       {scriptError && (
         <p data-testid="physics-script-error" className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">

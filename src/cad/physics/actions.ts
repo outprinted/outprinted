@@ -234,6 +234,9 @@ export function summarizeExcludedLabels(labels: readonly string[]): string {
   return [...counts.entries()].map(([label, n]) => (n > 1 ? `${label} ×${n}` : label)).join(", ");
 }
 
+/** True when the part declares no simulation script or trials of its own, leaving only actions worked out from its shape. */
+export const isFallbackOnly = (scene: Pick<CompiledPhysicsScene, "script" | "trials">): boolean => !scene.script && !scene.trials.some((t) => !t.workedOut);
+
 /** What Try it shows of a part, over its actions. */
 export function whatItShows(scene: CompiledPhysicsScene): string {
   const named = (of: DeclaredProp[]) => (of.length === 1 ? `the ${of[0]!.label.toLowerCase()}` : `${of.length} things`);
@@ -245,7 +248,7 @@ export function whatItShows(scene: CompiledPhysicsScene): string {
   if (scene.script) {
     return `${scene.joints.length ? "How it moves" : "How it behaves"} ${with_ ? `in use, with ${with_}` : "in a live simulation"}. Use the controls below${hand ? `, ${hand}` : ""}.`;
   }
-  return `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}. Press an action${hand ? `, ${hand}` : ""}.${scene.trials.some((t) => t.workedOut) ? " These were worked out from its shape." : ""}`;
+  return `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}. Press an action${hand ? `, ${hand}` : ""}.`;
 }
 
 /** What happened, in a sentence, from what was measured. */

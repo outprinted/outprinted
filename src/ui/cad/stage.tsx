@@ -1101,7 +1101,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
         {trying && <TryStage physics={physics} viewport={viewport} phone={phone} inside={inside} onInside={setInside} ask={(words) => ask({ words, send: true })} />}
       </div>
 
-      {trying && <TryPanel physics={physics} phone={phone} />}
+      {trying && <TryPanel physics={physics} phone={phone} refusal={refusal} own={own} />}
       {stressing && (
         <SimResultsPanel
           phone={phone}

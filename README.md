@@ -19,7 +19,7 @@
 
 <p align="center"><sub>Eleven pieces, sized from caliper readings of the tools they hold. Left, the CAD. Right, printed and in use. <a href="https://outprinted.com/p/88ZMudAyyk">Open the latest version</a></sub></p>
 
-Describe a part to the coding agent you already use. It writes the part in Python with [build123d](https://github.com/gumyr/build123d). outprinted builds it, turns its main dimensions into sliders, checks that it will print, and slices it with [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). It runs on your computer.
+Describe a part to the coding agent you already use. It writes the part in Python with [build123d](https://github.com/build123d/build123d). outprinted builds it, turns its main dimensions into sliders, checks that it will print, and slices it with [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). It runs on your computer.
 
 ## One part, start to finish
 

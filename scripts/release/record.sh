@@ -34,14 +34,7 @@ case "$step" in
     ;;
   merge)
     retry git fetch --quiet origin main --tags
-    package=$(node -p 'require("./apps/product/brand.json").id')@$version
-    until [ "$(npm view "$package" version 2> /dev/null)" = "$version" ]; do
-      if [ "$SECONDS" -ge "${NPM_WAIT:-900}" ]; then
-        echo "::error::npm has no $package yet: see the run of publish.yml for $tag, then run this job again"
-        exit 1
-      fi
-      sleep "${NPM_AGAIN:-10}"
-    done
+    bash "$here/npm-has.sh" "$(node -p 'require("./apps/product/brand.json").id')@$version"
 
     for _ in 1 2 3; do
       retry git fetch --quiet origin main

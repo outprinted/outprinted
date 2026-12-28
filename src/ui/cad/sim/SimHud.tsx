@@ -177,6 +177,7 @@ export function SimStageOverlays({
           >
             <button
               type="button"
+              aria-pressed={tool === "select"}
               onClick={() => onTool("select")}
               title="Select and drag forces"
               className={cn(
@@ -191,6 +192,7 @@ export function SimStageOverlays({
             <button
               type="button"
               data-testid="sim-add-force"
+              aria-pressed={tool === "force"}
               onClick={() => onTool(tool === "force" ? "select" : "force")}
               title="Click a face on the part to add a force"
               className={cn(
@@ -205,6 +207,7 @@ export function SimStageOverlays({
             <button
               type="button"
               data-testid="sim-add-clamp"
+              aria-pressed={tool === "clamp"}
               onClick={() => onTool(tool === "clamp" ? "select" : "clamp")}
               title="Click a face on the part to hold it fixed"
               className={cn(
@@ -493,6 +496,12 @@ export function SimResultsPanel({
           <div className="flex flex-1 flex-col gap-3 p-3">
             {m && result && (
               <>
+                {result.coarsened && (
+                  <div data-testid="sim-coarsened" role="status" className="flex items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10.5px] leading-snug text-warning">
+                    <AlertTriangleIcon className="mt-px size-3 shrink-0" />
+                    <span>{result.coarsened}</span>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={onExplain}
@@ -716,7 +725,7 @@ export function SimResultsPanel({
                       );
                     })}
                     <div className="text-foreground/75">{result.modelAssumption.note}</div>
-                    {result.warnings.map((w, i) => (
+                    {result.warnings.filter((w) => w !== result.coarsened).map((w, i) => (
                       <div key={i} className="rounded bg-warning/10 px-2 py-1 text-warning">
                         {w}
                       </div>

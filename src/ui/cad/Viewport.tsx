@@ -4,6 +4,7 @@ import type { Drawing, Eye } from "../../cad/drawings";
 import type { SectionPlane } from "../../cad/section";
 import type { Spot } from "../../shared/types";
 import type { MotionRange } from "../../cad/shared";
+import { isStill, onlyClicks } from "./clicks";
 import type { Pick, Reading } from "./measure";
 import { paintSelection, type FaceGroup, type MeshSource, type ShownMesh } from "./mesh";
 import type { StageScene } from "./onStage";
@@ -756,19 +757,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     return () => window.removeEventListener("keydown", onKey, true);
   }, [mode]);
 
-  /** A click where it was pressed: one that ends a turn of the view is none. */
-  const still = (e: React.MouseEvent) => Math.hypot(e.clientX - pressed.current.x, e.clientY - pressed.current.y) < CLICK_SLOP_PX;
-
-  const handleClick = (e: React.MouseEvent) => {
+  const handleClick = onlyClicks(() => pressed.current, (e: React.MouseEvent) => {
     const s = state.current;
     if (s?.onStage) {
-      if (still(e)) s.onStage.click?.(rayAt(s, e).ray, e.detail > 1);
+      s.onStage.click?.(rayAt(s, e).ray, e.detail > 1);
       return;
     }
     if (!s?.shown) return;
     if (s.physics?.active) return;
-    if (s.spotRing.visible && still(e)) showSpotAt(s, null);
-    if (onSimPickRef.current && still(e)) {
+    if (s.spotRing.visible) showSpotAt(s, null);
+    if (onSimPickRef.current) {
       const targetBody = s.sim ? simPickBodyRef.current : undefined;
       const hit =
         (targetBody !== undefined ? pickMainSurface(s, e.clientX, e.clientY, targetBody) : null) ??
@@ -780,7 +778,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     if (modeRef.current === "measure") return pickMeasure(s, e, onMeasureRef.current);
     if (modeRef.current === "draw") return;
     onPick(pickFace(s, e), e.shiftKey);
-  };
+  });
 
   /** The pointer is over a scene on the stage, with the cursor it gave there. */
   const overStage = useRef(false);
@@ -845,7 +843,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const handleContextMenu = (e: React.MouseEvent) => {
     const s = state.current;
     if (!s?.shown || s.onStage || modeRef.current !== "select" || !onBodyContextMenuRef.current) return;
-    if (pressed.current.button !== 2 || !still(e)) return;
+    if (pressed.current.button !== 2 || !isStill(pressed.current, e)) return;
     const body = pickBody(s, e);
     if (body === null) return;
     e.preventDefault();

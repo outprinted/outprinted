@@ -307,10 +307,10 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolea
     attrs.push(
       `limited="true"`,
       `range="${fmt(j.range[0] * scale)} ${fmt(j.range[1] * scale)}"`,
-      `solreflimit="0.0002 1"`,
-      `solimplimit="0.99 0.9999 0.00005 0.5 2"`,
     );
   }
+  // On a joint without stops too: sim.js may give it some while it runs.
+  if (j.kind !== "ball") attrs.push(`solreflimit="0.0002 1"`, `solimplimit="0.99 0.9999 0.00005 0.5 2"`);
   if (j.damping > 0) attrs.push(`damping="${fmt(j.damping)}"`);
   if (j.stiffness > 0) {
     const refScale = j.kind === "hinge" ? DEG : j.kind === "slide" ? MM : 1;
@@ -318,13 +318,13 @@ function serializeJointTag(j: DeclaredJoint, childRestPos: Vec3, coupled: boolea
   }
   // As stiff as the solver can hold it: at its own softness a wheel that its axle holds on a slope creeps down that.
   if (j.pin || j.frictionloss > 0) attrs.push(`frictionloss="${fmt(j.frictionloss)}"`, `solreffriction="${fmt(2 * timestep)} 1"`, `solimpfriction="0.99 0.99 0.001"`);
-  // On coupled 1-DOF joints ONLY, MuJoCo computes constraint pre-accelerations with bare `M` while implicitfast
-  // integrates with `M + dt*D + dt^2*K`. Stabilizing armature on coupled joints keeps both undamped and damped
-  // couplings tight and unconditionally stable without altering uncoupled button/spring dynamics.
-  if (coupled && j.kind !== "ball") {
-    const minArm = j.kind === "hinge" ? 1e-6 : 1e-4;
-    const arm = Math.max(minArm, j.damping * timestep * 1.5 + j.stiffness * timestep * timestep * 1.5);
-    attrs.push(`armature="${fmt(arm)}"`);
+  // MuJoCo works out stops and couplings with bare `M` and then integrates with `M + dt*D + dt^2*K`: on a small part
+  // the two are far apart, and a stop rattles and gives way by degrees. Inertia as large as the damping's share keeps
+  // them together, and is not seen in how the part moves: the damping takes it up within two steps. On a spring it would
+  // be, as a button going too far, so a sprung joint gets it only where a coupling has to stay tight.
+  if (j.kind !== "ball" && (coupled || j.stiffness === 0)) {
+    const arm = (j.damping + j.stiffness * timestep) * timestep * 1.5;
+    attrs.push(`armature="${fmt(coupled ? Math.max(j.kind === "hinge" ? 1e-6 : 1e-4, arm) : arm)}"`);
   }
   return `<joint ${attrs.join(" ")}/>`;
 }

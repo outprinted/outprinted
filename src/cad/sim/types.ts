@@ -183,6 +183,8 @@ export interface SimResult {
   clamps: Array<{ id: string; label: string; matchedFaces: number; matchedAreaMm2: number; matchedDofs: number }>;
   forces: Array<{ id: string; label: string; matchedFaces: number; matchedAreaMm2: number; magnitudeN: number }>;
   warnings: string[];
+  /** That the mesh was made coarser than the part asks for, one of the `warnings`: it bears on every number of the result. */
+  coarsened?: string | null;
   meshStats: {
     engine: string;
     tets: number;

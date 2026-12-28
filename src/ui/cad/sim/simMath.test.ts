@@ -1,7 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import type { SimForce, SimResult, SimScenario } from "../../../cad/sim/types";
 import type { State } from "../viewportState";
+import { SimResultsPanel } from "./SimHud";
 import {
   commitForceScale,
   decodeSimFields,
@@ -680,5 +683,49 @@ describe("simMath", () => {
     expect(explain).toContain("Solver reaction equilibrium: ΔF 0.00%");
     expect(explain.toLowerCase()).not.toContain("estimated pass");
     expect(strengthen).toContain("check_load");
+  });
+
+  it("says in sight, and to the agent, that the mesh was made coarser: not in the fold with the solver's other notes", () => {
+    const sc: SimScenario = {
+      id: "s1",
+      name: "Press the tip",
+      body: 0,
+      clamps: [{ id: "c1", label: "Root", point: [0, 0, 0] }],
+      forces: [{ id: "f1", label: "Tip", point: [70, 5, 10], radius: 0.5, vector: [0, 0, -20] }],
+      material: "PETG",
+      printSettings: { mode: "solid" },
+      limits: {},
+      declared: true,
+    };
+    const coarsened = "Mesh made coarser to fit the solver's budget. Stress may read low right beside small loads.";
+    const panel = (result: SimResult) =>
+      renderToStaticMarkup(
+        createElement(SimResultsPanel, {
+          scenario: sc,
+          onUpdateScenario: () => {},
+          feaAvailable: true,
+          feaHint: null,
+          result,
+          live: evaluateLiveMetrics(result, [1], null),
+          solving: false,
+          roughPreview: false,
+          error: null,
+          exaggerateOn: false,
+          exaggerateFactor: 1,
+          onToggleExaggerate: () => {},
+          onExaggerateFactor: () => {},
+          onFindWeakPoint: () => {},
+          onExplain: () => {},
+          phone: false,
+        }),
+      );
+    // Solver details are shut as this is drawn: only what is out of the fold is here.
+    const said = panel(makeMockResult({ warnings: ["Another note.", coarsened], coarsened }));
+    expect(said).toContain('data-testid="sim-coarsened"');
+    expect(said).toContain("Stress may read low right beside small loads.");
+    expect(said).not.toContain("Another note.");
+    expect(panel(makeMockResult({ warnings: ["Another note."], coarsened: null }))).not.toContain("sim-coarsened");
+    const res = makeMockResult({ coarsened });
+    expect(formatSimPrompt("explain", sc, res, evaluateLiveMetrics(res, [1], null))).toContain(coarsened);
   });
 });

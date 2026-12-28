@@ -88,6 +88,9 @@ describe.skipIf(!installed)("library_docs for build123d", () => {
     expect(force.text).toContain("w.setWind");
     expect(force.text).toContain("w.setEqActive");
 
+    expect((await searchDocs("w.setJointRange")).text).toContain("w.setJointRange(\"spindle\"");
+    for (const asked of ["ratchet", "one-way clutch", "latch"]) expect((await searchDocs(asked)).text).toContain("w.setJointRange (");
+
     const draw = await searchDocs("w.draw");
     expect(draw.confidence).toBe("exact");
     expect(draw.text).toContain("w.draw.arrow");

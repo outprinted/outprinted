@@ -1,16 +1,17 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { AlertTriangleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, PlayIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, PlayIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@platform/ui/collapsible.tsx";
 import { SwitchRow } from "@platform/ui/switch.tsx";
 import { cn } from "@platform/ui/utils.ts";
-import { friendlyLabel, jointSaid, sayNumber, sliderOf, summarizeExcludedLabels, whatItShows } from "../../../cad/physics/actions";
+import { friendlyLabel, isFallbackOnly, jointSaid, sayNumber, sliderOf, summarizeExcludedLabels, whatItShows } from "../../../cad/physics/actions";
 import type { CompiledPhysicsScene, DeclaredJoint, DeclaredTrial, SimControl } from "../../../cad/physics/types";
 import { TabPanel } from "../tabs/TabPanel";
-import { formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
+import { SetupCallout } from "./SetupCallout";
+import { type AsSet, formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, useLive, useScriptControls } from "./usePhysics";
 
 /** Beside the stage of Try it: what can be done to the part and how it comes out, and the numbers it stands on in a fold. */
-export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean }) {
+export function TryPanel({ physics, phone, refusal, own }: { physics: Physics; phone: boolean; refusal?: string; own?: boolean }) {
   const { scene, error, penetrations } = physics;
   const scriptControls = useScriptControls(physics.live);
   const scriptError = useLive(physics.live, (now) => now?.scriptError ?? null);
@@ -20,6 +21,7 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
   return (
     <TabPanel label="Try it" phone={phone} className={cn("gap-4 p-4", phone && "max-h-[36%]")}>
       <p className="text-muted-foreground">{scene ? whatItShows(scene) : "How the part moves, falls and holds in use."}</p>
+      {scene && isFallbackOnly(scene) && <SetupCallout scene={scene} loading={physics.loading} settingUp={physics.settingUp} refusal={refusal} own={own} onSetUp={physics.setUp} />}
       {error && <p className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">{error}</p>}
       {scriptError && (
         <p data-testid="physics-script-error" className="rounded-lg bg-destructive/15 px-3 py-2 text-destructive">
@@ -59,7 +61,7 @@ export function TryPanel({ physics, phone }: { physics: Physics; phone: boolean 
       {!!scene?.trials.length && (
         <ul className="-mx-2 flex flex-col" aria-label="Actions">
           {scene.trials.map((t) => (
-            <Action key={t.id} trial={t} report={physics.reports[t.id]} asSet={physics.reportAsSet(t)?.said} amount={physics.amount(t)} on={physics.doing === t.id} off={physics.loading} play={() => physics.act(t)} />
+            <Action key={t.id} trial={t} report={physics.reports[t.id]} asSet={physics.asSet(t)} on={physics.doing === t.id} off={physics.loading} play={() => physics.act(t)} />
           ))}
         </ul>
       )}
@@ -157,24 +159,79 @@ function ScriptSlider({
   );
 }
 
-/** An action, and how it came out when it was played through once from its start: as the program has it, which is what passes or fails, and `asSet`, with its slider at `amount`. */
-function Action({ trial, report, asSet, amount, on, off, play }: { trial: DeclaredTrial; report: Outcome | undefined; asSet?: string; amount: number; on: boolean; off: boolean; play: () => void }) {
+const DOT = "grid shrink-0 place-items-center rounded-full";
+
+/** How an action came out against what the program expects of it. */
+function Verdict({ report, small }: { report: Outcome | undefined; small?: boolean }) {
   const failed = report?.passed === false;
-  const slider = asSet && sliderOf(trial);
+  return (
+    <span className={cn(DOT, small ? "size-4 [&_svg]:size-2.5" : "mt-0.5 size-5 [&_svg]:size-3", failed ? "bg-destructive/20 text-destructive" : report?.passed ? "bg-success/20 text-success" : "bg-surface-3 text-muted-foreground")}>
+      {!report ? <Loader2Icon className="animate-spin" /> : failed ? <XIcon aria-label="Failed" /> : report.passed ? <CheckIcon aria-label="Passed" /> : <PlayIcon className="fill-current" />}
+    </span>
+  );
+}
+
+/** Whether more went over, came off, fell or was let go of in `r` than in `than`. */
+function wentWorse(r: Outcome, than: Outcome | undefined): boolean {
+  const lost = (o: Outcome | undefined) => Number(!!o?.tippedOver) + Number(!!o?.cameOff) + (o?.toppled?.length ?? 0) + (o?.fell?.length ?? 0);
+  return lost(r) > lost(than) || (r.retainedProps ?? 0) < (than?.retainedProps ?? 0);
+}
+
+/** How an action comes out where the person has set it: no expectation of the program's judges that, so it neither passes nor fails. */
+function SetVerdict({ report, than }: { report: Outcome | undefined; than: Outcome | undefined }) {
+  const worse = !!report && wentWorse(report, than);
+  return (
+    <span className={cn(DOT, "mt-0.5 size-5 [&_svg]:size-3", worse ? "bg-warning/20 text-warning" : "bg-surface-3 text-muted-foreground")}>
+      {!report ? <Loader2Icon className="animate-spin" /> : worse ? <AlertTriangleIcon aria-label="Worse than as designed" /> : <SlidersHorizontalIcon aria-label="As you set it" />}
+    </span>
+  );
+}
+
+/**
+ * An action, and how it came out when it was played through once from its
+ * start: as the program has it, which is what passes or fails. With its slider
+ * left elsewhere (`asSet`) how it comes out there leads, and what passed is
+ * said under it with the amount it passed at.
+ */
+function Action({ trial, report, asSet, on, off, play }: { trial: DeclaredTrial; report: Outcome | undefined; asSet?: AsSet; on: boolean; off: boolean; play: () => void }) {
+  const defaultSlider = sliderOf(trial);
+  const slider = asSet && defaultSlider;
+  const notes = report?.passed === false && report.notes.map((n) => <span key={n} className="block text-destructive">{n}.</span>);
   return (
     <li>
       <button type="button" disabled={off} onClick={play} className={cn("group flex w-full gap-3 rounded-lg px-2 py-2 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-surface-2", on && "bg-surface-2")}>
-        <span className={cn("mt-0.5 grid size-5 shrink-0 place-items-center rounded-full [&_svg]:size-3", failed ? "bg-destructive/20 text-destructive" : report?.passed ? "bg-success/20 text-success" : "bg-surface-3 text-muted-foreground")}>
-          {!report ? <Loader2Icon className="animate-spin" /> : failed ? <XIcon aria-label="Failed" /> : report.passed ? <CheckIcon aria-label="Passed" /> : <PlayIcon className="fill-current" />}
-        </span>
+        {slider ? <SetVerdict report={asSet.report} than={report} /> : <Verdict report={report} />}
         <span className="min-w-0 flex-1">
-          <span className="block font-medium">{trial.name}</span>
-          {report && <span className="block text-muted-foreground">{report.said}</span>}
-          {failed && report.notes.map((n) => <span key={n} className="block text-destructive">{n}.</span>)}
-          {slider && (
-            <span className="mt-1 block text-muted-foreground">
-              <span className="text-foreground">At {sayNumber(amount, slider.unit)}</span> {asSet}
-            </span>
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="font-medium">{trial.name}</span>
+            {!slider && defaultSlider && (
+              <span data-testid="action-default-amount" className="shrink-0 text-meta text-muted-foreground tabular-nums">
+                {sayNumber(defaultSlider.value, defaultSlider.unit)}
+              </span>
+            )}
+          </span>
+          {slider ? (
+            <>
+              <span data-testid="action-as-set" className="block text-muted-foreground">
+                <span className="text-foreground">At {sayNumber(asSet.amount, slider.unit)}:</span> {asSet.report?.said ?? "Working it out…"}
+              </span>
+              {report && (
+                <span data-testid="action-as-designed" className="mt-2 flex gap-2 border-border border-t pt-2 text-meta text-muted-foreground">
+                  <Verdict report={report} small />
+                  <span className="min-w-0 flex-1">
+                    <span className="block">
+                      {report.passed === false ? "Failed at" : report.passed ? "Passed at" : "As designed, at"} {sayNumber(slider.value, slider.unit)}: {report.said}
+                    </span>
+                    {notes}
+                  </span>
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              {report && <span className="block text-muted-foreground">{report.said}</span>}
+              {notes}
+            </>
           )}
         </span>
       </button>

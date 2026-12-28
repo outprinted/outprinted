@@ -1,5 +1,6 @@
 import type { CompiledBody, CompiledPhysicsScene, DeclaredJoint, DeclaredProp, DeclaredReadout, DeclaredTrial, Measure, PhysicsTrialReport, TrialAction, Vec3 } from "./types";
 import { furnish } from "./furniture";
+import { eulerDegToQuat, rotateVecByQuat } from "./inertia";
 import { SURFACE } from "./types";
 
 /**
@@ -64,6 +65,12 @@ export function sliderOf(t: DeclaredTrial): { label: string; min: number; max: n
   const { value, unit } = amountOf(t);
   const span = t.slider.max - t.slider.min;
   return { label: t.slider.label || amountKind(t).label, min: t.slider.min, max: t.slider.max, step: unit === "deg" && span >= 10 ? 1 : 10 ** Math.floor(Math.log10(span / 40)), value: wayOf(t) * value, unit };
+}
+
+/** Whether `amount` is what the program sets `trial` to: the nearest its slider can be put back to it counts, as that may stand between two of its steps. */
+export function isAsDeclared(trial: DeclaredTrial, amount: number): boolean {
+  const slider = sliderOf(trial);
+  return !slider || Math.abs(amount - slider.value) <= slider.step / 2 + 1e-9;
 }
 
 const digits = (v: number, n: number) => v.toFixed(n).replace(/^-(0(\.0+)?)$/, "$1");
@@ -223,6 +230,9 @@ export function friendlyLabel(raw: string): string {
     .trim();
 }
 
+/** A label inside a sentence: a "Phone Stand" is a phone stand, and an "M4 screw" or an "iPhone" stays as it is. */
+const within = (label: string) => label.replace(/[\p{L}\d]+/gu, (word) => (/^\p{Lu}\p{Ll}*$/u.test(word) ? word.toLowerCase() : word));
+
 /** Deduplicates repeated collision-excluded hardware labels in order, suffixing counts (`×16`) when repeated. */
 export function summarizeExcludedLabels(labels: readonly string[]): string {
   const counts = new Map<string, number>();
@@ -234,9 +244,12 @@ export function summarizeExcludedLabels(labels: readonly string[]): string {
   return [...counts.entries()].map(([label, n]) => (n > 1 ? `${label} ×${n}` : label)).join(", ");
 }
 
+/** True when the part declares no simulation script or trials of its own, leaving only actions worked out from its shape. */
+export const isFallbackOnly = (scene: Pick<CompiledPhysicsScene, "script" | "trials">): boolean => !scene.script && !scene.trials.some((t) => !t.workedOut);
+
 /** What Try it shows of a part, over its actions. */
 export function whatItShows(scene: CompiledPhysicsScene): string {
-  const named = (of: DeclaredProp[]) => (of.length === 1 ? `the ${of[0]!.label.toLowerCase()}` : `${of.length} things`);
+  const named = (of: DeclaredProp[]) => (of.length === 1 ? `the ${within(of[0]!.label)}` : `${of.length} things`);
   const given = givenToHold(scene);
   const beside = scene.props.filter((p) => !p.fixed && p.standing);
   const with_ = [...(given.length ? [named(given)] : []), ...(beside.length ? [`${named(beside)} beside it`] : [])].join(" and ");
@@ -245,8 +258,14 @@ export function whatItShows(scene: CompiledPhysicsScene): string {
   if (scene.script) {
     return `${scene.joints.length ? "How it moves" : "How it behaves"} ${with_ ? `in use, with ${with_}` : "in a live simulation"}. Use the controls below${hand ? `, ${hand}` : ""}.`;
   }
-  return `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}. Press an action${hand ? `, ${hand}` : ""}.${scene.trials.some((t) => t.workedOut) ? " These were worked out from its shape." : ""}`;
+  const lead = `${scene.joints.length ? "How it moves" : "How it stands"} ${with_ ? `in use, with ${with_}` : "when it is handled"}.`;
+  if (scene.trials.length) return `${lead} Press an action${hand ? `, ${hand}` : ""}.`;
+  if (hand) return `${lead} ${hand[0]!.toUpperCase()}${hand.slice(1)}.`;
+  return lead;
 }
+
+/** Whether a prop is given at a lean: its own up more than 20° off the room's. */
+const leansAsGiven = (p: DeclaredProp) => rotateVecByQuat(eulerDegToQuat(p.eulerDeg), [0, 0, 1])[2] < Math.cos(Math.PI / 9);
 
 /** What happened, in a sentence, from what was measured. */
 export function sayResult(scene: CompiledPhysicsScene, t: DeclaredTrial, r: Omit<PhysicsTrialReport, "said">): string {
@@ -257,15 +276,22 @@ export function sayResult(scene: CompiledPhysicsScene, t: DeclaredTrial, r: Omit
   const edge = furnish(scene.setting, scene.laid.room)?.called ?? "floor";
   const falls = !!on && r.fell.includes(rootOf(scene, on));
   const others = r.fell.filter((id) => !on || id !== rootOf(scene, on));
-  const label = [...scene.bodies, ...scene.props].find((x) => x.id === others[0])?.label;
-  const held = (r.totalProps ? ` Holds ${r.retainedProps ?? 0} of ${r.totalProps}.` : "") + (others.length ? ` ${others.length === 1 ? `The ${label!.toLowerCase()} falls` : `${others.length} things fall`} off the ${edge}.` : "");
+  const over = r.toppled.filter((id) => !others.includes(id));
+  const labelOf = (id: string | undefined) => within([...scene.bodies, ...scene.props].find((x) => x.id === id)?.label ?? "");
+  const held =
+    (over.length ? ` ${over.length === 1 ? `The ${labelOf(over[0])} tips` : `${over.length} things tip`} over.` : "") +
+    (r.totalProps ? ` Holds ${r.retainedProps ?? 0} of ${r.totalProps}.` : "") +
+    (others.length ? ` ${others.length === 1 ? `The ${labelOf(others[0])} falls` : `${others.length} things fall`} off the ${edge}.` : "");
   /** How what is said of it goes on, where that is over the edge. */
   const off = falls ? ` and falls off the ${edge}` : "";
-  const upright = r.maxDisplacementMm < 1 ? "" : " and stays upright";
-  const how = r.tippedOver ? `It tips over${off}.` : undefined;
+  // What leans as it is given, a phone in its cradle, is not upright where it stays as it was.
+  const stands = !(prop && leansAsGiven(prop)) && r.finalTiltDeg <= 45;
+  const upright = r.maxDisplacementMm < 1 ? "" : r.cameOff ? " and comes off" : stands ? " and stays upright" : "";
+  const how = r.tippedOver && !r.cameOff ? `It tips over${off}.` : undefined;
   const gone = falls ? ` It falls off the ${edge}.` : "";
   const fastest = r.peakSpeedMps >= 0.05 ? ` ${sayNumber(r.peakSpeedMps, "mps")} at its fastest.` : "";
   const far = Math.abs(r.jointMax ?? 0) >= Math.abs(r.jointMin ?? 0) ? (r.jointMax ?? 0) : (r.jointMin ?? 0);
+  const jointGoes = joint && (r.stalled ? `Stops short: ${joint.label}` : joint.label.charAt(0).toUpperCase() + joint.label.slice(1));
   switch (t.action) {
     case "tilt":
       if (body?.fixed) return `Leans to ${sayNumber(r.leanDeg ?? 0, "deg")}.${held}`;
@@ -275,9 +301,9 @@ export function sayResult(scene: CompiledPhysicsScene, t: DeclaredTrial, r: Omit
       return `Stays put up to ${sayNumber(r.leanDeg ?? 0, "deg")}.${held}`;
     case "drop":
       // Not how hard it hits: that is over in as little time as the solver takes a step in, and is as large as the step is short.
-      return `${falls ? `Falls off the ${edge}` : r.tippedOver ? "Falls over" : "Lands and stays upright"}.${fastest}${held}`;
+      return `${falls ? `Falls off the ${edge}` : r.cameOff ? "Comes off" : r.tippedOver ? "Falls over" : `Lands and stays ${stands ? "upright" : "in place"}`}.${fastest}${held}`;
     case "lift":
-      return `${how ?? (falls ? `It falls off the ${edge}.` : r.maxDisplacementMm < 1 ? "It does not come up." : `Comes up ${sayNumber(r.maxDisplacementMm, "mm")} and is put back.`)} It takes ${sayNumber(r.peakEffort ?? 0, "N")} to hold.${held}`;
+      return `${how ?? (falls ? `It falls off the ${edge}.` : r.maxDisplacementMm < 1 ? "It does not come up." : `Comes up ${sayNumber(r.maxDisplacementMm, "mm")} and ${r.cameOff ? "does not go back" : "is put back"}.`)} It takes ${sayNumber(r.peakEffort ?? 0, "N")} to hold.${held}`;
     case "slide":
       if (joint?.kind === "slide") return `Slides from ${at(joint, r.jointMin ?? 0)} to ${at(joint, r.jointMax ?? 0)}.${held}`;
       return `${how ?? `It ${moved}${off}.`} The push took ${sayNumber(r.peakEffort ?? 0, "N")}.${held}`;
@@ -292,8 +318,8 @@ export function sayResult(scene: CompiledPhysicsScene, t: DeclaredTrial, r: Omit
     case "turn":
     case "drive":
       if (!joint) return `${how ?? `It ${moved}${off || upright}.`}${held}`;
-      if (r.jointFinal === null || Math.abs(r.jointFinal - far) > 1.5) return `${r.stalled ? "Stops short: " : ""}${joint.label} goes to ${at(joint, far)}${r.jointFinal === null ? "" : ` and comes to rest at ${at(joint, r.jointFinal)}`}.${gone}${held}`;
-      return `${r.stalled ? "Stops short: " : ""}${joint.label} goes to ${at(joint, r.jointFinal)}.${gone}${held}`;
+      if (r.jointFinal === null || Math.abs(r.jointFinal - far) > 1.5) return `${jointGoes} goes to ${at(joint, far)}${r.jointFinal === null ? "" : ` and comes to rest at ${at(joint, r.jointFinal)}`}.${gone}${held}`;
+      return `${jointGoes} goes to ${at(joint, r.jointFinal)}.${gone}${held}`;
   }
 }
 

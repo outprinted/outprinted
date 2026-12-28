@@ -1,10 +1,16 @@
+import { createElement, isValidElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isAsDeclared } from "../../../cad/physics/actions";
 import type { PhysicsSnapshot } from "../../../cad/physics/sim";
+import type { CompiledPhysicsScene, DeclaredTrial } from "../../../cad/physics/types";
 import type { State } from "../viewportState";
 import { createPhysicsGizmoRig } from "./physicsGizmo";
 import { applyPhysicsFrame, framePhysicsScene, type PhysicsVisualState, tickPhysics } from "./physicsView";
-import { formatScriptControlValue, scriptControlInputStep, scriptControlStep } from "./usePhysics";
+import { SetupCallout } from "./SetupCallout";
+import { TryPanel } from "./TryPanel";
+import { type AsSet, formatScriptControlValue, type Outcome, type Physics, scriptControlInputStep, scriptControlStep, usePhysics } from "./usePhysics";
 
 describe("script slider stepping and formatting", () => {
   it("refines HTML range input step when a slider value falls between declared step increments", () => {
@@ -158,7 +164,7 @@ describe("3D overlay label sprite auto-contrast pills", () => {
   });
 });
 
-describe("physics auto-framing for moving bodies and telemetry pills", () => {
+describe("physics auto-framing for moving bodies and telemetry pills, and where a held body began", () => {
   function makeStageHarness() {
     const camera = new THREE.PerspectiveCamera(32, 656 / 660, 0.1, 10000);
     camera.up.set(0, 0, 1);
@@ -334,5 +340,244 @@ describe("physics auto-framing for moving bodies and telemetry pills", () => {
     sprite.position.set(0, 0, 120);
     framePhysicsScene(state, [0.6, -0.75, 0.55]);
     expect(physics.userMovedCamera).toBe(false);
+  });
+
+  it("shows a held body's silhouette where its pose had it begin, once it is away from there", () => {
+    const { state, physics } = makeStageHarness();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(190, 190, 55));
+    const shown = { mesh, groups: [{ body: 0, start: 0, count: mesh.geometry.getIndex()!.count }], xform: { worldBoxes: [], localBoxes: [], bodyOfSolid: [0], set: () => {}, rest: () => {} } };
+    const [face, fill, wire] = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.LineBasicMaterial()];
+    Object.assign(state, { shown, section: { on: false } });
+    Object.assign(physics, { laid: { at: [0, 0] }, restGhostCache: new Map(), restGhostSourceGeom: null, restGhostBodyId: null, restGhostMaterials: { face, fill, wire } });
+    const heldAt = (x: number) => {
+      const at: [number, number, number] = [x, 0, 30];
+      const startMove = [1, 0, 0, 300, 0, 1, 0, 0, 0, 0, 1, 0];
+      const snap: PhysicsSnapshot = {
+        simTimeS: 0.1,
+        activePoseId: "cad",
+        doing: null,
+        surface: null,
+        readings: [],
+        marks: {},
+        follow: null,
+        placed: false,
+        hitN: 0,
+        solidMoves: [[1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0]],
+        propMatrices: [],
+        bodies: [],
+        joints: [],
+        contactCount: 0,
+        peakContactForceN: 0,
+        grabLine: { bodyId: "body_1", anchorMm: at, targetMm: at, bodyComMm: at, bodyQuat: [1, 0, 0, 0], startMove, mode: "free6dof", held: true },
+        still: false,
+      };
+      applyPhysicsFrame(state, snap, () => {});
+      return physics.restGhostGroup.visible;
+    };
+    // Put 300 mm from where it is drawn, and only picked up.
+    expect(heldAt(300)).toBe(false);
+    expect(heldAt(340)).toBe(true);
+    expect(new THREE.Vector3().setFromMatrixPosition(physics.restGhostGroup.children[0]!.matrix).toArray()).toEqual([300, 0, 0]);
+  });
+});
+
+describe("TryPanel fallback setup callout", () => {
+  const sampleTrial = (workedOut?: boolean): DeclaredTrial => ({
+    id: workedOut ? "worked_1" : "t1",
+    name: workedOut ? "Tilt it" : "Twist the sun",
+    action: "tilt",
+    target: "b1",
+    forceN: null,
+    dir: [1, 0, 0],
+    torqueNm: null,
+    durationMs: 70,
+    settleMs: 800,
+    runMs: 2200,
+    ...(workedOut ? { workedOut: true } : {}),
+    expect: null,
+  });
+
+  const makePhysics = (scene: Partial<CompiledPhysicsScene>): Physics =>
+    ({
+      loading: false,
+      error: null,
+      scene: {
+        build: "b1",
+        declared: false,
+        material: "PLA",
+        infill: 20,
+        floorZ: 0,
+        gravity: [0, 0, -9.81],
+        defaultFriction: [0.4, 0.005, 0.0001],
+        timestep: 0.002,
+        solidCount: 1,
+        bodies: [],
+        joints: [],
+        couplings: [],
+        pairs: [],
+        props: [],
+        trials: [],
+        spawnPoses: [],
+        readouts: [],
+        warnings: [],
+        mjBodyIds: [],
+        ...scene,
+      } as CompiledPhysicsScene,
+      live: { get: () => null, subscribe: () => () => {} },
+      penetrations: [],
+      posePenetrations: {},
+      activePoseId: "cad",
+      playing: true,
+      setPlaying: () => {},
+      slow: false,
+      setSlow: () => {},
+      showCollisions: false,
+      toggleCollisions: () => {},
+      coin: false,
+      toggleCoin: () => {},
+      grabbing: null,
+      grabMode: null,
+      held: null,
+      grab: { onStart: () => {}, onHold: () => {}, onMove: () => {}, onRotate: () => {}, onLevel: () => {}, onSyncTarget: () => {}, onEnd: () => {} },
+      massOverrides: {},
+      setMass: () => {},
+      reports: {},
+      asSet: () => undefined,
+      doing: null,
+      open: null,
+      amount: () => 0,
+      setAmount: () => {},
+      act: () => {},
+      restart: () => {},
+      resetSeq: 0,
+      setScriptInput: () => {},
+      fixOverlap: () => {},
+      setUp: () => {},
+      settingUp: false,
+      about: () => "",
+    }) as unknown as Physics;
+
+  /** The button of what is drawn, as a press finds it: nothing where it is off, as in the browser. */
+  const press = (drawn: ReactNode) => {
+    const buttons: Array<{ disabled?: boolean; onClick?: () => void }> = [];
+    const look = (node: ReactNode): void => {
+      if (Array.isArray(node)) return node.forEach(look);
+      if (!isValidElement<{ children?: ReactNode; onClick?: () => void; disabled?: boolean }>(node)) return;
+      if (node.props.onClick) buttons.push(node.props);
+      look(node.props.children);
+    };
+    look(drawn);
+    expect(buttons).toHaveLength(1);
+    if (!buttons[0]!.disabled) buttons[0]!.onClick!();
+  };
+
+  it("asks the agent for the part's own actions as its button is pressed, and not while it is off", () => {
+    const ask = vi.fn();
+    let real: Physics | undefined;
+    const Hook = () => {
+      real = usePhysics({ active: false, sessionId: "s", build: "b1", viewport: { current: null }, ask, working: false, own: true });
+      return null;
+    };
+    renderToStaticMarkup(createElement(Hook));
+    const callout = (over: Partial<Parameters<typeof SetupCallout>[0]>) => SetupCallout({ scene: { declared: false, trials: [sampleTrial(true)] }, loading: false, settingUp: false, onSetUp: real!.setUp, ...over });
+    for (const off of [{ loading: true }, { settingUp: true }, { refusal: "The agent is at work: ask when it is done" }]) press(callout(off));
+    expect(ask).not.toHaveBeenCalled();
+    press(callout({}));
+    expect(ask.mock.calls).toEqual([[{ request: "try" }]]);
+  });
+
+  it("says in sight why its button is off: being made ready, being set up, or the agent at something else", () => {
+    const drawn = (physics: Partial<Physics>, refusal?: string) => renderToStaticMarkup(createElement(TryPanel, { physics: { ...makePhysics({ trials: [sampleTrial(true)] }), ...physics }, phone: false, refusal }));
+    // The words on the page, without what is in attributes: a title of a button that is off never shows.
+    const words = (html: string) => html.replace(/<[^>]*>/g, "\n");
+    const preparing = words(drawn({ loading: true }));
+    expect(preparing).toContain("Preparing Try it…");
+    expect(preparing).not.toContain("Set up Try it for this part");
+    const busy = "The agent is at work: ask when it is done";
+    const elsewhere = words(drawn({}, busy));
+    expect(elsewhere).toContain("Set up Try it for this part");
+    expect(elsewhere).toContain(busy);
+    const settingUp = words(drawn({ settingUp: true }, busy));
+    expect(settingUp).toContain("Setting up Try it…");
+    expect(settingUp).not.toContain(busy);
+  });
+
+  it("shows a setup callout for undeclared scenes with only fallback actions, and disables it on refusal", () => {
+    const html = renderToStaticMarkup(createElement(TryPanel, { physics: makePhysics({ declared: false, trials: [sampleTrial(true)] }), phone: false }));
+    expect(html).toContain('data-testid="physics-setup-callout"');
+    expect(html).toContain("Not set up for Try it yet");
+    expect(html).toContain("guessed from the part&#x27;s shape");
+    expect(html).toContain("Set up Try it for this part");
+
+    const refused = renderToStaticMarkup(
+      createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [sampleTrial(true)] }), phone: false, refusal: "The agent is at work: ask when it is done" }),
+    );
+    expect(refused).toContain("No custom actions yet");
+    expect(refused).toContain("disabled");
+    expect(refused).toContain("The agent is at work: ask when it is done");
+  });
+
+  it("hides the setup callout when trials or a simulation script are declared", () => {
+    const withTrial = renderToStaticMarkup(createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [sampleTrial(false)] }), phone: false }));
+    expect(withTrial).not.toContain('data-testid="physics-setup-callout"');
+
+    const withScript = renderToStaticMarkup(
+      createElement(TryPanel, { physics: makePhysics({ declared: true, trials: [], script: { name: "sim.js", source: "" } }), phone: false }),
+    );
+    expect(withScript).not.toContain('data-testid="physics-setup-callout"');
+  });
+
+  const NUDGE: DeclaredTrial = { ...sampleTrial(false), id: "nudge", name: "Nudge the stand", action: "bump", forceN: 0.5, slider: { label: "How hard", min: 0.1, max: 5 } };
+  const passed: Outcome = { name: NUDGE.name, said: "It stays where it is. Holds 2 of 2.", passed: true, notes: [], tippedOver: false, toppled: [], cameOff: false, fell: [], retainedProps: 2 };
+  const toppled: Outcome = { name: NUDGE.name, said: "It moves 402 mm and comes off. The phone stand tips over. Holds 0 of 2.", passed: null, notes: [], tippedOver: false, toppled: ["Stand"], cameOff: true, fell: [], retainedProps: 0 };
+  const row = (report: Outcome | undefined, asSet?: AsSet) => {
+    const html = renderToStaticMarkup(
+      createElement(TryPanel, {
+        physics: {
+          ...makePhysics({ declared: true, trials: [NUDGE] }),
+          reports: report ? { [NUDGE.id]: report } : {},
+          asSet: (t) => (t.id === NUDGE.id ? asSet : undefined),
+        },
+        phone: false,
+      }),
+    );
+    return html.match(/<li[\s\S]*?<\/li>/)![0];
+  };
+  const text = (html: string) => html.replace(/<[^>]*>/g, "");
+
+  it("says how an action came out once with its default amount where its slider is as the program sets it", () => {
+    const html = row(passed);
+    expect(html).toContain('aria-label="Passed"');
+    expect(html).toContain('data-testid="action-default-amount"');
+    expect(text(html)).toBe("Nudge the stand0.50 NIt stays where it is. Holds 2 of 2.");
+  });
+
+  it("never puts the check of what passed on what an action comes to where its slider was dragged", () => {
+    const html = row(passed, { amount: 3, report: toppled });
+    // The row leads with what was set, marked for what went over, and the check is on the amount that passed.
+    const [set, designed] = html.split('data-testid="action-as-designed"') as [string, string];
+    expect(set).not.toContain('aria-label="Passed"');
+    expect(set).toContain('aria-label="Worse than as designed"');
+    expect(text(`${set}>`)).toContain("At 3.0 N: It moves 402 mm and comes off. The phone stand tips over. Holds 0 of 2.");
+    expect(designed).toContain('aria-label="Passed"');
+    expect(text(designed)).toContain("Passed at 0.50 N: It stays where it is. Holds 2 of 2.");
+    // No worse than as designed, it is only marked as set by hand; not yet worked out, it is said to be at that.
+    expect(row(passed, { amount: 1, report: { ...passed, passed: null } })).toContain('aria-label="As you set it"');
+    const waiting = row(passed, { amount: 2, report: undefined }).split('data-testid="action-as-designed"')[0]!;
+    expect(waiting).toContain("Working it out…");
+    expect(waiting).not.toContain('aria-label="Passed"');
+    // One that failed as designed keeps its reasons with that amount.
+    const failed = row({ ...passed, passed: false, notes: ["It moved 9.0 mm, and should stay within 5 mm"] }, { amount: 1, report: passed }).split('data-testid="action-as-designed"')[1]!;
+    expect(text(failed)).toContain("Failed at 0.50 N: It stays where it is. Holds 2 of 2.It moved 9.0 mm, and should stay within 5 mm.");
+  });
+
+  it("takes a slider put back for the program's own amount, on one of its steps or between two", () => {
+    expect([0.5, 0.5 + 1e-12, 0.6, 3].map((v) => isAsDeclared(NUDGE, v))).toEqual([true, true, false, false]);
+    // 0.47 N lies between two steps of the slider, 0.4 and 0.5: it can only be put back near it.
+    const between = { ...NUDGE, forceN: 0.47 };
+    expect([0.4, 0.5, 0.6].map((v) => isAsDeclared(between, v))).toEqual([false, true, false]);
+    // A lid that opens the negative way is set by how far.
+    const lid = { ...NUDGE, action: "drive" as const, forceN: null, targetDeg: -90, slider: { label: "How far", min: 0, max: 110 } };
+    expect([90, 89].map((v) => isAsDeclared(lid, v))).toEqual([true, false]);
   });
 });

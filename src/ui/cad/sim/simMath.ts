@@ -761,6 +761,7 @@ export function formatSimPrompt(kind: "explain" | "strengthen", scenario: SimSce
     `- Solid reference ratio: ${live.referenceRatio.toFixed(2)}x${live.referenceRatio < 1 ? ` (overloaded vs solid reference by ~${live.overloadLoadPct}%)` : ""}${targetSuffix}`,
     `- Solver reaction equilibrium: ΔF ${rb.forceErrorPct.toFixed(2)}%, ΔM ${rb.momentErrorPct.toFixed(2)}%`,
     ...(best ? [`- Strongest print axis: ${best.label} (interlayer ref ratio ${best.referenceRatio.toFixed(2)}x, tension ${best.interlayerTensionMpa.toFixed(1)} MPa, shear ${best.interlayerShearMpa.toFixed(1)} MPa)`] : []),
+    ...(result.coarsened ? [`- Note: ${result.coarsened}`] : []),
     ...(live.singularitySuspected ? ["- Note: raw peak looks like a sharp-corner stress concentration (fillet candidate)."] : []),
   ].join("\n");
 

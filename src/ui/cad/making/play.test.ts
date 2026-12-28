@@ -7,7 +7,7 @@ import type { Stage } from "../onStage";
 import { spread, whole } from "../spread";
 import { Kit } from "./kit";
 import * as machines from "./machines";
-import { playKey, playOf } from "./play";
+import { playOf, playsOn } from "./play";
 import { makePrinter } from "./printer";
 
 /** Minimal 2D canvas stub for Node so procedural workshop textures can run without a browser. */
@@ -224,27 +224,24 @@ describe("Build it player and workshop lifecycle", () => {
     }
   });
 
-  it("keeps playKey identical when a finished slice updates minutes, grams, and before weight text", () => {
+  it("plays on through a finished slice and through a build that is made the same, and starts again where either the plan or the part is another", () => {
     const { plan, mesh } = fixture();
+    const other = fixture();
     try {
-      const beforeSlice: MakingPlan = {
-        ...plan,
-        before: ["Have PLA ready."],
-      };
-      const afterSlice: MakingPlan = {
-        ...plan,
-        before: ["Have PLA ready, about 42 g in all."],
-        groups: plan.groups.map((g) => ({ ...g, minutes: 35, grams: 42 })),
-      };
-      const differentBed: MakingPlan = {
-        ...plan,
-        before: ["Have PLA ready."],
-        groups: plan.groups.map((g) => ({ ...g, bed: [256, 256] })),
-      };
-      expect(playKey(afterSlice)).toBe(playKey(beforeSlice));
-      expect(playKey(differentBed)).not.toBe(playKey(beforeSlice));
+      const was = { plan: { ...plan, before: ["Have PLA ready."] }, mesh };
+      const sliced: MakingPlan = { ...plan, before: ["Have PLA ready, about 42 g in all."], groups: plan.groups.map((g) => ({ ...g, minutes: 35, grams: 42 })) };
+      expect(playsOn(was, { plan: sliced, mesh })).toBe(true);
+      // A build that changed a study alone: another by its name, its mesh read anew.
+      expect(playsOn(was, { plan: { ...sliced, build: "b2" }, mesh: other.mesh })).toBe(true);
+      expect(playsOn(was, { plan: { ...was.plan, groups: plan.groups.map((g) => ({ ...g, bed: [256, 256] as [number, number] })) }, mesh })).toBe(false);
+      expect(playsOn(was, { plan: { ...was.plan, steps: [] }, mesh })).toBe(false);
+      const blue = { ...other.mesh, groups: other.mesh.groups.map((g) => ({ ...g, color: "#0000ff" })) };
+      expect(playsOn(was, { plan: was.plan, mesh: blue })).toBe(false);
+      other.mesh.geometry.getAttribute("position").setZ(0, 11);
+      expect(playsOn(was, { plan: was.plan, mesh: other.mesh })).toBe(false);
     } finally {
       mesh.geometry.dispose();
+      other.mesh.geometry.dispose();
     }
   });
 
@@ -339,6 +336,49 @@ describe("Build it player and workshop lifecycle", () => {
       expect(Math.abs(looked!.to[0])).toBeLessThan(30);
     } finally {
       play.dispose();
+      mesh.geometry.dispose();
+    }
+  });
+
+  it("restarts playback when plan.flexible or plan.host changes between builds", () => {
+    const { plan, mesh } = fixture();
+    try {
+      expect(playsOn({ plan, mesh }, { plan: { ...plan, build: "b2" }, mesh })).toBe(true);
+      expect(playsOn({ plan, mesh }, { plan: { ...plan, build: "b2", flexible: [0] }, mesh })).toBe(false);
+      expect(
+        playsOn(
+          { plan, mesh },
+          {
+            plan: {
+              ...plan,
+              build: "b2",
+              host: {
+                kind: "desk",
+                solids: [0],
+                dAxis: 1,
+                sAxis: 0,
+                frontSign: 1,
+                outward: [0, 1, 0],
+                sMin: -50,
+                sMax: 50,
+                dBack: -40,
+                dFront: 40,
+                dFar: -640,
+                zMin: -25,
+                zMax: 0,
+                widthMm: 1400,
+                depthMm: 680,
+                floorDropMm: 740,
+                profile: [[-640, -25], [40, -25], [40, 0], [-640, 0]],
+                cutProfile: [[-40, -25], [40, -25], [40, 0], [-40, 0]],
+                color: "#c8a97e",
+              },
+            },
+            mesh,
+          },
+        ),
+      ).toBe(false);
+    } finally {
       mesh.geometry.dispose();
     }
   });

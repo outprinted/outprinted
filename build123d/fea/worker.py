@@ -38,6 +38,15 @@ DEFAULT_MAX_DOFS = int(os.environ.get("FEA_MAX_DOFS", "250000"))
 DEFAULT_TIMEOUT_S = float(os.environ.get("FEA_TIMEOUT_S", "60.0"))
 HOT_REGION_VOL_MM3 = 0.15
 MESH_CACHE_LIMIT = 4
+# How often a mesh over its DOF budget is made coarser, and how much coarser the body, and at the last its loads and
+# clamps, may get: past that its numbers say too little, and the part is refused.
+COARSEN_ATTEMPTS = 3
+MAX_BODY_COARSENING = 2.0
+MAX_LOCAL_COARSENING = 1.5
+# How large the elements of a coarsened mesh may be under a load's round patch, against its radius: past that the stress
+# beside it reads a third low or more. And the order its patch is integrated to there, as few points of it are inside.
+MAX_FOOTPRINT_ELEMENT = 3.5
+COARSE_FOOTPRINT_ORDER = 20
 _FACTOR_CACHE_MAX = 2
 _LARGE_DOF_THRESHOLD = 60_000
 
@@ -1402,45 +1411,65 @@ def build_or_get_mesh(step_file, solid_index, expected_bbox, quality, hints, max
         round(float(maxh_override), 4) if maxh_override else None,
         hints_key,
         fmaxh_key,
+        # A mesh is as coarse as its budget made it: neither a coarser nor a finer one is another budget's.
+        int(max_dofs),
     )
 
     cached = _MESH_CACHE.get(mesh_key)
     if cached is not None:
         _MESH_CACHE.move_to_end(mesh_key)
-        if cached["ndof"] > max_dofs:
-            raise FeaRefusal(
-                "solver_limit",
-                f"Mesh requires {cached['ndof']} DOFs, exceeding the {max_dofs} DOF cap.",
-            )
         return cached, mesh_key, True, 0.0
 
     solid_info = load_step_solid(step_file, solid_index, expected_bbox)
     maxh, curv_safety, grading, closeedgefac = _select_maxh(solid_info, quality, maxh_override=maxh_override)
-    for fi, fh in face_maxh_targets:
-        if 0 <= int(fi) < len(solid_info["faces"]):
-            solid_info["faces"][int(fi)]["face"].maxh = float(fh)
-    geo = occ.OCCGeometry(solid_info["solid"])
-    mp_kw = {"maxh": maxh, "grading": grading, "curvaturesafety": curv_safety}
-    if closeedgefac is not None:
-        mp_kw["closeedgefac"] = closeedgefac
-    mp = ngmeshing.MeshingParameters(**mp_kw)
-    for hx, hy, hz, hh in hints:
-        mp.RestrictH(hx, hy, hz, hh)
 
-    try:
-        ngm = geo.GenerateMesh(mp=mp)
-    except Exception as exc:
-        raise FeaRefusal("mesh_failed", f"Netgen volume meshing failed: {exc}")
+    def _generate_curved_mesh(cur_maxh, cur_curv, cur_grading, cur_close, local_scale):
+        # Netgen keeps a face's cap between meshes of the same solid: begin from none.
+        for f_info in solid_info["faces"]:
+            f_info["face"].maxh = 1e99
+        for fi, fh in face_maxh_targets:
+            if 0 <= int(fi) < len(solid_info["faces"]):
+                solid_info["faces"][int(fi)]["face"].maxh = float(fh) * local_scale
+        geo = occ.OCCGeometry(solid_info["solid"])
+        mp_kw = {"maxh": cur_maxh, "grading": cur_grading, "curvaturesafety": cur_curv}
+        if cur_close is not None:
+            mp_kw["closeedgefac"] = cur_close
+        mp = ngmeshing.MeshingParameters(**mp_kw)
+        for hx, hy, hz, hh in hints:
+            mp.RestrictH(hx, hy, hz, hh * local_scale)
+        try:
+            ngm = geo.GenerateMesh(mp=mp)
+        except Exception as exc:
+            raise FeaRefusal("mesh_failed", f"Netgen volume meshing failed: {exc}")
+        m = ngs.Mesh(ngm)
+        if m.ne == 0 or m.nv == 0:
+            raise FeaRefusal("mesh_failed", "Netgen generated an empty tetrahedral mesh.")
+        # Curve boundary and adjacent volume elements to true quadratic P2 geometry.
+        m.Curve(2)
+        return m, 3 * (m.nv + m.nedge)
 
-    mesh = ngs.Mesh(ngm)
-    if mesh.ne == 0 or mesh.nv == 0:
-        raise FeaRefusal("mesh_failed", "Netgen generated an empty tetrahedral mesh.")
+    mesh, ndof = _generate_curved_mesh(maxh, curv_safety, grading, closeedgefac, 1.0)
 
-    # Curve boundary and adjacent volume elements to true quadratic P2 geometry.
-    mesh.Curve(2)
+    # Thin fillets and close edges can take an ordinary part past the budget: mesh the body coarser before refusing.
+    # An explicit maxh is a refinement check, which a coarser mesh would falsify.
+    coarsened_from = None
+    if ndof > max_dofs and maxh_override is None:
+        full_dofs, coarsest, local_scale = int(ndof), min(solid_info["diag"] / 4.0, maxh * MAX_BODY_COARSENING), 1.0
+        for attempt in range(COARSEN_ATTEMPTS):
+            factor = max(1.25, (ndof / (0.75 * max_dofs)) ** (1.0 / 3.0))
+            maxh = max(maxh, min(coarsest, maxh * factor))
+            curv_safety = max(0.8, curv_safety * 0.65)
+            # Where it is loaded and held is what the stress is read by: that stays as asked till the body alone does not do.
+            # So does the grading: elements that grow faster from a load outgrow a small patch of it.
+            if attempt == COARSEN_ATTEMPTS - 1:
+                local_scale = min(MAX_LOCAL_COARSENING, factor)
+                grading = max(grading, 0.7)
+            mesh, ndof = _generate_curved_mesh(maxh, curv_safety, grading, None, local_scale)
+            if ndof <= max_dofs:
+                coarsened_from = full_dofs
+                break
 
     # Check DOF budget BEFORE assembling stiffness matrices so we never OOM.
-    ndof = 3 * (mesh.nv + mesh.nedge)
     if ndof > max_dofs:
         raise FeaRefusal(
             "solver_limit",
@@ -1458,6 +1487,7 @@ def build_or_get_mesh(step_file, solid_index, expected_bbox, quality, hints, max
         "solidInfo": solid_info,
         "mesh": mesh,
         "ndof": int(ndof),
+        "coarsenedFrom": coarsened_from,
         "tets": int(mesh.ne),
         "nodes": int(mesh.nv + mesh.nedge),
         "hMm": float(vol_meta["gpElementH"]),
@@ -2312,6 +2342,18 @@ def build_clamps_and_check_constraints(clamps, mesh_entry, mesh_face_lookup):
     return fes, free, free_np, clamp_sig, clamp_summaries, clamp_warnings, clamped_vert_mask
 
 
+def _check_footprint(label, mesh, faces, ind, radius: float, area: float):
+    """Refuse a load whose round patch is lost in the elements of a coarsened mesh."""
+    across = float(ngs.Integrate(ind * ngs.specialcf.mesh_size, mesh, ngs.BND, definedon=faces, order=COARSE_FOOTPRINT_ORDER)) / area if area > 1e-6 else math.inf
+    if across <= MAX_FOOTPRINT_ELEMENT * radius:
+        return
+    raise FeaRefusal(
+        "solver_limit",
+        f"The part is too large to solve in full, and a mesh coarse enough does not resolve force '{label}', "
+        f"{radius:g} mm in radius. Give it a larger radius, or solve a smaller piece of the part.",
+    )
+
+
 def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
     """Assemble consistent P2 surface traction LinearForms for each force and verify exact area."""
     if not forces:
@@ -2383,6 +2425,7 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
             area_total += a_full
             patch_terms.append((bnd_full, ngs.CF(1.0), 4))
 
+        patch_order = COARSE_FOOTPRINT_ORDER if mesh_entry["coarsenedFrom"] else 6
         per_face_inds = {}
         for patch in patches:
             p_faces = [fn for fn in patch["faces"] if fn not in full_set]
@@ -2426,7 +2469,9 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
                         per_face_inds.setdefault(fn, []).append(ind)
             else:
                 bnd_p = "|".join(p_faces)
-                a_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(bnd_p), order=6))
+                a_p = float(ngs.Integrate(ind, mesh, ngs.BND, definedon=mesh.Boundaries(bnd_p), order=patch_order))
+                if mesh_entry["coarsenedFrom"]:
+                    _check_footprint(fc.get("label") or fc.get("id"), mesh, mesh.Boundaries(bnd_p), ind, float(r), a_p)
                 if a_p <= 1e-6:
                     raise FeaRefusal(
                         "unmatched_load",
@@ -2443,10 +2488,10 @@ def assemble_force_rhs(forces, fes, mesh_entry, mesh_face_lookup):
                 for other in inds[1:]:
                     acc = acc + other
                 ind_u = ngs.IfPos(acc - 0.5, 1.0, 0.0)
-            a_fn = float(ngs.Integrate(ind_u, mesh, ngs.BND, definedon=mesh.Boundaries(fn), order=6))
+            a_fn = float(ngs.Integrate(ind_u, mesh, ngs.BND, definedon=mesh.Boundaries(fn), order=patch_order))
             if a_fn > 1e-6:
                 area_total += a_fn
-                patch_terms.append((fn, ind_u, 6))
+                patch_terms.append((fn, ind_u, patch_order))
 
         if area_total <= 1e-6 or not patch_terms:
             raise FeaRefusal(
@@ -2800,6 +2845,14 @@ def _solve_single_pass(
         )
 
     warnings = list(mat_warnings) + clamp_warnings + force_warnings
+    coarsened = None
+    if mesh_entry["coarsenedFrom"]:
+        coarsened = (
+            f"Mesh made coarser to fit the solver's budget: {mesh_entry['ndof']:,} degrees of freedom of the "
+            f"{mesh_entry['coarsenedFrom']:,} it asked for. "
+            "Stress may read low at small fillets, at corners and right beside small loads."
+        )
+        warnings.append(coarsened)
     if print_settings.get("mode") == "printed":
         warnings.append(
             "Solved with homogeneous solid linear-elastic stiffness; 3D-printed shell/infill "
@@ -3007,6 +3060,7 @@ def _solve_single_pass(
         "clamps": clamp_summaries,
         "forces": force_summaries,
         "warnings": warnings,
+        "coarsened": coarsened,
         "meshStats": {
             "engine": "Netgen + NGSolve P2",
             "tets": mesh_entry["tets"],

@@ -251,6 +251,8 @@ export interface ScriptCheckReport {
   windOverride?: Vec3;
   /** Unique MuJoCo equality constraint names toggled via `w.setEqActive(...)`. */
   eqToggled?: string[];
+  /** Joints given stops of the script's own via `w.setJointRange(...)`. */
+  stopsSet?: string[];
   /** True if `qpos` or `qvel` was mutated directly outside MuJoCo physics ("moved by the program"). */
   teleported: boolean;
   diverged: boolean;
@@ -465,6 +467,7 @@ export interface PhysicsTrialReport {
   /** What happened, in a sentence for the person. */
   said: string;
   initialPenetrations: InitialPenetration[];
+  /** Both of the target's own up from that of the surface it stands on, whichever way it was given: a phone in its cradle has them from the first. */
   peakTiltDeg: number;
   finalTiltDeg: number;
   maxDisplacementMm: number;
@@ -480,6 +483,10 @@ export interface PhysicsTrialReport {
   /** The hardest a push along or a turn had to be, N or N·m. */
   peakEffort?: number;
   tippedOver: boolean;
+  /** What of the part held things up and tipped over with them, by its ids; the target's own is `tippedOver`. */
+  toppled: string[];
+  /** The target is a prop the part had, and has no more. */
+  cameOff: boolean;
   /** The parts and props that went over the edge of what they stood on, by their ids. What is measured of one ends there. */
   fell: string[];
   /** The hardest it was pressed at one point, N. Of a knock it is the solver's own: the time a knock takes is that of its step, whatever the part is of. */
@@ -493,8 +500,11 @@ export interface PhysicsTrialReport {
   stalled?: boolean;
   /** How many props it holds in the end; null with none in the scene. */
   retainedProps: number | null;
-  /** How many were its to hold: what it is given (`givenToHold`), and at least what the program asks it to hold and what it caught. */
+  /** How many were its to hold: what it is given (`givenToHold`) that did not just lie elsewhere, and at least what the program asks it to hold and what it caught. */
   totalProps: number;
   passed: boolean | null;
+  /** Why it did not pass, and what was off in how it was played. */
   notes: string[];
+  /** What sim.js did to the scene meanwhile: for who wrote it to know, and no reason for how it came out. */
+  script?: string;
 }

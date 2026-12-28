@@ -44,6 +44,9 @@ function formatScriptCheck(r: ScriptCheckReport): string[] {
   if (r.eqToggled?.length) {
     lines.push(`- Equality constraints toggled: ${r.eqToggled.join(", ")}`);
   }
+  if (r.stopsSet?.length) {
+    lines.push(`- Joint stops set: ${r.stopsSet.join(", ")}`);
+  }
   if (r.teleported) {
     lines.push("- Warning: body state was moved directly by script (qpos/qvel mutated), not pure MuJoCo physics.");
   }
@@ -73,7 +76,7 @@ function formatReport(r: PhysicsTrialReport): string[] {
   if (r.totalProps) {
     lines.push(`- Retained props: ${r.retainedProps}/${r.totalProps}`);
   }
-  for (const n of r.notes) lines.push(`- Note: ${n}`);
+  for (const n of [...r.notes, ...(r.script ? [r.script] : [])]) lines.push(`- Note: ${n}`);
   return lines;
 }
 

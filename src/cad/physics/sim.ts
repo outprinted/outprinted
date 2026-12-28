@@ -75,6 +75,8 @@ export interface GrabLine {
   targetMm: Vec3;
   bodyComMm: Vec3;
   bodyQuat: Quat4;
+  /** The move that put the body where this pose has it begin, before anything moved it. */
+  startMove: readonly number[];
   mode: GrabMode;
   held: boolean;
 }
@@ -252,6 +254,8 @@ interface ActiveJointDrive {
 
 interface ActiveMotorDrive {
   jb: JointBinding;
+  rawTargetQ: number;
+  toStopWay?: 1 | -1;
   targetQ: number;
   cmdQ: number;
   speedSi: number;
@@ -508,9 +512,9 @@ function norm3(v: Vec3): Vec3 | null {
   return L > 1e-9 ? [v[0] / L, v[1] / L, v[2] / L] : null;
 }
 
-function tiltDegOf(d: MjData, b: number): number {
-  const cosUp = Math.max(-1, Math.min(1, d.xmat[b * 9 + 8]!));
-  return Math.acos(cosUp) * RAD_TO_DEG;
+/** How far a body's own axis `up` stands from straight up. */
+function tiltDegOf(d: MjData, b: number, up: Vec3 = [0, 0, 1]): number {
+  return Math.acos(Math.max(-1, Math.min(1, rotateByBody(d, b, up)[2]))) * RAD_TO_DEG;
 }
 
 /** Perpendicular distance in mm from point `pt` to the line `(origin, unitAxis)`. */
@@ -776,6 +780,16 @@ export interface PhysicsSim {
   close(): void;
 }
 
+/** What the program declared wrong is why MuJoCo misses something, and is said in its place. */
+function loadModel(mj: MainModule, scene: CompiledPhysicsScene): MjModel {
+  try {
+    return mj.MjModel.from_xml_string(scene.mjcf);
+  } catch (cause) {
+    if (!scene.validationErrors?.length) throw cause;
+    throw new Error(scene.validationErrors.join("; "), { cause });
+  }
+}
+
 export function createPhysicsSim(
   mj: MainModule,
   scene: CompiledPhysicsScene,
@@ -785,7 +799,7 @@ export function createPhysicsSim(
   if (scene.script && !qjs) {
     throw new Error("QuickJS WASM module is required for scripted scenes (pass loadQuickJs() to createPhysicsSim)");
   }
-  const model = mj.MjModel.from_xml_string(scene.mjcf);
+  const model = loadModel(mj, scene);
   const d = new mj.MjData(model);
   const baseDt = scene.timestep;
   const minSceneThickM = computeMinSceneThicknessM(model);
@@ -860,7 +874,15 @@ export function createPhysicsSim(
   let lastMotorStalled = false;
   let peakContactForceN = 0;
   let resetCount = 0;
-  let substepJointTracks: Array<{ jb: JointBinding; min: number; max: number }> = [];
+  let substepJointTracks: Array<{
+    jb: JointBinding;
+    min: number;
+    max: number;
+    clampedMin: number;
+    clampedMax: number;
+    rangeSpan: [number, number] | null;
+    breach: { over: number; peak: number; range: [number, number]; dynamic: boolean } | null;
+  }> = [];
   /** The body a trial measures the speed of, tick by tick, and the fastest it went, m/s. */
   let speedTrack: { mjBody: number; peak: number; turned: number; gone: () => boolean } | null = null;
   let servoState: ActiveServo | null = null;
@@ -1305,13 +1327,56 @@ export function createPhysicsSim(
     return { originMm, axis };
   }
 
-  /** Strictly clamp joint-space drag target inside declared physical stops (zero stop overshoot!). */
-  function clampJointTarget(jb: JointBinding, q: number): number {
-    if (!jb.decl.range) return q;
+  /** Active physical joint stop range currently enforced by MuJoCo (SI: rad or m), never counting unengaged pending stops. */
+  function effectiveJointRangeSi(jb: JointBinding): [number, number] | null {
+    if (!model.jnt_limited[jb.mjJnt]) return null;
+    return [model.jnt_range[jb.mjJnt * 2]!, model.jnt_range[jb.mjJnt * 2 + 1]!];
+  }
+
+  /** Active physical joint stop range in user units (deg or mm), preserving exact declared bounds where untouched by `w.setJointRange`. */
+  function effectiveJointRangeUser(jb: JointBinding): [number, number] | null {
+    if (!stopsAsked.has(jb.mjJnt)) return jb.decl.range;
+    const r = effectiveJointRangeSi(jb);
+    if (!r) return null;
     const scale = jb.decl.kind === "hinge" ? DEG_TO_RAD : MM;
-    const lo = jb.decl.range[0] * scale;
-    const hi = jb.decl.range[1] * scale;
-    return Math.max(lo, Math.min(hi, q));
+    const lo = jb.decl.range && r[0] === builtStops.range[jb.mjJnt * 2] ? jb.decl.range[0] : r[0] / scale;
+    const hi = jb.decl.range && r[1] === builtStops.range[jb.mjJnt * 2 + 1] ? jb.decl.range[1] : r[1] / scale;
+    return [lo, hi];
+  }
+
+  /** Returns breach details if `jv` exceeds an active finite stop of `jb` by more than `stopTol`. */
+  function stopBreachOf(
+    jb: JointBinding,
+    jv: number,
+    r: [number, number] | null,
+  ): { over: number; peak: number; range: [number, number]; dynamic: boolean } | null {
+    if (!r) return null;
+    const stopTol = jb.decl.kind === "hinge" ? 3.5 : 0.4;
+    const overHi = Number.isFinite(r[1]) ? jv - r[1] : -Infinity;
+    const overLo = Number.isFinite(r[0]) ? r[0] - jv : -Infinity;
+    const over = Math.max(overHi, overLo);
+    if (!(over > stopTol)) return null;
+    return { over, peak: jv, range: [r[0], r[1]], dynamic: stopsAsked.has(jb.mjJnt) };
+  }
+
+  /** Active motor drive target in SI units, following active stops without reversing an unbounded pull. */
+  function motorTargetQ(jb: JointBinding, rawTargetQ: number, toStopWay?: 1 | -1, minAheadQ?: number): number {
+    if (toStopWay) {
+      const r = effectiveJointRangeSi(jb);
+      const stop = r ? (toStopWay > 0 ? r[1] : r[0]) : NaN;
+      if (Number.isFinite(stop)) return stop;
+      if (minAheadQ !== undefined) {
+        rawTargetQ = toStopWay > 0 ? Math.max(rawTargetQ, minAheadQ) : Math.min(rawTargetQ, minAheadQ);
+      }
+    }
+    return clampJointTarget(jb, rawTargetQ);
+  }
+
+  /** Strictly clamp joint-space drag/drive target inside active physical stops (zero stop overshoot!). */
+  function clampJointTarget(jb: JointBinding, q: number): number {
+    const range = effectiveJointRangeSi(jb);
+    if (!range) return q;
+    return Math.max(range[0], Math.min(range[1], q));
   }
 
   const pairOf = ({ geom1, geom2 }: { geom1: number; geom2: number }) => {
@@ -1356,6 +1421,9 @@ export function createPhysicsSim(
     // With nothing added to it a joint a hair short of zero would be at minus none.
     return Math.round(raw * (jb.decl.kind === "hinge" ? RAD_TO_DEG : jb.decl.kind === "slide" ? 1000 : 1) * 100) / 100 + 0;
   }
+
+  /** To the hundredth, so that what is just short of its limit does not read as if it were at it. */
+  const sayJoint = (jb: JointBinding, v: number) => `${Number(v.toFixed(2))}${jb.decl.kind === "slide" ? " mm" : "°"}`;
 
   /** Where the surface's frame is in the room, or null while it stands still. */
   const surfaceMove = (): number[] | null => surface && roomFrom({ board: surface.board, leanDeg: surface.leanDeg, shakeMm: surface.shake ? shakeAt(surface.shake.t, surface.shake.mm, surface.shake.hz, surface.shake.lasts) : 0, shakeDir: surface.shake?.dir ?? [0, 0, 0] });
@@ -1405,6 +1473,9 @@ export function createPhysicsSim(
     return { past: a < topEdges[0] || a > topEdges[1] || b < topEdges[2] || b > topEdges[3], fallen: over < -0.001 };
   }
 
+  /** The move from where a loose body is drawn to where it is on the level surface, mm. */
+  const moveOf = (b: CompiledBody) => compose(bodyWorldMatrixMm(d, idToMj.get(b.id)!), restInv.get(b.id)!);
+
   function snapshot(): PhysicsSnapshot {
     const room = surfaceMove();
     const solidMoves = new Array<number[] | null>(scene.solidCount).fill(null);
@@ -1414,7 +1485,7 @@ export function createPhysicsSim(
       const mjIdx = idToMj.get(b.id);
       if (mjIdx === undefined) continue;
       const worldM = bodyWorldMatrixMm(d, mjIdx);
-      const still = b.fixed ? null : compose(worldM, restInv.get(b.id)!);
+      const still = b.fixed ? null : moveOf(b);
       const rel = room ? compose(room, still ?? IDENTITY) : still;
       for (const sIdx of b.solids) {
         if (sIdx >= 0 && sIdx < scene.solidCount) solidMoves[sIdx] = rel;
@@ -1437,23 +1508,28 @@ export function createPhysicsSim(
       return room ? compose(room, at) : at;
     });
 
-    const joints: JointTelemetry[] = jointBindings.map((jb) => ({
-      id: jb.decl.id,
-      label: jb.decl.label,
-      kind: jb.decl.kind,
-      value: readJointValue(jb),
-      range: jb.decl.range,
-    }));
+    const joints: JointTelemetry[] = jointBindings.map((jb) => {
+      const r = stopsAsked.has(jb.mjJnt) ? effectiveJointRangeUser(jb) : jb.decl.range;
+      return {
+        id: jb.decl.id,
+        label: jb.decl.label,
+        kind: jb.decl.kind,
+        value: readJointValue(jb),
+        range: r && Number.isFinite(r[0]) && Number.isFinite(r[1]) ? r : null,
+      };
+    });
 
     let grabLine: GrabLine | null = null;
     if (grabState) {
       const bi = grabState.mjBody;
+      const baseStart = startMoves.get(grabState.bodyId) ?? IDENTITY;
       grabLine = {
         bodyId: grabState.bodyId,
         anchorMm: movedPoint(room, worldMm(bi, grabState.localMm)),
         targetMm: movedPoint(room, grabState.targetMm),
         bodyComMm: movedPoint(room, comMm(bi)),
         bodyQuat: surface ? quatMul(axisAngleToQuat([-surface.board.dir[1], surface.board.dir[0], 0], surface.leanDeg * DEG_TO_RAD), bodyQuat(d, bi)) : bodyQuat(d, bi),
+        startMove: room ? compose(room, baseStart) : baseStart,
         mode: grabState.mode,
         held: grabState.held,
       };
@@ -1849,9 +1925,9 @@ export function createPhysicsSim(
           sub = Math.min(32, Math.max(sub, Math.ceil((omegaN * baseDt) / 0.25)));
         }
       }
-      if (!jb.decl.range) continue;
-      const lo = jb.decl.range[0] * scale;
-      const hi = jb.decl.range[1] * scale;
+      if (!model.jnt_limited[jb.mjJnt]) continue;
+      const lo: number = model.jnt_range[jb.mjJnt * 2]!;
+      const hi: number = model.jnt_range[jb.mjJnt * 2 + 1]!;
       let accelPred = jb.decl.stiffness > 0 ? Math.abs(jb.decl.stiffness * (q - springRefSi)) / effI : 0;
       if (jointDriveState && jointDriveState.ticksLeft > 0 && jointDriveState.jb === jb) {
         accelPred += Math.abs(jointDriveState.force) / effI;
@@ -1875,7 +1951,12 @@ export function createPhysicsSim(
       if (acting && goOn(acting)) acting = steadied = null;
       if (scriptRuntime && !suppressScriptStep) {
         scriptRuntime.runStep();
-        if (scriptRuntime.consumeEqDirty()) mj.mj_step1(model, d);
+        if ([clickStops(), scriptRuntime.consumeEqDirty()].some(Boolean)) mj.mj_step1(model, d);
+        for (const trk of substepJointTracks) {
+          const cur = effectiveJointRangeUser(trk.jb);
+          if (!cur) trk.rangeSpan = null;
+          else if (trk.rangeSpan) trk.rangeSpan = [Math.min(trk.rangeSpan[0], cur[0]), Math.max(trk.rangeSpan[1], cur[1])];
+        }
       }
       mindEdges();
       const sub = neededSubsteps();
@@ -1914,6 +1995,10 @@ export function createPhysicsSim(
             const q = d.qpos[jb.qposAdr] ?? 0;
             const qd = d.qvel[jb.dofAdr] ?? 0;
             const isHinge = jb.decl.kind === "hinge";
+            const aheadQ = md.toStopWay ? q + md.toStopWay * md.speedSi * md.ticksLeft * baseDt : undefined;
+            md.targetQ = motorTargetQ(jb, md.rawTargetQ, md.toStopWay, aheadQ);
+            const stallErrTolNow = isHinge ? 4 * DEG_TO_RAD : 1.0 * MM;
+            if (Math.abs(md.targetQ - q) > stallErrTolNow) md.startedOutsideTol = true;
             md.t += subDt;
             const rem = md.targetQ - md.cmdQ;
             const maxStep = softly(md.speedSi, md.t, Math.abs(rem)) * subDt;
@@ -2008,6 +2093,13 @@ export function createPhysicsSim(
             const jv = readJointValue(trk.jb);
             if (jv < trk.min) trk.min = jv;
             if (jv > trk.max) trk.max = jv;
+            // Clip and check stop integrity against the stop active AT THAT SUBSTEP so later script calls cannot credit overshoot or erase breaches.
+            const r = effectiveJointRangeUser(trk.jb);
+            const cv = r ? Math.max(r[0], Math.min(r[1], jv)) : jv;
+            if (cv < trk.clampedMin) trk.clampedMin = cv;
+            if (cv > trk.clampedMax) trk.clampedMax = cv;
+            const b = stopBreachOf(trk.jb, jv, r);
+            if (b && (!trk.breach || b.over > trk.breach.over)) trk.breach = b;
           }
         }
       } finally {
@@ -2222,6 +2314,34 @@ export function createPhysicsSim(
     return { id: name, kind, dofAdr: model.jnt_dofadr[ji]!, qposAdr: model.jnt_qposadr[ji]! };
   }
 
+  /** Where the pose the part was last put in has each loose body begin, by its id. */
+  let startMoves = new Map<string, number[]>();
+
+  const builtStops = { limited: model.jnt_limited.slice(), range: model.jnt_range.slice() };
+  /** The stops sim.js asks for, rad or m, and whether each is in. */
+  const stopsAsked = new Map<number, { min: number; max: number; minIn: boolean; maxIn: boolean }>();
+
+  /** Past a stop by less than this, rad and m, a joint is at it: a script finds its stops from where the joint rests, and rounds. */
+  const AT_STOP = { hinge: 0.5 * DEG_TO_RAD, slide: 0.2 * MM };
+
+  /** A stop holds and never pushes: one asked for past where the joint stands clicks in when the joint gets there, as a latch does, and one it is at holds it where it stands. */
+  function clickStops(): boolean {
+    let clicked = false;
+    for (const [ji, asked] of stopsAsked) {
+      const q = d.qpos[model.jnt_qposadr[ji]!]!;
+      const near = model.jnt_type[ji] === 2 ? AT_STOP.slide : AT_STOP.hinge;
+      if (!asked.minIn && asked.min <= q + near) {
+        model.jnt_range[ji * 2] = Math.min(asked.min, q);
+        asked.minIn = clicked = true;
+      }
+      if (!asked.maxIn && asked.max >= q - near) {
+        model.jnt_range[ji * 2 + 1] = Math.max(asked.max, q);
+        asked.maxIn = clicked = true;
+      }
+    }
+    return clicked;
+  }
+
   const scriptRuntime: ScriptRuntime | null = scene.script
     ? createScriptRuntime(
         scene.script.source,
@@ -2318,6 +2438,18 @@ export function createPhysicsSim(
             d.eq_active[idx] = active ? 1 : 0;
             return true;
           },
+          setJointRange(jointName: string, min: number, max: number): boolean {
+            const j = resolveScriptJoint(jointName);
+            if (!j || j.kind === "ball" || !(min <= max) || min === Infinity || max === -Infinity) return false;
+            const ji = model.dof_jntid[j.dofAdr]!;
+            if (!model.jnt_limited[ji]) {
+              model.jnt_limited[ji] = 1;
+              model.jnt_range.set([-Infinity, Infinity], ji * 2);
+            }
+            const was = stopsAsked.get(ji);
+            stopsAsked.set(ji, { min, max, minIn: was?.min === min && was.minIn, maxIn: was?.max === max && was.maxIn });
+            return true;
+          },
           setGravity,
           setWind,
           restoreEnvironment() {
@@ -2393,10 +2525,14 @@ export function createPhysicsSim(
     const resolved = poseId === undefined ? resolvePose(activePoseId) : resolvePose(poseId);
     activePoseId = resolved.found ? resolved.id : "cad";
     for (const { dofAdr } of pins) model.dof_frictionloss[dofAdr] = 0;
+    model.jnt_limited.set(builtStops.limited);
+    model.jnt_range.set(builtStops.range);
+    stopsAsked.clear();
     mj.mj_resetData(model, d);
     applySpawnPoseToQpos(resolved.pose);
     mj.mj_step1(model, d);
     if (mindEdges()) mj.mj_step1(model, d);
+    startMoves = new Map(scene.bodies.filter((b) => !b.fixed && idToMj.has(b.id)).map((b) => [b.id, moveOf(b)]));
     squeezed = squeezedNow();
     if (settleMs > 0) {
       const prevSuppress = suppressScriptStep;
@@ -2411,7 +2547,7 @@ export function createPhysicsSim(
     watches = readoutsFor(scene, null).flatMap(watch);
     if (!skipScriptInit && scriptRuntime) {
       scriptRuntime.resetAndInit();
-      if (scriptRuntime.consumeEqDirty()) mj.mj_step1(model, d);
+      if ([clickStops(), scriptRuntime.consumeEqDirty()].some(Boolean)) mj.mj_step1(model, d);
     }
     return snapshot();
   }
@@ -2460,9 +2596,15 @@ export function createPhysicsSim(
     mj.mj_step1(model, d);
   }
 
+  /** The axis of each body that pointed up where it was put to start, before anything settled. */
+  const startUp = new Map<number, Vec3>();
+  /** Over on its side, from how it was made to stand and from how it was put there alike: what starts on its back and stays so has not gone over, nor has what rights itself. */
+  const wentOver = (mjBody: number) => Math.min(tiltDegOf(d, mjBody, madeUp(mjBody)), tiltDegOf(d, mjBody, startUp.get(mjBody))) > 45;
+
   /** Resets to `poseId` and runs exact pure-physics settling for `settleMs`, caching clean snapshots for unscripted scenes so repeated runs start byte-for-byte identically. */
   function settleStart(poseId: string, settleMs: number): { diverged: boolean; initPens: InitialPenetration[] } {
     reset(0, poseId);
+    for (const mjBody of idToMj.values()) startUp.set(mjBody, rotateVecByQuatConj(bodyQuat(d, mjBody), [0, 0, 1]));
     const id = activePoseId;
     const initPens = posePenetrations[id] ?? detectInitialPenetrations();
     const settleTicks = settleMs > 0 ? ticksOf(settleMs) : 0;
@@ -2776,19 +2918,21 @@ export function createPhysicsSim(
   }
 
   /** What `tr` moves along its joint, how far that has come and where it is to go, in degrees or mm; null where it moves none. */
-  function alongIts(tr: DeclaredTrial, bound: BoundTrial): { jb: JointBinding; from: number; to: number } | null {
+  function alongIts(tr: DeclaredTrial, bound: BoundTrial): { jb: JointBinding; from: number; to: number; toStopWay?: 1 | -1 } | null {
     const jb = bound.joint;
     if (!jb || jb.decl.kind === "ball" || !["press", "turn", "drive", "spin", "slide", "pull"].includes(tr.action)) return null;
     const { value } = amountOf(tr);
     const from = readJointValue(jb);
     const hinge = jb.decl.kind === "hinge";
-    const within = (v: number) => (jb.decl.range ? Math.max(jb.decl.range[0], Math.min(jb.decl.range[1], v)) : v);
-    if (tr.action === "drive") return { jb, from, to: within(value) };
-    if (tr.action === "slide") return { jb, from, to: within(from + value * alongJoint(tr, jb)) };
-    if (tr.action === "spin") return { jb, from, to: within(from + (alongJoint(tr, jb) * value * tr.durationMs) / 1000) };
-    // Given how hard and not how far: as far as it goes that way.
-    const way = tr.action === "pull" ? Math.sign(pullOnJoint(tr, bound)) : Math.sign(value) || 1;
-    return { jb, from, to: within(from + way * (jb.decl.range ? Infinity : hinge ? (TURNS_DEG_PER_S * Math.max(tr.durationMs, PULL_MS)) / 1000 : (carrySpeed(0) * PULL_MS) / 1000)) };
+    if (tr.action === "drive") return { jb, from, to: value };
+    if (tr.action === "slide") return { jb, from, to: from + value * alongJoint(tr, jb) };
+    if (tr.action === "spin") return { jb, from, to: from + (alongJoint(tr, jb) * value * tr.durationMs) / 1000 };
+    // Given how hard and not how far: as far as it goes that way, following any runtime w.setJointRange stop.
+    const rawWay = tr.action === "pull" ? Math.sign(pullOnJoint(tr, bound)) : Math.sign(value) || 1;
+    if (rawWay === 0) return { jb, from, to: from };
+    const way: 1 | -1 = rawWay > 0 ? 1 : -1;
+    const fallback = from + way * ((hinge ? TURNS_DEG_PER_S : carrySpeed(0)) * Math.max(tr.durationMs, PULL_MS)) / 1000;
+    return { jb, from, to: fallback, toStopWay: way };
   }
 
   /** How hard a pull of 1 N at where it is taken comes to on the joint of what is pulled, N or N·m, one way (+) or the other. */
@@ -3244,6 +3388,12 @@ export function createPhysicsSim(
   /** Exact upright downward reach (mm) from body COM (`body_ipos`) to the lowest collision geom vertex/surface at identity orientation. */
   const uprightDropBelowComMm = (mjBody: number) => Math.max(0, (model.body_ipos[mjBody * 3 + 2] ?? 0) * 1000 + reachesTo(mjBody, [0, 0, -1]));
 
+  /** The axis of `mjBody` that points up as the program has it: a phone given at 65° in its cradle has not gone over there. */
+  function madeUp(mjBody: number): Vec3 {
+    const prop = propMeta.get(mjToId.get(mjBody) ?? "");
+    return prop ? rotateVecByQuatConj(eulerDegToQuat(prop.eulerDeg), [0, 0, 1]) : [0, 0, 1];
+  }
+
   /** How far `mjBody` and all it carries by its joints can go along `dir` before it meets the wall, mm. */
   function toWall(mjBody: number, dir: Vec3): number {
     const into = scene.wall ? -dot3(dir, scene.wall.toward) : 0;
@@ -3370,6 +3520,7 @@ export function createPhysicsSim(
     maxEffort: number,
     speedUser: number,
     durationMs: number,
+    toStopWay?: 1 | -1,
   ) {
     const jb = jointById.get(jointId);
     if (!jb || jb.decl.kind === "ball") return;
@@ -3377,12 +3528,15 @@ export function createPhysicsSim(
     lastMotorStalled = false;
     const scale = jb.decl.kind === "hinge" ? DEG_TO_RAD : MM;
     const q0 = d.qpos[jb.qposAdr] ?? 0;
-    const targetQ = clampJointTarget(jb, targetUser * scale);
+    const rawTargetQ = targetUser * scale;
+    const targetQ = motorTargetQ(jb, rawTargetQ, toStopWay);
     const speedSi = Math.max(1e-4, Math.abs(speedUser) * scale);
     const ticks = Math.max(1, Math.round(durationMs / (baseDt * 1000)));
     const stallErrTol = jb.decl.kind === "hinge" ? 4 * DEG_TO_RAD : 1.0 * MM;
     motorDriveState = {
       jb,
+      rawTargetQ,
+      toStopWay,
       targetQ,
       cmdQ: q0,
       speedSi,
@@ -3544,7 +3698,7 @@ export function createPhysicsSim(
     const goes = alongIts(tr, bound);
     drawnAt = goes ? heldOn(goes.jb, holdOf(tr, bound)!) : null;
     /** Taken along its joint, as far as that goes, by no more than `effort`. */
-    const along = (effort: number, speed: number) => applyJointMotorDrive(goes!.jb.decl.id, goes!.to, effort, speed, ms);
+    const along = (effort: number, speed: number) => applyJointMotorDrive(goes!.jb.decl.id, goes!.to, effort, speed, ms, goes!.toStopWay);
     switch (tr.action) {
       case "push":
       case "bump":
@@ -3851,18 +4005,33 @@ export function createPhysicsSim(
       }
     }
 
-    /** How many props the part has now: off the floor, and in its holder's own footprint or carried by it from beside that, as a mug by a hook. */
-    const heldNow = () => {
+    const freeCadRootOf = (mjIdx: number): number | null => {
+      const { root, freeRoot } = rootBodyOf(mjIdx);
+      return freeRoot && bodyMeta.has(mjToId.get(root) ?? "") ? root : null;
+    };
+
+    /** How many props the part has now: off the floor, and in an upright holder's own footprint or carried by it from beside that, as a mug by a hook. */
+    const heldNow = (over: ReadonlySet<number> = new Set()): Set<string> => {
       const under = supports();
-      return scene.props.filter((p) => {
+      return new Set(scene.props.filter((p) => {
         const mjIdx = idToMj.get(p.id);
         // 0.4 mm handles thin 1-2 mm printed tray floors cleanly.
         if (p.fixed || mjIdx === undefined || propBottomZMm(d, mjIdx, p) <= scene.floorZ + 0.4) return false;
         const pt: Vec3 = [d.xpos[mjIdx * 3]! * 1000, d.xpos[mjIdx * 3 + 1]! * 1000, d.xpos[mjIdx * 3 + 2]! * 1000];
         const holders = targetBody ? allCadHolders : (propStartHolders.get(p.id) ?? allCadHolders);
-        return !holders.length || holders.some((h) => under.get(mjIdx)?.has(h.mjIdx) || isPointInHolder(pt, bodyWorldMatrixMm(d, h.mjIdx), h.bounds));
-      }).length;
+        // An overturned holder never counts as holding the prop, even if an unrelated holder elsewhere stayed upright.
+        return !holders.length || holders.some((h) => !over.has(rootBodyOf(h.mjIdx).root) && (under.get(mjIdx)?.has(h.mjIdx) || isPointInHolder(pt, bodyWorldMatrixMm(d, h.mjIdx), h.bounds)));
+      }).map((p) => p.id));
     };
+    const heldAtFirst = heldNow();
+    const laidAt = new Map(givenToHold(scene).map((p) => [p.id, comMm(idToMj.get(p.id)!)]));
+    /** What of the part holds things up, and may go over with them, the target too where it does: whatever is free. */
+    const stands = new Set(
+      [...[...supports().values()].flatMap((under) => [...under]), ...[...propStartHolders.values()].flatMap((hs) => hs.map((h) => h.mjIdx))].flatMap((mjIdx) => {
+        const r = freeCadRootOf(mjIdx);
+        return r !== null ? [r] : [];
+      }),
+    );
 
     const obsTicks = Math.max(100, Math.round(runMsOf(tr, bound) / (baseDt * 1000)));
     let peakTiltDeg = targetMj !== undefined ? tiltDegOf(d, targetMj) : 0;
@@ -3878,7 +4047,7 @@ export function createPhysicsSim(
       const over = overEdge(targetMj!);
       return !!over && (over.fallen || (over.past && !hangsOut));
     };
-    let lastTiltDeg = peakTiltDeg;
+    let lastOver = false;
     speedTrack = targetMj === undefined ? null : { mjBody: targetMj, peak: 0, turned: 0, gone };
     // How far the surface leaned while the part was last seen where it stood, and while it was last seen upright.
     let stoodAtDeg = 0;
@@ -3889,19 +4058,14 @@ export function createPhysicsSim(
     let turnedDeg = 0;
     let peakLeanDeg = 0;
     let motorStalled = false;
-    const targetTrack = targetJoint
-      ? (() => {
-          const jInit = readJointValue(targetJoint);
-          return { jb: targetJoint, min: jInit, max: jInit };
-        })()
-      : null;
-    const observedTrack =
-      observedJoint && observedJoint !== targetJoint
-        ? (() => {
-            const jInit = readJointValue(observedJoint);
-            return { jb: observedJoint, min: jInit, max: jInit };
-          })()
-        : null;
+    const trackOf = (jb: JointBinding) => {
+      const jInit = readJointValue(jb);
+      const r0 = effectiveJointRangeUser(jb);
+      const cInit = r0 ? Math.max(r0[0], Math.min(r0[1], jInit)) : jInit;
+      return { jb, min: jInit, max: jInit, clampedMin: cInit, clampedMax: cInit, rangeSpan: r0, breach: stopBreachOf(jb, jInit, r0) };
+    };
+    const targetTrack = targetJoint ? trackOf(targetJoint) : null;
+    const observedTrack = observedJoint && observedJoint !== targetJoint ? trackOf(observedJoint) : null;
     substepJointTracks = [...(targetTrack ? [targetTrack] : []), ...(observedTrack ? [observedTrack] : [])];
 
     // Sample joint extrema inside EVERY MuJoCo substep so sub-millisecond transient stop peaks never hide!
@@ -3922,7 +4086,7 @@ export function createPhysicsSim(
       if (drawnAt && base !== targetMj) alongMm = Math.max(alongMm, Math.hypot(...comMm(base).map((v, k) => v - baseWas[k]!)));
       if (targetMj !== undefined && !gone()) {
         const tilt = tiltDegOf(d, targetMj);
-        lastTiltDeg = tilt;
+        lastOver = wentOver(base);
         if (tilt > peakTiltDeg) peakTiltDeg = tilt;
         const dx = d.xpos[targetMj * 3]! * 1000 - startPos[0];
         const dy = d.xpos[targetMj * 3 + 1]! * 1000 - startPos[1];
@@ -3938,7 +4102,7 @@ export function createPhysicsSim(
       }
     }
     const drawn = bodyMeta.get(mjToId.get(base) ?? "");
-    if (alongMm > 5 && drawn) notes.push(`"${drawn.label}" comes along, ${alongMm.toFixed(0)} mm: pass steady= to hold it in place`);
+    if (alongMm > 5 && drawn) notes.push(`"${drawn.label}" comes along, ${alongMm.toFixed(0)} mm: ${bound.steady === base ? `this takes more than the ${STEADIES_N} N and ${STEADIES_N * PALM_M} N·m that steady= holds it by` : "pass steady= to hold it in place"}`);
     const jMin = targetTrack ? targetTrack.min : null;
     const jMax = targetTrack ? targetTrack.max : null;
     const trackedJoints = substepJointTracks;
@@ -3947,17 +4111,15 @@ export function createPhysicsSim(
     const turned = speedTrack?.turned ?? 0;
     speedTrack = null;
 
-    // Unconditionally verify physical stop integrity on every tracked limited joint (even without min_travel!).
+    // Unconditionally verify physical stop integrity on every tracked limited joint against the stops active at each substep.
     for (const trk of trackedJoints) {
-      if (!trk.jb.decl.range) continue;
-      const [rLo, rHi] = trk.jb.decl.range;
-      const stopTol = trk.jb.decl.kind === "hinge" ? 3.5 : 0.4;
-      if (trk.max > rHi + stopTol || trk.min < rLo - stopTol) {
-        invalidReason = true;
-        notes.push(
-          `Joint "${trk.jb.decl.label}" breached declared stop [${rLo}, ${rHi}] (substep peak [${trk.min.toFixed(2)}, ${trk.max.toFixed(2)}])`,
-        );
-      }
+      if (!trk.breach) continue;
+      const [rLo, rHi] = trk.breach.range;
+      const fmtBound = (v: number) => (Number.isFinite(v) ? (trk.breach!.dynamic ? Number(v.toFixed(2)) : v) : v);
+      invalidReason = true;
+      notes.push(
+        `Joint "${trk.jb.decl.label}" breached ${trk.breach.dynamic ? "stop" : "declared stop"} [${fmtBound(rLo)}, ${fmtBound(rHi)}] (substep peak ${trk.breach.peak.toFixed(2)})`,
+      );
     }
 
     const finalTiltDeg = targetMj !== undefined ? tiltDegOf(d, targetMj) : 0;
@@ -3970,11 +4132,45 @@ export function createPhysicsSim(
     const observedJointFinal = observedJoint ? readJointValue(observedJoint) : null;
     const fell = [...scene.bodies.filter((b) => rootBodyOf(idToMj.get(b.id) ?? 0).root === idToMj.get(b.id)), ...scene.props].map((x) => x.id).filter((id) => overEdge(idToMj.get(id) ?? 0)?.fallen);
     const targetFell = targetMj !== undefined && fell.includes(mjToId.get(rootBodyOf(targetMj).root) ?? "");
-    // How it lies where it lands is not how it went over the edge.
-    const tippedOver = (targetFell ? lastTiltDeg : finalTiltDeg) > 45;
+    // How it lies where it lands is not how it went over the edge. And a lid that opens has not gone over: what it is on would have to.
+    const tippedOver = targetMj !== undefined && (targetFell ? lastOver : wentOver(base));
+    // Overturned free CAD roots across all candidate holders (independent of whether initial contacts had formed at t=0).
+    const allOver = new Set(
+      allCadHolders.flatMap((h) => {
+        const r = freeCadRootOf(h.mjIdx);
+        return r !== null && wentOver(r) ? [r] : [];
+      }),
+    );
+    const endUnder = supports();
+    const standRoots = new Set<number>([
+      ...stands,
+      ...[...endUnder.values()].flatMap((u) => [...u]).flatMap((mjIdx) => {
+        const r = freeCadRootOf(mjIdx);
+        return r !== null ? [r] : [];
+      }),
+      ...scene.props.flatMap((p) => {
+        const mjIdx = idToMj.get(p.id);
+        if (p.fixed || mjIdx === undefined) return [];
+        const pt: Vec3 = [d.xpos[mjIdx * 3]! * 1000, d.xpos[mjIdx * 3 + 1]! * 1000, d.xpos[mjIdx * 3 + 2]! * 1000];
+        return allCadHolders
+          .filter((h) => isPointInHolder(pt, bodyWorldMatrixMm(d, h.mjIdx), h.bounds))
+          .flatMap((h) => {
+            const r = freeCadRootOf(h.mjIdx);
+            return r !== null ? [r] : [];
+          });
+      }),
+    ]);
+    // How the target went is said of it first, and not again of a stand.
+    const toppled = [...standRoots]
+      .filter((r) => allOver.has(r) && !(targetMj !== undefined && r === rootBodyOf(targetMj).root))
+      .flatMap((r) => mjToId.get(r) ?? []);
 
-    const retainedProps = scene.props.length ? heldNow() : null;
-    const totalProps = Math.min(scene.props.length, Math.max(givenToHold(scene).length, retainedProps ?? 0, tr.expect?.retained_count ?? 0));
+    const heldInTheEnd = heldNow(allOver);
+    const retainedProps = scene.props.length ? heldInTheEnd.size : null;
+    const cameOff = !!targetId && heldAtFirst.has(targetId) && !heldInTheEnd.has(targetId);
+    // What it never had, and what never stirred, lies elsewhere: a screw in its block beside a screwdriver.
+    const toHold = [...laidAt].filter(([id, was]) => heldAtFirst.has(id) || heldInTheEnd.has(id) || Math.hypot(...comMm(idToMj.get(id)!).map((v, k) => v - was[k]!)) > 1);
+    const totalProps = Math.min(scene.props.length, Math.max(toHold.length, retainedProps ?? 0, tr.expect?.retained_count ?? 0));
 
     let passed: boolean | null = invalidReason ? false : null;
     if (tr.expect) {
@@ -4026,25 +4222,22 @@ export function createPhysicsSim(
       }
       within(ex.max_displacement_mm, " mm", maxDispMm, "moved");
       if (ex.min_travel !== undefined) {
-        if (jMin === null || jMax === null || !targetJoint) {
+        if (jMin === null || jMax === null || !targetJoint || !targetTrack) {
           passed = false;
           notes.push(`Expected joint travel >= ${ex.min_travel}, but no joint measurement was available`);
         } else {
-          const range = targetJoint.decl.range;
-          if (range) {
+          const range = targetTrack.rangeSpan;
+          if (range && Number.isFinite(range[0]) && Number.isFinite(range[1])) {
             const span = range[1] - range[0];
             if (ex.min_travel > span + 1e-6) {
               passed = false;
               notes.push(`Expected travel ${ex.min_travel} exceeds declared joint stop span ${span.toFixed(1)}`);
             }
-            const effTravel = Math.max(0, Math.min(range[1], jMax) - Math.max(range[0], jMin));
-            if (effTravel < ex.min_travel) {
-              passed = false;
-              notes.push(`The joint went only ${effTravel.toFixed(1)}, and should go at least ${ex.min_travel}`);
-            }
-          } else if (jMax - jMin < ex.min_travel) {
+          }
+          const effTravel = Math.max(0, targetTrack.clampedMax - targetTrack.clampedMin);
+          if (effTravel + 1e-6 < ex.min_travel) {
             passed = false;
-            notes.push(`The joint went only ${(jMax - jMin).toFixed(1)}, and should go at least ${ex.min_travel}`);
+            notes.push(`The joint went only ${sayJoint(targetJoint, effTravel)}, and should go at least ${sayJoint(targetJoint, ex.min_travel)}`);
           }
         }
       }
@@ -4054,7 +4247,7 @@ export function createPhysicsSim(
           notes.push(`Expected joint return within ±${ex.returns_within}, but no joint measurement was available`);
         } else if (Math.abs(jointFinal) > ex.returns_within) {
           passed = false;
-          notes.push(`The joint came to rest at ${jointFinal.toFixed(2)}, and should come back to within ${ex.returns_within} of its start`);
+          notes.push(`The joint came to rest at ${sayJoint(targetJoint!, jointFinal)}, and should come back to within ${sayJoint(targetJoint!, ex.returns_within)} of its start`);
         }
       }
       if (ex.joint_final_min !== undefined) {
@@ -4063,7 +4256,7 @@ export function createPhysicsSim(
           notes.push(`Expected joint final >= ${ex.joint_final_min}, but no joint measurement was available`);
         } else if (jointFinal < ex.joint_final_min) {
           passed = false;
-          notes.push(`The joint ended at ${jointFinal.toFixed(2)}, and should end at ${ex.joint_final_min} or more`);
+          notes.push(`The joint ended at ${sayJoint(targetJoint!, jointFinal)}, and should end at ${sayJoint(targetJoint!, ex.joint_final_min)} or more`);
         }
       }
       if (ex.joint_final_max !== undefined) {
@@ -4072,7 +4265,7 @@ export function createPhysicsSim(
           notes.push(`Expected joint final <= ${ex.joint_final_max}, but no joint measurement was available`);
         } else if (jointFinal > ex.joint_final_max) {
           passed = false;
-          notes.push(`The joint ended at ${jointFinal.toFixed(2)}, and should end at ${ex.joint_final_max} or less`);
+          notes.push(`The joint ended at ${sayJoint(targetJoint!, jointFinal)}, and should end at ${sayJoint(targetJoint!, ex.joint_final_max)} or less`);
         }
       }
       if (ex.observed_final_min !== undefined) {
@@ -4081,7 +4274,7 @@ export function createPhysicsSim(
           notes.push(`Expected observed joint final >= ${ex.observed_final_min}, but no observed joint was configured`);
         } else if (observedJointFinal < ex.observed_final_min) {
           passed = false;
-          notes.push(`The joint watched ended at ${observedJointFinal.toFixed(2)}, and should end at ${ex.observed_final_min} or more`);
+          notes.push(`The joint watched ended at ${sayJoint(observedJoint!, observedJointFinal)}, and should end at ${sayJoint(observedJoint!, ex.observed_final_min)} or more`);
         }
       }
       if (ex.observed_final_max !== undefined) {
@@ -4090,7 +4283,7 @@ export function createPhysicsSim(
           notes.push(`Expected observed joint final <= ${ex.observed_final_max}, but no observed joint was configured`);
         } else if (observedJointFinal > ex.observed_final_max) {
           passed = false;
-          notes.push(`The joint watched ended at ${observedJointFinal.toFixed(2)}, and should end at ${ex.observed_final_max} or less`);
+          notes.push(`The joint watched ended at ${sayJoint(observedJoint!, observedJointFinal)}, and should end at ${sayJoint(observedJoint!, ex.observed_final_max)} or less`);
         }
       }
       if (ex.max_contact_force_n !== undefined) {
@@ -4117,7 +4310,12 @@ export function createPhysicsSim(
       }
     }
 
-    if (scriptRuntime && (scriptRuntime.hadIntervention() || scriptRuntime.error)) {
+    let script: string | undefined;
+    if (scriptRuntime?.error) {
+      passed = false;
+      notes.push(`"${scene.script!.name}" failed: ${scriptRuntime.error}`);
+    }
+    if (scriptRuntime?.hadIntervention()) {
       const parts: string[] = [];
       if (scriptRuntime.peakScriptForceN > 0) parts.push(`peak force ${scriptRuntime.peakScriptForceN.toFixed(2)} N`);
       if (scriptRuntime.peakScriptTorqueNm > 0) parts.push(`peak torque ${scriptRuntime.peakScriptTorqueNm.toFixed(3)} N·m`);
@@ -4130,9 +4328,9 @@ export function createPhysicsSim(
         parts.push(`wind override [${scriptRuntime.windOverride.map((v) => v.toFixed(2)).join(", ")}] m/s`);
       }
       if (scriptRuntime.eqToggled.length > 0) parts.push(`equalities toggled: ${scriptRuntime.eqToggled.join(", ")}`);
+      if (scriptRuntime.stopsSet.length > 0) parts.push(`joint stops set: ${scriptRuntime.stopsSet.join(", ")}`);
       if (scriptRuntime.teleported) parts.push("qpos/qvel mutated directly");
-      if (scriptRuntime.error) parts.push(`script error: ${scriptRuntime.error}`);
-      notes.push(`Active script "${scene.script?.name ?? "sim.js"}" intervened during trial (${parts.join("; ")})`);
+      if (parts.length > 0) script = `Active script "${scene.script!.name}" intervened during trial (${parts.join("; ")})`;
     }
 
     const safeRound = (v: number, scale: number) => (Number.isFinite(v) ? Math.round(v * scale) / scale : 0);
@@ -4151,6 +4349,8 @@ export function createPhysicsSim(
       ...(tr.action === "spin" && !targetJoint ? { turns: safeRound(turned, 100) } : {}),
       ...(peakEffort > 0 ? { peakEffort: safeRound(peakEffort, 1000) } : {}),
       tippedOver,
+      toppled,
+      cameOff,
       fell,
       peakContactForceN: Number.isFinite(peakContactForceN) ? Math.round(peakContactForceN * 100) / 100 : 1e9,
       jointMin: jMin,
@@ -4168,6 +4368,7 @@ export function createPhysicsSim(
       totalProps,
       passed,
       notes,
+      ...(script ? { script } : {}),
     };
     // What was measured of an action that never began, or that the solver lost, is not how it went.
     const said = !poseResolved.found || bound.problems.length ? "It could not be done." : diverged ? "It could not be worked out." : sayResult(scene, tr, report);
@@ -4378,6 +4579,7 @@ export function createPhysicsSim(
         ...(scriptRuntime.gravityOverride ? { gravityOverride: scriptRuntime.gravityOverride } : {}),
         ...(scriptRuntime.windOverride ? { windOverride: scriptRuntime.windOverride } : {}),
         ...(scriptRuntime.eqToggled.length > 0 ? { eqToggled: scriptRuntime.eqToggled } : {}),
+        ...(scriptRuntime.stopsSet.length > 0 ? { stopsSet: scriptRuntime.stopsSet } : {}),
         teleported,
         diverged,
         ...(errMsg ? { error: errMsg } : {}),

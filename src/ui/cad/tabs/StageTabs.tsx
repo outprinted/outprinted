@@ -1,8 +1,9 @@
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, ShieldAlertIcon, SquarePenIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PlusIcon, ShieldAlertIcon, SquarePenIcon } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { MenuItem, Popover } from "@platform/ui/popover.tsx";
 import { cn } from "@platform/ui/utils.ts";
 import type { Ask } from "../../workbench/rail";
+import { OverflowEnds, useOverflow } from "./overflow";
 import { type Adding, type StageTab, type StageTabItem } from "./stageTab";
 import type { StudyIdea } from "./suggest";
 
@@ -15,29 +16,6 @@ const PILL = "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 white
 /** What the bar's + asks for besides the kinds' own tabs. */
 const SAFETY = { request: "safety", label: "A safety check", about: "What could hurt someone: heat, mains voltage, a load overhead, sharp edges. Advice, not a certification" };
 const ELSE = "Add to the tabs over this part: ";
-
-/** How far the bar is scrolled: whether more tabs are out of sight at either end. */
-function useOverflow() {
-  const row = useRef<HTMLDivElement>(null);
-  const [more, setMore] = useState({ left: false, right: false });
-  const look = () => {
-    const el = row.current;
-    if (!el) return;
-    const left = el.scrollLeft > 4;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
-    setMore((was) => (was.left === left && was.right === right ? was : { left, right }));
-  };
-  // Every time the bar is drawn: a tab more, or a name that says more, takes room without the row being resized.
-  useLayoutEffect(look);
-  useEffect(() => {
-    const el = row.current;
-    if (!el) return;
-    const seen = new ResizeObserver(look);
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, []);
-  return { row, more, look };
-}
 
 /**
  * The bar over the stage: what it is given over to, then what it could be
@@ -81,7 +59,7 @@ export function StageTabs({
   atWork?: ReactNode;
   boundary: HTMLElement | null;
 }) {
-  const { row, more, look } = useOverflow();
+  const { row, at, more, look } = useOverflow();
   const buttons = useRef(new Map<StageTab, HTMLButtonElement | null>());
   const coming = writing.filter((w) => !tabs.some((t) => t.id === w.id));
 
@@ -102,20 +80,10 @@ export function StageTabs({
     buttons.current.get(next)?.focus();
     onTab(next);
   };
-  const scroll = (by: 1 | -1) => row.current?.scrollBy({ left: by * row.current.clientWidth * 0.7, behavior: "smooth" });
-  const chevron = (way: 1 | -1) => (
-    <div className={cn("pointer-events-none absolute inset-y-0 flex w-12 items-center from-surface via-60% via-surface to-transparent", way > 0 ? "right-0 justify-end bg-linear-to-l" : "left-0 bg-linear-to-r")}>
-      {/* The arrow keys and a drag do the same: this is for the mouse, and for a finger to see there is more. */}
-      <button type="button" tabIndex={-1} aria-hidden onClick={() => scroll(way)} className="pointer-events-auto flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:text-foreground pointer-coarse:size-control">
-        {way > 0 ? <ChevronRightIcon className="size-4" /> : <ChevronLeftIcon className="size-4" />}
-      </button>
-    </div>
-  );
-
   return (
     <div data-testid="stage-tabs" className="flex h-11 shrink-0 items-center gap-1 border-border border-b bg-surface px-2 pointer-coarse:h-12 pointer-coarse:px-1">
       <div className="relative flex min-w-0 items-center self-stretch">
-        <div ref={row} onScroll={look} className="flex min-w-0 items-center gap-1 self-stretch overflow-x-auto px-0.5 [scrollbar-width:none]">
+        <div ref={at} onScroll={look} className="flex min-w-0 items-center gap-1 self-stretch overflow-x-auto px-0.5 [scrollbar-width:none]">
           <div role="tablist" aria-label="Stage" className="flex items-center gap-1" onKeyDown={press}>
             {tabs.map((t) => {
               const open = t.id === tab;
@@ -169,8 +137,7 @@ export function StageTabs({
               </button>
             ))}
         </div>
-        {more.left && chevron(-1)}
-        {more.right && chevron(1)}
+        <OverflowEnds row={row} more={more} fade="from-surface via-surface" />
       </div>
       {ask && (
         <Popover

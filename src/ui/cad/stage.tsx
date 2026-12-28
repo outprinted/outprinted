@@ -126,6 +126,10 @@ const NONE_HIDDEN: ReadonlySet<string> = new Set();
 /** No drawings shown: the toolbar's eye has them hidden on this page. */
 const NO_DRAWINGS: readonly Drawing[] = [];
 
+/** Faces are picked in the editor alone: on another tab none is selected, and a click picks none. */
+const NONE_SELECTED: readonly FaceGroup[] = [];
+const NO_PICK = () => {};
+
 /** How many pairs at their tightest the Fit map card shows a button for, so it stays small over the part. */
 const FIT_PAIRS = 3;
 
@@ -251,8 +255,10 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
 
   /** Faces the user has clicked; clicking one again removes it. */
   const [selected, setSelected] = useState<FaceGroup[]>([]);
-  const selectedIds = useMemo(() => selected.map((f) => f.faceId), [selected]);
-  const selectedNotes = useMemo(() => selected.map(selectedNote), [selected]);
+  /** The same while the editor is open. Another tab shows none selected, and what is asked there is of no face; back in the editor they are as they were. */
+  const pointedAt = editing ? selected : NONE_SELECTED;
+  const selectedIds = useMemo(() => pointedAt.map((f) => f.faceId), [pointedAt]);
+  const selectedNotes = useMemo(() => pointedAt.map(selectedNote), [pointedAt]);
   // Plain click selects one face (clicking it again deselects); Shift-click toggles it in the multi-selection.
   const toggleFace = (f: FaceGroup | null, extend: boolean) => {
     setPicks((n) => n + 1);
@@ -334,7 +340,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   const pointedSent = useRef(false);
   const inked = inkNow !== "";
   useEffect(() => {
-    const some = selected.length > 0 || inked;
+    const some = selectedNotes.length > 0 || inked;
     if (!sessionId || (!some && !pointedSent.current)) return;
     pointedSent.current = some;
     let cancelled = false;
@@ -531,7 +537,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
       mode === "measure");
 
   const chips: Chip[] = [
-    ...selected.map((f, i) => {
+    ...pointedAt.map((f, i) => {
       const said = faceLabel(selectedNotes[i]);
       return { key: `face-${f.faceId}`, className: "bg-select/15 text-select", label: said, words: said, title: said, remove: () => toggleFace(f, true) };
     }),
@@ -543,7 +549,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
   ];
 
   const trying = tab === "try" && !onStage;
-  const physics = usePhysics({ active: trying, sessionId, build: view?.build ?? null, viewport, ask });
+  const physics = usePhysics({ active: trying, sessionId, build: view?.build ?? null, viewport, ask, working: building || !!doing, own });
   const stressing = tab === "stress" && !onStage;
   const sim = useSimulation({ sessionId, build: view?.build, active: stressing, viewport, onAsk: (words) => ask({ words }) });
   const printedParts = useMemo(() => parts.filter((p) => p.kind === "printed"), [parts]);
@@ -635,7 +641,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
             sessionId={sessionId}
             mesh={mesh}
             motions={view?.motions}
-            onPick={toggleFace}
+            onPick={editing ? toggleFace : NO_PICK}
             selectedFaceIds={selectedIds}
             mode={mode}
             onMeasure={(picks, reading) => setMeasured({ picks, reading })}
@@ -1101,7 +1107,7 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
         {trying && <TryStage physics={physics} viewport={viewport} phone={phone} inside={inside} onInside={setInside} ask={(words) => ask({ words, send: true })} />}
       </div>
 
-      {trying && <TryPanel physics={physics} phone={phone} />}
+      {trying && <TryPanel physics={physics} phone={phone} refusal={refusal} own={own} />}
       {stressing && (
         <SimResultsPanel
           phone={phone}
@@ -1152,7 +1158,8 @@ export function useCadStage({ sessionId, view: shownView, shown, building, rende
       drawn: inkChanged && (drawn ?? NO_DRAWINGS).some((d) => d.by === "person"),
       asked: { faces: selectedNotes },
       clear: () => {
-        setSelected([]);
+        // What was not told of, on another tab, is still picked.
+        if (editing) setSelected([]);
         inkSent.current = inkNow;
       },
       keep: () => {

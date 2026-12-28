@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Spinner } from "@platform/ui/spinner.tsx";
 import { store, useStore } from "@platform/ui/store.ts";
 import { makingMesh } from "../mesh";
@@ -11,9 +11,12 @@ import { MakingDock } from "./MakingDock";
 import { MakingPanel } from "./MakingPanel";
 import { type Pictures, picturesOf } from "./pictures";
 import { makingPlan } from "./asked";
-import { type Play, playKey, playOf } from "./play";
+import { type Play, type Played as Made, playOf, playsOn } from "./play";
 
 const NO_PICTURES = store<Pictures>(new Map());
+
+/** What is played, and the document it is of. */
+type Played = Made & { sessionId: string };
 
 /** The Build it tab: how the part is made and put together, played on the stage and listed beside it. */
 export function MakingStage({ sessionId, build, phone, ticked, rev, ask, request, own, showPrint }: StageTabProps) {
@@ -21,16 +24,19 @@ export function MakingStage({ sessionId, build, phone, ticked, rev, ask, request
   const drawn = useQuery(makingMesh(sessionId, build));
   const plan = asked.data?.plan;
 
-  // A plan read again after a slice finishes updates only minutes, grams and before's weight total, so Play stays keyed on the structural plan and keeps going.
   const [play, setPlay] = useState<Play | null>(null);
-  const made = plan?.build === build ? plan : undefined;
-  const madeRef = useRef(made);
-  madeRef.current = made;
-  const key = useMemo(() => (made ? playKey(made) : undefined), [made]);
+  const mesh = drawn.data;
+  const now = useMemo((): Played | undefined => (plan?.build === build && mesh ? { sessionId, plan, mesh } : undefined), [sessionId, build, plan, mesh]);
+  // What is played stays as the next build is read, and after it where that is made the same: one that changed a study alone does not start the printer again.
+  const [kept, setKept] = useState<Played>();
   useEffect(() => {
-    const current = madeRef.current;
-    if (!key || !current || !drawn.data) return;
-    const next = playOf(current, drawn.data);
+    if (now) setKept((was) => (was?.sessionId === now.sessionId && playsOn(was, now) ? was : now));
+  }, [now]);
+  const played = kept?.sessionId === sessionId ? kept : undefined;
+  const made = now?.plan ?? played?.plan;
+  useEffect(() => {
+    if (!played) return;
+    const next = playOf(played.plan, played.mesh);
     setPlay(next);
     if (import.meta.env.DEV) (window as { __making?: Play }).__making = next;
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) next.play(true);
@@ -39,7 +45,7 @@ export function MakingStage({ sessionId, build, phone, ticked, rev, ask, request
       setPlay((was) => (was === next ? null : was));
       next.dispose();
     };
-  }, [key, drawn.data]);
+  }, [played]);
 
   const [pictures, setPictures] = useState(NO_PICTURES);
   useEffect(() => {
@@ -60,8 +66,8 @@ export function MakingStage({ sessionId, build, phone, ticked, rev, ask, request
   const ticks = useTicks(sessionId, ticked, rev);
   const shown = useStore(pictures);
 
-  if (!play || !made) {
-    const failed = asked.error ?? drawn.error;
+  const failed = asked.error ?? drawn.error;
+  if (!play || !made || (failed && !now)) {
     return (
       <TabPanel label="Build it" phone={phone}>
         <p role="status" className="flex items-center gap-2 p-4 text-muted-foreground">

@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { ArrowDownToLineIcon, ArrowUpToLineIcon, CoinsIcon, HandIcon, Loader2Icon, MousePointer2Icon, PauseIcon, PlayIcon, RotateCcwIcon, ScanEyeIcon, SnailIcon, ViewIcon } from "lucide-react";
 import { Button } from "@platform/ui/button.tsx";
 import { cn } from "@platform/ui/utils.ts";
@@ -7,6 +7,7 @@ import { sayNumber, sayReading, sliderOf } from "../../../cad/physics/actions";
 import { DRAG, type GrabMode } from "../../../cad/physics/sim";
 import type { DeclaredTrial, Vec3 } from "../../../cad/physics/types";
 import { ChangeButton, Dock, SoundButton } from "../tabs/Dock";
+import { OverflowEnds, useOverflow } from "../tabs/overflow";
 import type { ViewportHandle } from "../Viewport";
 import type { Place } from "../Handles";
 import { type Mark, type Placed, placeMarks, type Rect, round } from "./marks";
@@ -50,7 +51,8 @@ export function TryStage(props: Props) {
       {/* Readouts flex and wrap inside the remaining width so stage toolbar buttons always stay visible. */}
       <div className="absolute inset-x-3 top-3 flex items-start justify-between gap-2">
         <div className={cn("flex min-w-0 flex-1", phone ? "justify-start" : "justify-center")}>
-          <Numbers live={physics.live} phone={phone} />
+          {/* While another build loads, the last numbers are of a part that is no longer on the stage. */}
+          {scene && !loading && <Numbers live={physics.live} phone={phone} />}
         </div>
         <div data-covers className={cn("pointer-events-auto flex shrink-0 items-center gap-0.5 p-1", CARD)}>
         <Button size="sm" variant={inside ? "active" : "ghost"} aria-pressed={inside} aria-label="See inside" title="See inside the part" onClick={() => onInside(!inside)}>
@@ -254,26 +256,11 @@ function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; as
   const { scene, loading, error, playing, slow, doing, open, grabbing, held } = physics;
   const off = !scene || loading;
   const set = scene?.trials.find((t) => t.id === open);
-  const row = useRef<HTMLDivElement>(null);
-  const [more, setMore] = useState(false);
+  const { row, at, more, look } = useOverflow();
   // What is playing is brought into sight where the actions scroll.
   useEffect(() => {
     row.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   }, [doing]);
-  useEffect(() => {
-    const el = row.current;
-    if (!el) return;
-    const see = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
-    see();
-    el.addEventListener("scroll", see, { passive: true });
-    const seen = new ResizeObserver(see);
-    seen.observe(el);
-    return () => {
-      el.removeEventListener("scroll", see);
-      seen.disconnect();
-    };
-  }, [scene]);
-
   if (off && !error)
     return (
       <Dock className="px-4">
@@ -285,15 +272,19 @@ function TryDock({ physics, phone, ask }: { physics: Physics; phone: boolean; as
     );
 
   const actions = !!scene?.trials.length && (
-    <div ref={row} role="group" aria-label="Actions" className={cn("flex min-w-0 gap-0.5 overflow-x-auto rounded-lg bg-surface-2 p-0.5 [scrollbar-width:none]", more && "[mask-image:linear-gradient(to_right,black_85%,transparent)]")}>
+    <div className="relative flex min-w-0 overflow-hidden rounded-lg bg-surface-2">
+    <div ref={at} onScroll={look} role="group" aria-label="Actions" className="flex min-w-0 gap-0.5 overflow-x-auto p-0.5 [scrollbar-width:none]">
       {scene.trials.map((t) => {
         const on = doing === t.id || (!doing && open === t.id);
         return (
-          <Button key={t.id} size="sm" variant="ghost" aria-pressed={on} disabled={off} onClick={() => physics.act(t)} className={cn("relative text-body", on ? "bg-border-strong text-foreground hover:bg-border-strong" : "text-foreground/85")}>
+          // Brought into sight clear of the arrows at the ends (OverflowEnds), which lie over the row.
+          <Button key={t.id} size="sm" variant="ghost" aria-pressed={on} disabled={off} onClick={() => physics.act(t)} className={cn("relative scroll-mx-12 text-body", on ? "bg-border-strong text-foreground hover:bg-border-strong" : "text-foreground/85")}>
             {t.name}
           </Button>
         );
       })}
+    </div>
+    <OverflowEnds row={row} more={more} fade="from-surface-2 via-surface-2" />
     </div>
   );
   return (

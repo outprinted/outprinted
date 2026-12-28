@@ -205,15 +205,43 @@ const BARE = { turn: 24, rise: 30 };
 const MIN_ELEVATION = 0.08;
 const MIN_EYE_Z = 8;
 
-/** Structural key for what `playOf` consumes: omits live slice figures (`minutes`, `grams`, and `before` text) so a finished slice keeps playback going. */
-export const playKey = (plan: MakingPlan): string =>
+/** What a play is made of. */
+export interface Played {
+  plan: MakingPlan;
+  mesh: BuildMesh;
+}
+
+/** What of a plan `playOf` plays: not which build it is of, nor the figures a finished slice brings (`minutes`, `grams`, and `before` text). */
+const playKey = (plan: MakingPlan): string =>
   JSON.stringify([
-    plan.build,
     plan.pieces,
     plan.groups.map(({ minutes: _minutes, grams: _grams, ...group }) => group),
     plan.steps,
     plan.before.length > 0,
+    plan.flexible ?? null,
+    plan.host ?? null,
   ]);
+
+const sameNumbers = (a: ArrayLike<number> | undefined, b: ArrayLike<number> | undefined): boolean => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+/** Whether two builds' meshes are drawn the same: the same triangles of the same solids, in the same colors and finishes. */
+function sameMesh(a: BuildMesh, b: BuildMesh): boolean {
+  if (a === b) return true;
+  const drawnAs = ({ groups, looks }: BuildMesh) => JSON.stringify([groups.map((g) => [g.start, g.count, g.body, g.color]), looks ?? []]);
+  return (
+    ["position", "color"].every((name) => sameNumbers(a.geometry.getAttribute(name)?.array, b.geometry.getAttribute(name)?.array)) &&
+    sameNumbers(a.geometry.index?.array, b.geometry.index?.array) &&
+    drawnAs(a) === drawnAs(b)
+  );
+}
+
+/** Whether what plays `was` plays `now` as well, and need not start again. */
+export const playsOn = (was: Played, now: Played): boolean => playKey(was.plan) === playKey(now.plan) && sameMesh(was.mesh, now.mesh);
 
 export function playOf(plan: MakingPlan, mesh: BuildMesh): Play {
   const scene = new THREE.Scene();

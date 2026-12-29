@@ -22,6 +22,7 @@ import { warmRun } from "./warm";
 const DAEMON = String.raw`const fs = require("node:fs");
 const net = require("node:net");
 const log = process.argv[1];
+const readyMs = Number(process.argv[2] || 0);
 const note = (what) => log && fs.appendFileSync(log, JSON.stringify(what) + "\n");
 const frame = (head) => {
   const text = Buffer.from(JSON.stringify(head));
@@ -58,7 +59,7 @@ process.stdin.on("data", function started(piece) {
       if (held.length < 4 + n + size) break;
       const body = held.subarray(4 + n, 4 + n + size);
       held = held.subarray(4 + n + size);
-      if (head.zygote === true) process.stdout.write(JSON.stringify({ ready: 1 }) + "\n");
+      if (head.zygote === true) setTimeout(() => process.stdout.write(JSON.stringify({ ready: 1 }) + "\n"), readyMs);
       else if (head.fork !== undefined) {
         const [request] = JSON.parse(body.subarray(4, 4 + body.readUInt32BE(0)).toString());
         const { size: _, ...told } = head;
@@ -191,5 +192,34 @@ describe.skipIf(process.platform === "win32")("a build on the warm daemon", () =
     expect((await build({ sources: 2 }, AbortSignal.abort())).end).toBe("stopped");
     expect((await build({ sources: 1 })).end).toBe("exited");
     expect(readFileSync(log, "utf8").match(/"daemon"/g)).toHaveLength(1);
+  });
+
+  it("gives the first daemon of its process the first-start budget, and a later one the shorter", { timeout: 30_000 }, async () => {
+    // In a process of its own: the daemons of the tests before this one have said they are ready here already.
+    const script = `globalThis.__APP_ENGINE__ = ${JSON.stringify(engineCode())};
+const { mkdtempSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { startEngine } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "engine.ts")).href)});
+const { warmRun } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "warm.ts")).href)});
+const engine = startEngine(${JSON.stringify(ROOT)}, {}, { power: ${JSON.stringify(join(dir, "power"))} });
+await engine;
+// Each daemon takes 300 ms to say it is ready: within the first-start budget, past the one after it.
+const run = (init) => warmRun(engine, { bin: process.execPath, args: ["-e", ${JSON.stringify(DAEMON)}, "", "300"], init, run: mkdtempSync(join(tmpdir(), "warm-test-")), request: { ms: 0 }, timeout: 20_000, maxOutput: 1e6, maxWritten: 1e6, now: true, startTimeouts: { firstStartMs: 2000, startMs: 100 } });
+const first = await run({ n: 1 });
+const second = await run({ n: 2 });
+console.log(JSON.stringify({ first: { end: first.end, error: first.error }, second: { end: second.end, error: second.error } }));
+(await engine).end();`;
+    const child = spawn(process.execPath, ["--import", new URL("../../../scripts/import-hooks.ts", import.meta.url).href, "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout!.setEncoding("utf8").on("data", (piece: string) => {
+      out += piece;
+    });
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    expect(code).toBe(0);
+    expect(JSON.parse(out.trim().split("\n").at(-1) ?? "")).toEqual({
+      first: { end: "exited" },
+      second: { end: "failed", error: expect.stringContaining("did not become ready within 0.1 s") },
+    });
   });
 });

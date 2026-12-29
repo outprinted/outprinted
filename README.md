@@ -9,6 +9,9 @@
 
 <h1 align="center">From a sentence to a part that fits</h1>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-outprinted-outprinted-4c15b08a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-outprinted-outprinted-4c15b08a)
+
+
 <p align="center">Open-source, local alternative to <a href="https://outprinted.com/compare/claude-3d-builds">Claude 3D Builds</a> — parametric CAD, simulation and 3D printing, written by your coding agent.<br>
 <a href="#install">Install</a> · <a href="https://outprinted.com/#download">Desktop app</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="https://outprinted.com/kits">Kits</a> · <a href="docs/install.md">Guide</a></p>
 

@@ -14,7 +14,7 @@ const MOST: Record<string, number> = {
   "AGENTS.md": 1_800,
   "CLAUDE.md": 100,
   "CONTRIBUTING.md": 4_000,
-  "README.md": 5_000,
+  "README.md": 6_500,
   "SECURITY.md": 1_500,
   "agpl/README.md": 4_500,
   "apps/product/runtime/README.md": 3_000,

@@ -105,14 +105,16 @@ describe("release.ts", () => {
     const dir = makeRepo("0.2.2");
     write(dir, "plugin/.agent/plugin.json", `${JSON.stringify({ name: "app", version: "0.2.2" })}\n`);
     write(dir, "plugin/mcp.json", `${JSON.stringify({ command: "npx", args: ["-y", "app@0.2.2", "mcp"], needs: "tool@0.2.20" })}\n`);
+    write(dir, "gemini-extension.json", `${JSON.stringify({ name: "app", version: "0.2.2", mcpServers: { app: { command: "npx", args: ["-y", "app@0.2.2", "mcp", "--plugin"] } } })}\n`);
     git(dir, "add", ".");
     const versions = () => {
-      const read = (path: string) => JSON.parse(readFileSync(join(dir, path), "utf8")) as { version?: string; args?: string[]; needs?: string };
+      const read = (path: string) => JSON.parse(readFileSync(join(dir, path), "utf8")) as { version?: string; args?: string[]; needs?: string; mcpServers?: { app?: { args?: string[] } } };
       const { args, needs } = read("plugin/mcp.json");
-      return [read("apps/product/desktop/package.json").version, read("plugin/.agent/plugin.json").version, args![1], needs];
+      const gemini = read("gemini-extension.json");
+      return [read("apps/product/desktop/package.json").version, read("plugin/.agent/plugin.json").version, args![1], needs, gemini.version, gemini.mcpServers?.app?.args?.[1]];
     };
     release(dir, "set-version", "2026.12.1");
-    expect(versions()).toEqual(["2026.12.1", "2026.12.1", "app@2026.12.1", "tool@0.2.20"]);
+    expect(versions()).toEqual(["2026.12.1", "2026.12.1", "app@2026.12.1", "tool@0.2.20", "2026.12.1", "app@2026.12.1"]);
   });
 
   it("releases for a word changed in the plugin, which agents take with a new version alone, and not for the list it is on", () => {

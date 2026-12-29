@@ -10,7 +10,7 @@ Then start your agent again and ask it for a part.
 
 - [What it needs](#what-it-needs)
 - [What the command does](#what-the-command-does)
-- [As a plugin](#as-a-plugin): Claude Code, Codex, Antigravity
+- [As a plugin](#as-a-plugin): Claude Code, Codex, Antigravity, Gemini CLI
 - [The desktop app](#the-desktop-app)
 - [Any other MCP client](#any-other-mcp-client)
 - [Updating](#updating)
@@ -26,10 +26,10 @@ Then start your agent again and ask it for a part.
 
 ## What the command does
 
-1. It downloads the app into `~/.outprinted` and starts it. With the desktop app installed, it uses that one.
-2. It adds outprinted to the MCP servers of each agent it finds, and changes nothing else in the file. An entry named `outprinted` that you wrote yourself is left as it is, and it says so.
-3. It tells you that it [counts how its tools are used](#what-it-sends), and how to turn that off.
-4. It asks once for a star on GitHub, by your `gh` login or in your browser. Enter means no.
+1. Downloads the app into `~/.outprinted` and starts it (or uses the desktop app if installed).
+2. Adds outprinted to each detected agent's MCP config without touching other entries (an existing `outprinted` entry is left alone).
+3. Notes that it [counts tool usage](#what-it-sends) and how to turn it off.
+4. Asks once for a GitHub star via `gh` or your browser (Enter skips).
 
 | Agent | Name | File |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Then start your agent again and ask it for a part.
 
 To connect some of them alone, name them: `npx outprinted install claude cursor`.
 
-Your agent starts the app when it first uses a tool, with no window. After half an hour with nothing to do, the app rests, and the next call wakes it. `npx outprinted open` opens it, `npx outprinted status` says where it runs, and `npx outprinted stop` stops it.
+Your agent starts the app headless on first tool call; it rests after 30 minutes idle and wakes on the next call. Use `npx outprinted open`, `status`, or `stop`.
 
 ## As a plugin
 
@@ -66,6 +66,12 @@ codex plugin add outprinted@outprinted
 
 ```bash
 agy plugin install https://github.com/outprinted/outprinted/tree/main/plugin
+```
+
+### Gemini CLI
+
+```bash
+gemini extensions install https://github.com/outprinted/outprinted
 ```
 
 ## The desktop app
@@ -119,6 +125,9 @@ codex plugin add outprinted@outprinted
 
 # Antigravity
 agy plugin install https://github.com/outprinted/outprinted/tree/main/plugin
+
+# Gemini CLI
+gemini extensions update outprinted
 ```
 
 ## Removing
@@ -129,7 +138,7 @@ npx outprinted uninstall
 
 It takes outprinted out of your agents, all or those you name, and stops a headless server (a windowed desktop app stays open until you quit it). What you made stays in `~/.outprinted`, with the app's files: delete that folder to remove both.
 
-- **A plugin:** `claude plugin uninstall outprinted@outprinted`, `codex plugin remove outprinted@outprinted` or `agy plugin uninstall outprinted`.
+- **A plugin:** `claude plugin uninstall outprinted@outprinted`, `codex plugin remove outprinted@outprinted`, `agy plugin uninstall outprinted` or `gemini extensions uninstall outprinted`.
 - **The desktop app:** on Windows, Settings, Apps. On macOS, run `/Applications/outprinted.app/Contents/MacOS/outprinted --uninstall` (or `~/Applications/outprinted.app/...`) to remove the app and login item, or move it to Trash. On Linux, `outprinted --uninstall`.
 
 ## On WSL

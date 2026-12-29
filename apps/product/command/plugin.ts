@@ -10,8 +10,9 @@ import { brand, homepage, icon, KEYWORDS, license, repo } from "./listed.ts";
 /**
  * The app as a plugin of the person's coding agent, which installs it from
  * this repository: `.claude-plugin/marketplace.json` lists it, for Claude
- * Code and for Codex, and `plugin/` holds it, the files each agent reads side
- * by side. All have the agent run the app's command, at one version.
+ * Code and for Codex, `gemini-extension.json` exposes it to Gemini CLI, and
+ * `plugin/` holds it, the files each agent reads side by side. All have the
+ * agent run the app's command, at one version.
  *
  * `pnpm write:plugin` writes them from the brand. A release sets the version
  * in them, as it is what has an agent take the plugin's new files. The skill
@@ -75,6 +76,7 @@ export function pluginFiles(version: string): Readonly<Record<string, object>> {
     "plugin/codex.mcp.json": servers({ startup_timeout_sec: START_S, tool_timeout_sec: CALL_S }),
     "plugin/.antigravity-plugin/plugin.json": { ...manifest, displayName: name, logo: ICON, suggestedPrompts: ASKED },
     "plugin/mcp_config.json": servers({ timeoutSeconds: CALL_S }),
+    "gemini-extension.json": { name: id, version, description: DESCRIPTION, ...servers({ timeout: CALL_S * 1000 }) },
   };
 }
 

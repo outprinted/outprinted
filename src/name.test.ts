@@ -24,8 +24,8 @@ const NAMED = new RegExp([brand.name, brand.id, brand.domain].filter((w): w is s
 /** Prose: the Markdown documents, GitHub issue forms, and any top-level HTML plan pages. */
 const prose = (f: string) => extname(f) === ".md" || /^\.github\/ISSUE_TEMPLATE\/.+\.yml$/.test(f) || /^[^/]+\.html$/.test(f);
 
-/** The plugin (apps/product/command/plugin.ts) and the marketplace that lists it. */
-const plugin = (f: string) => /^(?:plugin|\.claude-plugin)\//.test(f);
+/** The plugin (apps/product/command/plugin.ts), the marketplace that lists it, and the root Gemini CLI extension manifest. */
+const plugin = (f: string) => /^(?:plugin|\.claude-plugin)\//.test(f) || f === "gemini-extension.json";
 
 /** A file's code as the test reads it: none for the brand, prose, or a file of no text. */
 const said = (f: string): string => (f === BRAND || prose(f) ? "" : codeOf(f, textOf(f) ?? ""));

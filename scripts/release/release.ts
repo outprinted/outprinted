@@ -127,7 +127,7 @@ function setVersion(root: string, version: string): void {
   if (updated === raw) throw new Error(`could not update "version" in ${pkgPath}`);
   writeFileSync(pkgPath, updated, "utf8");
   // The plugin's files, whose command is the one of their version (apps/product/command/plugin.ts).
-  for (const path of git(root, ["ls-files", "plugin/*.json"])) {
+  for (const path of git(root, ["ls-files", "plugin/*.json", "gemini-extension.json"])) {
     const at = join(root, path);
     writeFileSync(at, readFileSync(at, "utf8").replaceAll(`${pkg.version}"`, `${version}"`), "utf8");
   }

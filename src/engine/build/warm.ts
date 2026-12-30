@@ -18,9 +18,9 @@ import { childEnd, type Engine, KEPT_SAID, readSaid, SAID } from "./engine";
 
 /** The job the daemon forks the children of. */
 const JOB = "build123d";
-export const START_TIME = 120_000;
+const START_TIME = 120_000;
 /** Leaves headroom under the sidecar's FIRST_START_MS (which begins earlier, at server spawn) so a hung first daemon still reports its timeout reason before the sidecar gives up. */
-export const FIRST_START_BUDGET_MS = FIRST_START_MS - 60_000;
+const FIRST_START_BUDGET_MS = FIRST_START_MS - 60_000;
 /** Which runtime executables have already answered ready in this process: a fresh runtime's libraries are scanned by macOS once. */
 const readyIn = perProcess("warmReadyIn", () => new Set<string>());
 

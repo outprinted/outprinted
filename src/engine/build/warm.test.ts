@@ -10,7 +10,7 @@ import { engineCode } from "../../shared/built";
 import { ROOT } from "../../shared/env";
 import { Lift } from "./ahead";
 import { type Engine, startEngine } from "./engine";
-import { FIRST_START_BUDGET_MS, START_TIME, warmRun } from "./warm";
+import { warmRun } from "./warm";
 
 /**
  * A daemon standing in for build123d/warm.py: the engine's zygote for its
@@ -196,10 +196,6 @@ describe.skipIf(process.platform === "win32")("a build on the warm daemon", () =
   });
 
   it("gives the first daemon of its process a first-start budget shorter than the sidecar's, preserves it across failed starts, and uses the shorter budget after ready", { timeout: 30_000 }, async () => {
-    // Defaults stay ordered so a hung first daemon reports its timeout before the sidecar gives up.
-    expect(FIRST_START_BUDGET_MS).toBeGreaterThan(START_TIME);
-    expect(FIRST_START_BUDGET_MS).toBeLessThan(FIRST_START_MS);
-
     // In a process of its own: the daemons of the tests before this one have said they are ready here already.
     const script = `globalThis.__APP_ENGINE__ = ${JSON.stringify(engineCode())};
 const { mkdtempSync } = await import("node:fs");
@@ -207,22 +203,32 @@ const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { startEngine } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "engine.ts")).href)});
 const { warmRun } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "warm.ts")).href)});
+// Capture the real default ready budgets passed to setTimeout without exporting test-only constants.
+const defaultBudgets = [];
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = ((fn, ms, ...rest) => {
+  if (typeof ms === "number" && ms >= 60_000) defaultBudgets.push(ms);
+  return realSetTimeout(fn, ms, ...rest);
+});
 const engine = startEngine(${JSON.stringify(ROOT)}, {}, { power: ${JSON.stringify(join(dir, "power"))} });
 // Keep the event loop alive while awaiting an unreffed daemon's close event (just as a running server does).
 const keep = setInterval(() => {}, 1000);
 try {
   await engine;
-  const run = (args, init) => warmRun(engine, { bin: process.execPath, args, init, run: mkdtempSync(join(tmpdir(), "warm-test-")), request: { ms: 0 }, timeout: 20_000, maxOutput: 1e6, maxWritten: 1e6, now: true, startTimeouts: { firstStartMs: 10_000, startMs: 100 } });
-  // 1. A failed first start does not consume the first-start budget.
+  const run = (args, init, startTimeouts) => warmRun(engine, { bin: process.execPath, args, init, run: mkdtempSync(join(tmpdir(), "warm-test-")), request: { ms: 0 }, timeout: 20_000, maxOutput: 1e6, maxWritten: 1e6, now: true, startTimeouts });
+  // 1. A failed first start uses the default first-start budget and does not consume it.
   const failedFirst = await run(["-e", "process.exit(1)"], { n: 0 });
-  // 2. The retry still gets the first-start budget (300 ms ready delay fits 10 s, exceeds 100 ms).
-  const retried = await run(["-e", ${JSON.stringify(DAEMON)}, "", "300"], { n: 1 });
-  // 3. After one daemon answers ready, a later replacement gets the shorter startMs budget.
-  const later = await run(["-e", ${JSON.stringify(DAEMON)}, "", "300"], { n: 2 });
+  // 2. The retry still gets the default first-start budget and succeeds.
+  const retried = await run(["-e", ${JSON.stringify(DAEMON)}, "", "50"], { n: 1 });
+  // 3. After one daemon answers ready, a later replacement uses the shorter default budget and enforces startMs.
+  const afterReady = await run(["-e", ${JSON.stringify(DAEMON)}, "", "50"], { n: 2 });
+  const timedOut = await run(["-e", ${JSON.stringify(DAEMON)}, "", "300"], { n: 3 }, { firstStartMs: 10_000, startMs: 100 });
   console.log(JSON.stringify({
+    defaultBudgets,
     failedFirst: { end: failedFirst.end, error: failedFirst.error },
     retried: { end: retried.end, error: retried.error },
-    later: { end: later.end, error: later.error },
+    afterReady: { end: afterReady.end, error: afterReady.error },
+    timedOut: { end: timedOut.end, error: timedOut.error },
   }));
   (await engine).end();
 } finally {
@@ -243,10 +249,20 @@ try {
       clearTimeout(kill);
     }
     expect(code).toBe(0);
-    expect(JSON.parse(out.trim().split("\n").at(-1) ?? "")).toEqual({
-      failedFirst: { end: "failed", error: expect.stringContaining("kept running for builds ended") },
-      retried: { end: "exited" },
-      later: { end: "failed", error: expect.stringContaining("did not become ready within 0.1 s") },
-    });
+    const parsed = JSON.parse(out.trim().split("\n").at(-1) ?? "") as {
+      defaultBudgets: number[];
+      failedFirst: { end: string; error?: string };
+      retried: { end: string; error?: string };
+      afterReady: { end: string; error?: string };
+      timedOut: { end: string; error?: string };
+    };
+    expect(parsed.defaultBudgets).toHaveLength(3);
+    expect(parsed.defaultBudgets[0]).toBe(parsed.defaultBudgets[1]);
+    expect(parsed.defaultBudgets[0]).toBeLessThan(FIRST_START_MS);
+    expect(parsed.defaultBudgets[0]).toBeGreaterThan(parsed.defaultBudgets[2]!);
+    expect(parsed.failedFirst).toEqual({ end: "failed", error: expect.stringContaining("kept running for builds ended") });
+    expect(parsed.retried).toEqual({ end: "exited" });
+    expect(parsed.afterReady).toEqual({ end: "exited" });
+    expect(parsed.timedOut).toEqual({ end: "failed", error: expect.stringContaining("did not become ready within 0.1 s") });
   });
 });

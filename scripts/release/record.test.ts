@@ -57,6 +57,7 @@ beforeEach(() => {
   write(person, "apps/product/brand.json", JSON.stringify({ id: "app" }));
   write(person, "apps/product/desktop/package.json", `${JSON.stringify({ name: "desktop", version: "0.1.8" }, null, 2)}\n`);
   write(person, "plugin/mcp.json", `${JSON.stringify({ args: ["app@0.1.8"] })}\n`);
+  write(person, "gemini-extension.json", `${JSON.stringify({ version: "0.1.8", args: ["app@0.1.8"] })}\n`);
   git(person, "add", ".");
   git(person, "commit", "--quiet", "-m", "Release 0.1.8");
   git(person, "push", "--quiet", "origin", "HEAD:main");
@@ -73,6 +74,7 @@ describe("a release recorded", () => {
     expect(git(person, "rev-parse", "origin/main")).toBe(git(person, "rev-parse", "v0.1.9^{commit}"));
     expect(versionOn("origin/main")).toBe("0.1.9");
     expect(git(person, "show", "origin/main:plugin/mcp.json")).toContain("app@0.1.9");
+    expect(git(person, "show", "origin/main:gemini-extension.json")).toContain("app@0.1.9");
   });
 
   it("goes on top of what landed since, which stays to be released", () => {

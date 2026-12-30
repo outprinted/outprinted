@@ -21,7 +21,7 @@ Then start your agent again and ask it for a part.
 ## What it needs
 
 - [Node.js](https://nodejs.org) 22.18 or newer, for the command and the plugins. The desktop app needs none.
-- Windows 10 or 11 (x64), a Mac with Apple silicon and macOS 12 or later, or Linux (x64, glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39 and later; minimal Linux installs also need OrcaSlicer's system libraries — `libgl1`, `libegl1`, `libgtk-3-0t64`, `libsm6`, `libice6`, `libwayland-client0`, `libwayland-egl1`, `libwayland-cursor0`, `libunwind8`, `libdw1t64`, `libbsd0` — and GTK3 for the desktop window).
+- Windows 10 or 11 (x64), macOS 12+ (Apple silicon), or Linux (x64, glibc 2.38+: Ubuntu 24.04, Debian 13, Fedora 39+; minimal installs also need OrcaSlicer's system libraries — `libgl1`, `libegl1`, `libgtk-3-0t64`, `libsm6`, `libice6`, `libwayland-client0`, `libwayland-egl1`, `libwayland-cursor0`, `libunwind8`, `libdw1t64`, `libbsd0` — and GTK3 for the window).
 - A download of 250 to 450 MB, once, and about 1.5 GB of disk.
 
 ## What the command does
@@ -76,11 +76,14 @@ gemini extensions install https://github.com/outprinted/outprinted
 
 ## The desktop app
 
-It has a window, and a chat of its own that runs on Claude Code, Codex, opencode or Antigravity (Cursor connects over MCP). Download it at [outprinted.com/#download](https://outprinted.com/#download), or install it from a terminal:
+Windowed app with chat for Claude Code, Codex, opencode or Antigravity (Cursor connects over MCP). Download at [outprinted.com/#download](https://outprinted.com/#download) or install from a terminal:
 
 ```bash
 # macOS and Linux
 curl -fsSL https://outprinted.com/install.sh | sh
+
+# macOS (Homebrew)
+brew install --cask outprinted/tap/outprinted
 ```
 
 ```powershell

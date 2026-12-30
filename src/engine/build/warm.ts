@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { FIRST_START_MS } from "@platform/desktop/sidecar.ts";
 import { perProcess } from "@platform/shared/process.ts";
 import type { Lift } from "./ahead";
 import { type Ran, type Started, startDirect } from "./direct";
@@ -18,6 +19,8 @@ import { childEnd, type Engine, KEPT_SAID, readSaid, SAID } from "./engine";
 /** The job the daemon forks the children of. */
 const JOB = "build123d";
 const START_TIME = 120_000;
+/** Whether a daemon of the job has said it is ready in this process: the first is given the desktop's first-start budget (sidecar FIRST_START_MS), as a fresh runtime's libraries are scanned by macOS once. */
+const readyIn = perProcess("warmReadyIn", () => new Set<string>());
 
 export interface WarmJob {
   bin: string;
@@ -34,6 +37,8 @@ export interface WarmJob {
   signal?: AbortSignal;
   /** An idle build an ask may come to wait on once it began: while one waits it is asked (ahead.ts Lift). */
   lift?: Lift;
+  /** How long its daemon has to say it is ready, ms: firstStartMs while none of the job has in this process, startMs after one has (defaults FIRST_START_MS, START_TIME). */
+  startTimeouts?: { firstStartMs?: number; startMs?: number };
 }
 
 interface Daemon {
@@ -57,8 +62,9 @@ function retire(daemon: Daemon): void {
   if (!daemon.running) daemon.started.end();
 }
 
-function start(engine: Engine, bin: string, args: string[], init: Record<string, unknown>, key: string): Daemon {
+function start(engine: Engine, bin: string, args: string[], init: Record<string, unknown>, key: string, timeouts?: WarmJob["startTimeouts"]): Daemon {
   const started = startDirect(bin, args);
+  const budget = readyIn.has(JOB) ? (timeouts?.startMs ?? START_TIME) : (timeouts?.firstStartMs ?? FIRST_START_MS);
   let readyNow!: (why: string | null) => void;
   const ready = new Promise<string | null>((resolve) => {
     readyNow = resolve;
@@ -70,9 +76,9 @@ function start(engine: Engine, bin: string, args: string[], init: Record<string,
     said = (said + piece).slice(-KEPT_SAID);
   });
   const late = setTimeout(() => {
-    readyNow(`${bin} did not become ready within ${START_TIME / 1000} s`);
+    readyNow(`${bin} did not become ready within ${budget / 1000} s`);
     started.end();
-  }, START_TIME);
+  }, budget);
   late.unref();
   const lines = createInterface({ input: started.stdout });
   lines.on("line", (line) => {
@@ -82,6 +88,7 @@ function start(engine: Engine, bin: string, args: string[], init: Record<string,
       return;
     }
     clearTimeout(late);
+    readyIn.add(JOB);
     readyNow(null);
   });
   void started.exited.then(() => {
@@ -96,12 +103,12 @@ function start(engine: Engine, bin: string, args: string[], init: Record<string,
 }
 
 /** The engine's daemon for this program and its init; one for others is ended once its builds end, as this one takes its place. */
-function daemonFor(engine: Engine, bin: string, args: string[], init: Record<string, unknown>): Daemon {
+function daemonFor(engine: Engine, bin: string, args: string[], init: Record<string, unknown>, timeouts?: WarmJob["startTimeouts"]): Daemon {
   const key = JSON.stringify([bin, args, init]);
   const known = daemons.get(engine);
   if (known?.key === key) return known;
   if (known) retire(known);
-  return start(engine, bin, args, init, key);
+  return start(engine, bin, args, init, key, timeouts);
 }
 
 /** Start the engine's warm daemon without waiting on it or keeping this process alive. */
@@ -152,12 +159,12 @@ export async function warmRun(engine: Promise<Engine>, job: WarmJob): Promise<Ra
   const stopped = () => ran({ end: "stopped", code: null, error: "The operation was aborted" });
   // Before a daemon is started for it, or another's ended.
   if (job.signal?.aborted) return stopped();
-  let daemon = daemonFor(here, job.bin, job.args, job.init);
+  let daemon = daemonFor(here, job.bin, job.args, job.init, job.startTimeouts);
   let why = await readyFor(daemon, !job.idle, job.signal);
   // One another took the place of as it readied, which ends it unless builds run in it, is waited for no longer: the
   // one in its place is, as it is, not one started again for this build, which would take that one's place in turn.
   while (daemon.retired && why !== "stopped") {
-    daemon = daemons.get(here) ?? daemonFor(here, job.bin, job.args, job.init);
+    daemon = daemons.get(here) ?? daemonFor(here, job.bin, job.args, job.init, job.startTimeouts);
     why = await readyFor(daemon, !job.idle, job.signal);
   }
   if (why === "stopped") return stopped();

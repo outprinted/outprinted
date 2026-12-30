@@ -16,7 +16,7 @@
 npx outprinted install
 ```
 
-<p align="center"><a href="#install">Install</a> · <a href="https://outprinted.com/#download">Desktop app</a> · <a href="https://outprinted.com/fit">Live customizer</a> · <a href="https://outprinted.com/how-it-works">How it works</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="https://outprinted.com/kits">Kits</a> · <a href="docs/install.md">Guide</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="https://outprinted.com/fit">Try in browser</a> · <a href="https://outprinted.com/p/wZdaMyydLP">Live iris</a> · <a href="https://outprinted.com/how-it-works">How it works</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="docs/install.md">Guide</a></p>
 
 <p align="center">
   <img src="docs/demo-hero.webp" width="100%" alt="14-second walkthrough: prompt to parametric 3D headphone mount, live 20 to 27.8 mm desk thickness slider drag, OrcaSlicer layer preview, and real printed mount holding headphones on the desk">
@@ -40,7 +40,7 @@ The agent asked how thick the desk is. The calipers said 27.8 mm, so it wrote:
 desk_thickness = 27.8  # [18:0.2:40]
 ```
 
-The comment at the end of that line is a slider, 18 to 40 mm. A thicker desk is one drag away.
+That comment is a slider, 18 to 40 mm. Drag it live in your browser (real Open CASCADE in WebAssembly, no install) on the [desk mount](https://outprinted.com/fit) or any [part](https://outprinted.com/p/wZdaMyydLP).
 
 If you would print something with this, a star helps other people find it.
 

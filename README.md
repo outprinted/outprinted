@@ -18,6 +18,10 @@ npx outprinted install
 
 <p align="center"><a href="#install">Install</a> · <a href="https://outprinted.com/#download">Desktop app</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="https://outprinted.com/kits">Kits</a> · <a href="docs/install.md">Guide</a></p>
 
+<p align="center">
+  <img src="docs/demo-hero.webp" width="100%" alt="14-second walkthrough: prompt to parametric 3D headphone mount, live 20 to 27.8 mm desk thickness slider drag, OrcaSlicer layer preview, and real printed mount holding headphones on the desk">
+</p>
+
 > A headphone mount for my Philips Fidelio X2HR that fits the angled bevel edge of an IKEA bamboo desk.
 
 <p align="center">

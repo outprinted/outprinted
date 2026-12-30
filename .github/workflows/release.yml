@@ -547,6 +547,24 @@ jobs:
           OUT="$RUNNER_TEMP/release-stage"
           bash scripts/release/retry.sh bash scripts/release/publish-sources.sh "v${{ needs.plan.outputs.version }}" "$OUT/source"
 
+      - name: Upload macOS DMG to GitHub Release
+        if: ${{ !inputs.skip_publish && needs.plan.outputs.mac_shell == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          DMGS=("$RUNNER_TEMP"/stage/dmg/*.dmg)
+          if [ "${#DMGS[@]}" -eq 0 ]; then
+            echo "::warning::No macOS DMG found in $RUNNER_TEMP/stage/dmg"
+            exit 0
+          fi
+          APP_REPO=$(node -p 'require("./apps/product/brand.json").repo || ""')
+          case "$APP_REPO" in
+            https://github.com/*/*) REPO="${APP_REPO#https://github.com/}" ;;
+            *) echo "::error::apps/product/brand.json repo must be https://github.com/<owner>/<repo>, got '$APP_REPO'"; exit 1 ;;
+          esac
+          bash scripts/release/retry.sh gh release upload "v${{ needs.plan.outputs.version }}" "${DMGS[@]}" --repo "$REPO" --clobber
+
       - name: Smoke-test live manifest, installers, and GitHub source release
         if: ${{ !inputs.skip_publish }}
         run: |

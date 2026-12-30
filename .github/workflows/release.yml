@@ -548,22 +548,33 @@ jobs:
           bash scripts/release/retry.sh bash scripts/release/publish-sources.sh "v${{ needs.plan.outputs.version }}" "$OUT/source"
 
       - name: Upload macOS DMG to GitHub Release
-        if: ${{ !inputs.skip_publish && needs.plan.outputs.mac_shell == 'true' }}
+        if: ${{ !inputs.skip_publish }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          DMGS=("$RUNNER_TEMP"/stage/dmg/*.dmg)
-          if [ "${#DMGS[@]}" -eq 0 ]; then
-            echo "::warning::No macOS DMG found in $RUNNER_TEMP/stage/dmg"
-            exit 0
-          fi
+          VERSION="${{ needs.plan.outputs.version }}"
+          DMG_DIR="$RUNNER_TEMP/stage/dmg"
+          mkdir -p "$DMG_DIR"
+          DMGS=("$DMG_DIR"/*.dmg)
           APP_REPO=$(node -p 'require("./apps/product/brand.json").repo || ""')
+          APP_ID=$(node -p 'require("./apps/product/brand.json").id || ""')
+          DOMAIN=$(node -p 'require("./apps/product/brand.json").domain || ""')
           case "$APP_REPO" in
             https://github.com/*/*) REPO="${APP_REPO#https://github.com/}" ;;
             *) echo "::error::apps/product/brand.json repo must be https://github.com/<owner>/<repo>, got '$APP_REPO'"; exit 1 ;;
           esac
-          bash scripts/release/retry.sh gh release upload "v${{ needs.plan.outputs.version }}" "${DMGS[@]}" --repo "$REPO" --clobber
+          if [ "${#DMGS[@]}" -eq 0 ] && [ -n "$APP_ID" ] && [ -n "$DOMAIN" ]; then
+            # Incremental releases reuse the signed macOS shell from R2; mirror its DMG onto every GitHub Release.
+            DMG_OUT="$DMG_DIR/$APP_ID-$VERSION-arm64.dmg"
+            bash scripts/release/retry.sh curl -fsSL "https://downloads.$DOMAIN/app/latest-arm64.dmg" -o "$DMG_OUT"
+            DMGS=("$DMG_OUT")
+          fi
+          if [ "${#DMGS[@]}" -eq 0 ]; then
+            echo "::warning::No macOS DMG available to attach for v$VERSION"
+            exit 0
+          fi
+          bash scripts/release/retry.sh gh release upload "v$VERSION" "${DMGS[@]}" --repo "$REPO" --clobber
 
       - name: Smoke-test live manifest, installers, and GitHub source release
         if: ${{ !inputs.skip_publish }}

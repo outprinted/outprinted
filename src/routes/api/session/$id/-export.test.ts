@@ -60,7 +60,7 @@ describe.skipIf(!!cannotRender())("the export route at a setting", () => {
       return [r.status, await r.text()];
     };
     expect(await said(`format=stl&${params({ side: "right" })}`)).toEqual([400, 'side: "right" is not one of: both, left']);
-    expect(await said(`format=zip&${params({ side: "left" })}`)).toEqual([400, "zip is the project's files and takes no params: export it without them, or the part as step, 3mf, 3mf-bambu, stl, glb, svg or sheet with them"]);
+    expect(await said(`format=zip&${params({ side: "left" })}`)).toEqual([400, "zip is the project's files and takes no params: export it without them, or the part as step, 3mf, 3mf-bambu, stl, glb, svg, mjcf or sheet with them"]);
     const [status, text] = await said(`format=stl&${params({ size: 45 })}`);
     expect(status).toBe(400);
     expect(text).toMatch(/^the part does not build at that setting: .*too big to print/);

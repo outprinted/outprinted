@@ -18,8 +18,10 @@ import { childEnd, type Engine, KEPT_SAID, readSaid, SAID } from "./engine";
 
 /** The job the daemon forks the children of. */
 const JOB = "build123d";
-const START_TIME = 120_000;
-/** Whether a daemon of the job has said it is ready in this process: the first is given the desktop's first-start budget (sidecar FIRST_START_MS), as a fresh runtime's libraries are scanned by macOS once. */
+export const START_TIME = 120_000;
+/** Leaves headroom under the sidecar's FIRST_START_MS (which begins earlier, at server spawn) so a hung first daemon still reports its timeout reason before the sidecar gives up. */
+export const FIRST_START_BUDGET_MS = FIRST_START_MS - 60_000;
+/** Which runtime executables have already answered ready in this process: a fresh runtime's libraries are scanned by macOS once. */
 const readyIn = perProcess("warmReadyIn", () => new Set<string>());
 
 export interface WarmJob {
@@ -37,7 +39,7 @@ export interface WarmJob {
   signal?: AbortSignal;
   /** An idle build an ask may come to wait on once it began: while one waits it is asked (ahead.ts Lift). */
   lift?: Lift;
-  /** How long its daemon has to say it is ready, ms: firstStartMs while none of the job has in this process, startMs after one has (defaults FIRST_START_MS, START_TIME). */
+  /** How long its daemon has to say it is ready, ms: firstStartMs while `bin` has not answered ready in this process, startMs after it has (defaults FIRST_START_BUDGET_MS, START_TIME). */
   startTimeouts?: { firstStartMs?: number; startMs?: number };
 }
 
@@ -64,7 +66,7 @@ function retire(daemon: Daemon): void {
 
 function start(engine: Engine, bin: string, args: string[], init: Record<string, unknown>, key: string, timeouts?: WarmJob["startTimeouts"]): Daemon {
   const started = startDirect(bin, args);
-  const budget = readyIn.has(JOB) ? (timeouts?.startMs ?? START_TIME) : (timeouts?.firstStartMs ?? FIRST_START_MS);
+  const budget = readyIn.has(bin) ? (timeouts?.startMs ?? START_TIME) : (timeouts?.firstStartMs ?? FIRST_START_BUDGET_MS);
   let readyNow!: (why: string | null) => void;
   const ready = new Promise<string | null>((resolve) => {
     readyNow = resolve;
@@ -88,7 +90,7 @@ function start(engine: Engine, bin: string, args: string[], init: Record<string,
       return;
     }
     clearTimeout(late);
-    readyIn.add(JOB);
+    readyIn.add(bin);
     readyNow(null);
   });
   void started.exited.then(() => {

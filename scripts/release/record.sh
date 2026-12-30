@@ -26,7 +26,7 @@ case "$step" in
     retry git fetch --quiet origin main --tags
     if ! git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then
       node "$here/release.ts" set-version "$version" --root "$PWD"
-      git add -- apps/product/desktop/package.json plugin
+      git add -- apps/product/desktop/package.json plugin gemini-extension.json
       git diff --cached --quiet || as_bot commit --quiet --message "Release $version"
       as_bot tag --annotate --message "Release $version" "$tag"
       retry git push --quiet origin "refs/tags/$tag"

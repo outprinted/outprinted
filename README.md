@@ -40,7 +40,7 @@ The agent asked how thick the desk is. The calipers said 27.8 mm, so it wrote:
 desk_thickness = 27.8  # [18:0.2:40]
 ```
 
-That comment is a slider, 18 to 40 mm. Drag it live in your browser (real Open CASCADE in WebAssembly, no install) on the [desk mount](https://outprinted.com/fit) or any [part](https://outprinted.com/p/wZdaMyydLP).
+That comment is a slider, 18 to 40 mm. Drag it live in your browser (real Open CASCADE in WebAssembly, no install) on the [desk mount](https://outprinted.com/fit) or the [camera iris](https://outprinted.com/p/wZdaMyydLP).
 
 If you would print something with this, a star helps other people find it.
 

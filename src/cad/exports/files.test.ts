@@ -226,4 +226,19 @@ show(plate)`,
     const gone = await document(py(`show(${block(10)} - Pos(-5, -5, -5) * ${block(20)})`));
     expect(await exportFile(gone, "sheet")).toEqual({ refused: expect.stringMatching(/^there is nothing to print/) });
   }, 120_000);
+
+  it("exports a self-contained MuJoCo MJCF XML scene and refuses empty geometry", async () => {
+    const part = await document(py(`box = ${block(20, 15, 10)}\nbox.label = "block"\nshow(box)`));
+    const mjcf = await exportFile(part, "mjcf");
+    expect(mjcf && "body" in mjcf).toBe(true);
+    const file = mjcf as { body: string; contentType: string; filename: string };
+    expect(file.contentType).toBe("application/xml; charset=utf-8");
+    expect(file.filename).toMatch(/ mjcf\.xml$/);
+    expect(file.body).toContain("<mujoco");
+    expect(file.body).toContain("<worldbody>");
+    expect(file.body).toContain("</mujoco>");
+
+    const gone = await document(py(`show(${block(10)} - Pos(-5, -5, -5) * ${block(20)})`));
+    expect(await exportFile(gone, "mjcf")).toEqual({ refused: expect.stringMatching(/^there is nothing to simulate/) });
+  }, 120_000);
 });

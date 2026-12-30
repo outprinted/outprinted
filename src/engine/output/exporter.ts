@@ -1,5 +1,5 @@
 import { STEP_EXPORTER, SVG_EXPORTER } from "../../cad/build123d/rerun";
-import { GLB_EXPORTER, STL_EXPORTER, THREEMF_EXPORTER } from "../../cad/exports/files";
+import { GLB_EXPORTER, MJCF_EXPORTER, STL_EXPORTER, THREEMF_EXPORTER } from "../../cad/exports/files";
 import { BAMBU } from "../../cad/print/file";
 import { PRINT_SHEET_EXPORTER } from "../../cad/print/sheet";
 import type { BuildState } from "../build/state";
@@ -35,7 +35,7 @@ export interface Exporter {
 }
 
 /** Every exporter, in the order export_model lists them; the first is the export route's default. */
-export const exporters = (): readonly Exporter[] => [STEP_EXPORTER, THREEMF_EXPORTER, BAMBU, STL_EXPORTER, GLB_EXPORTER, SVG_EXPORTER, PRINT_SHEET_EXPORTER, PROJECT_EXPORTER];
+export const exporters = (): readonly Exporter[] => [STEP_EXPORTER, THREEMF_EXPORTER, BAMBU, STL_EXPORTER, GLB_EXPORTER, SVG_EXPORTER, MJCF_EXPORTER, PRINT_SHEET_EXPORTER, PROJECT_EXPORTER];
 
 /** The exporter of a format, by its id. */
 export const exporterOf = (id: string): Exporter | undefined => exporters().find((e) => e.id === id);

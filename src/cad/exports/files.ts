@@ -5,12 +5,13 @@ import { isStale } from "../../engine/build/state";
 import { programAt } from "../../engine/output/export";
 import { type Exporter, exporterOf, exporters } from "../../engine/output/exporter";
 import { brand } from "../../shared/built";
-import { exportPath, GLB, PRINT_SHEET, STL, THREEMF } from "../../shared/exports";
+import { exportPath, GLB, MJCF, PRINT_SHEET, STL, THREEMF } from "../../shared/exports";
 import { BUILD123D } from "../build123d/names";
 import { madeOf } from "../build123d/poses";
 import { laidPieces } from "../build123d/tree";
 import { assembled, explodeView, printMeshes, standing } from "../explode";
 import { inBox } from "../jobs";
+import { compilePhysicsScene } from "../physics/compile";
 import { BAMBU_EXPORT } from "../print/formats";
 import { FINISHES, type ParsedMesh } from "../mesh/triangles";
 import type { Vec3 } from "../shapes";
@@ -99,6 +100,22 @@ export const STL_EXPORTER: Exporter = {
   },
 };
 
+/** The MuJoCo MJCF XML scene: exact OCCT mass/inertia, joints, props, and inline CoACD collision hulls. */
+export const MJCF_EXPORTER: Exporter = {
+  ...MJCF,
+  async make(s) {
+    const empty = s.shown?.report.diagnostics.find((d) => d.code === "empty-geometry");
+    if (empty) return { refused: `there is nothing to simulate: ${empty.message}` };
+    if (!s.shown) return null;
+    try {
+      const scene = await compilePhysicsScene(s);
+      return { body: scene.mjcf, contentType: "application/xml; charset=utf-8" };
+    } catch (err) {
+      return { refused: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
 const exportArgs = () =>
   z.object({ format: z.enum(exporters().map((e) => e.id) as [string, ...string[]]), params: z.record(z.string(), PARAM_VALUE).optional().describe('parameters by name, e.g. { show: "left half" }') });
 
@@ -116,7 +133,7 @@ export const EXPORT_MODEL = {
   get schema() {
     return exportArgs();
   },
-  description: `Export the part (optionally at params) without saving: '${BAMBU_EXPORT.id}', 'step': exact CAD solid, '3mf', 'stl', 'glb', 'svg', '${PRINT_SHEET.id}': offline A4 print sheet HTML, or 'zip'. Returns a download link.`,
+  description: `Export the part (optionally at params) without saving: '${BAMBU_EXPORT.id}', 'step': exact CAD solid, '3mf', 'stl', 'glb', 'svg', '${MJCF.id}': MuJoCo MJCF XML, '${PRINT_SHEET.id}': offline A4 print sheet HTML, or 'zip'. Returns a download link.`,
   readOnly: true,
   run: exportModel,
 };

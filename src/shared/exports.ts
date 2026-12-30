@@ -22,6 +22,8 @@ export const STL = { id: "stl", ofBuild: true } as const;
 export const GLB = { id: "glb", ofBuild: true, asBuilt: true } as const;
 /** 2D dimensioned orthographic blueprint SVG: exact B-Rep visible/hidden curves with mm and Ø callouts. */
 export const SVG = { id: "svg", ofBuild: true, asBuilt: true } as const;
+/** MuJoCo MJCF physics scene XML with exact OCCT inertia tensors and inline CoACD collision hulls. */
+export const MJCF = { id: "mjcf", ofBuild: true, asBuilt: true, file: { extension: "xml", tag: "mjcf" } } as const;
 /** Self-contained offline A4 printable HTML sheet: renders, sliced estimates, parts & overrides, BOM, measured sizes, warnings, and steps. */
 export const PRINT_SHEET = { id: "sheet", ofBuild: true, file: { extension: "html", tag: "sheet" } } as const;
 /** The project as a ZIP: the program and every file beside it. */

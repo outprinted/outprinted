@@ -1,6 +1,6 @@
-import { ArchiveIcon, BoxIcon, EyeIcon, FileTextIcon, LayersIcon, type LucideIcon, PaletteIcon, RulerIcon, TriangleIcon } from "lucide-react";
+import { ArchiveIcon, BoxIcon, EyeIcon, FileCodeIcon, FileTextIcon, LayersIcon, type LucideIcon, PaletteIcon, RulerIcon, TriangleIcon } from "lucide-react";
 import { BAMBU_EXPORT } from "../../cad/print/formats";
-import { type ExportNamed, GLB, PRINT_SHEET, PROJECT_EXPORT, STEP, STL, SVG, THREEMF } from "../../shared/exports";
+import { type ExportNamed, GLB, MJCF, PRINT_SHEET, PROJECT_EXPORT, STEP, STL, SVG, THREEMF } from "../../shared/exports";
 import { OPEN_IN_ORCASLICER } from "../cad/bambu/orca";
 import { OPEN_IN_BAMBU_STUDIO } from "../cad/bambu/studio";
 import { BUILD123D } from "../cad/build123d";
@@ -98,6 +98,14 @@ export const CAD_EXPORTS: readonly PageExport[] = [
     summary: "2D dimensioned orthographic drawing",
     explain: "Third-angle engineering drawing: top, front, right and isometric views with visible and hidden edges, overall mm dimensions and exact Ø hole callouts.",
     command: { name: "svg", description: "Download the dimensioned SVG blueprint" },
+  },
+  {
+    ...MJCF,
+    name: "MuJoCo MJCF",
+    icon: FileCodeIcon,
+    summary: "Physics XML with OCCT inertia & CoACD hulls",
+    explain: "Self-contained MuJoCo MJCF XML compiled from the CAD solids, with exact mass and principal-axis inertia tensors, declared joints, and inline convex-hull collision assets.",
+    command: { name: "mjcf", description: "Download the MuJoCo MJCF scene (.xml)" },
   },
   {
     id: PROJECT_EXPORT,

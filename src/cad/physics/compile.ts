@@ -1,4 +1,4 @@
-import type { Session } from "../../document/session";
+import type { BuildState } from "../../engine/build/state";
 import { getBlob } from "../../store/blobs";
 import { projectFile } from "../../store/project";
 import { type Made, madeOf } from "../build123d/poses";
@@ -271,7 +271,7 @@ function adaptiveContactSolrefTime(minThickMm: number): number {
 }
 
 export async function compilePhysicsScene(
-  s: Session,
+  s: BuildState,
   opts?: { massOverrides?: Readonly<Record<string, number>>; together?: readonly number[] },
 ): Promise<CompiledPhysicsScene> {
   const shown = onScreen(s);

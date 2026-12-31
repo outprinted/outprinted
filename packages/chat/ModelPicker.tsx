@@ -27,7 +27,7 @@ export const catalogModels = (catalog: Catalog | null): Model[] => (catalog?.age
  * The rail is who runs the turn, a mark each (`Mark`, its name as the
  * mark's title): a star first, the models the person starred, then each
  * coding agent the machine knows of (`agents`: Claude Code, Codex, opencode,
- * Antigravity), in the order Settings' Coding agents lists them (`setup`).
+ * Antigravity, Hermes), in the order Settings' Coding agents lists them (`setup`).
  * One that cannot run a turn here — not installed or not signed in — is
  * dimmed, and its column says why, with the button that mends it: Install
  * and Sign in open Settings' Coding agents (`onAgents`). The tab open is the

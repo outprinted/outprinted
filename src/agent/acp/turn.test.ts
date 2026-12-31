@@ -18,6 +18,9 @@ const state = vi.hoisted(() => ({
   unmetQueue: [] as Array<{ state: string; unmet: string[]; unchecked?: string[]; checks?: string[] }>,
   mark: "m0",
   workspace: "",
+  opening: "",
+  guide: "",
+  instructions: "session" as "session" | "process" | "prompt",
 }));
 
 const tmp = mkdtempSync(join(tmpdir(), "cad-turn-test-"));
@@ -51,7 +54,7 @@ vi.mock("../look", () => ({
   observer: () => async () => ({ notes: [] }),
 }));
 vi.mock("../cad", () => ({
-  acpConfig: { server: () => ({ name: SERVER, url: "http://127.0.0.1:0/api/mcp" }), opening: () => "", guide: () => "" },
+  acpConfig: { server: () => ({ name: SERVER, url: "http://127.0.0.1:0/api/mcp" }), opening: () => state.opening, guide: () => state.guide },
   AGENT_WORDS: {
     gate: { again: "Repair these and build again." },
     outcome: { stopped: "stopped", timeout: () => "timeout", incomplete: () => "incomplete" },
@@ -65,7 +68,7 @@ vi.mock("@platform/agent/acp/session.ts", async (original) => {
     const secret = `sec-${crypto.randomUUID()}`;
     holdSecret(secret, doc.id);
     const proc = {
-      agent: { id: "agy", name: "Antigravity", instructions: "session" as const, find: () => "agy", launch: () => ({ command: "agy", args: [], env: {} }) },
+      agent: { id: "agy", name: "Antigravity", instructions: state.instructions, find: () => "agy", launch: () => ({ command: "agy", args: [], env: {} }) },
       bin: "agy",
       init: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } },
       sinks,
@@ -122,6 +125,9 @@ describe("ACP turn streaming and record bookkeeping", () => {
     state.promptImpl = null;
     state.unmetQueue = [];
     state.mark = "m0";
+    state.opening = "";
+    state.guide = "";
+    state.instructions = "session";
   });
 
   const runTurn = async (text = "build a box", more: { resumes?: boolean } = {}) => {
@@ -348,5 +354,24 @@ describe("ACP turn streaming and record bookkeeping", () => {
       { type: "data-status", id: "gate-1", data: { text: "Checking motion…" } },
       { type: "data-status", id: "gate-1", data: { text: "" } },
     ]);
+  });
+
+  it("hands a prompt agent the opening and the guide in its first message, and a process agent only its opening", async () => {
+    state.opening = "OPENING WORDS";
+    state.guide = "THE GUIDE";
+    state.instructions = "prompt";
+    let sent = "";
+    state.promptImpl = async (params, sink) => {
+      sent = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("");
+      sink({ sessionUpdate: "user_message_chunk", content: { type: "text", text: sent } } as never);
+      sink({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "built" } });
+      return { stopReason: "end_turn" };
+    };
+    await runTurn("build a box");
+    expect(sent).toBe("OPENING WORDS\n\nTHE GUIDE\n\nbuild a box");
+
+    state.instructions = "process";
+    await runTurn("build a box");
+    expect(sent).toBe("OPENING WORDS\n\nbuild a box");
   });
 });

@@ -28,7 +28,7 @@ import {
   type UIMessage,
 } from "../protocol";
 import { turnRunsOn } from "../turn/bookkeeping";
-import { AcpUnavailable, AGENTS, type AcpAgent, NotSignedIn, OF_A_SESSION, onAgentConfigChanged } from "./agents";
+import { AcpUnavailable, AGENTS, BUILTIN_AGENTS, type AcpAgent, instructionsOf, NotSignedIn, OF_A_SESSION, onAgentConfigChanged } from "./agents";
 import { ACP_HEADER, dropSecret, holdSecret } from "./binding";
 import { type Keep, ofServer, stamped, Transcript } from "./history";
 import { answersTo, questionFields, wordsWithPick } from "./questions";
@@ -238,6 +238,8 @@ interface SessionConfig {
   effortId?: string;
   efforts: string[];
   mode?: string;
+  /** The id of the config option that carries the session mode, where not ACP's own "mode". */
+  modeId?: string;
   modes: string[];
 }
 
@@ -350,29 +352,16 @@ function waitForPerson<T>(session: LiveSession, turn: NonNullable<LiveSession["t
 /** A string or nothing, as ACP's optional fields come: absent or null. */
 const given = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
-/** Closest supported ACP session `mode` option for an agent and permission mode. */
+/** Closest supported ACP session `mode` option for an agent and permission mode: its own table, else the generic names. */
 export function pickSessionMode(agentId: string, mode: PermissionMode, available: readonly string[]): string | undefined {
   if (!available.length) return undefined;
   const firstOf = (candidates: readonly string[]) => candidates.find((c) => available.includes(c));
-  switch (agentId) {
-    case "claude":
-      if (mode === "full-access") return firstOf(["bypassPermissions", "auto"]);
-      if (mode === "auto-edits") return firstOf(["acceptEdits", "default"]);
-      return firstOf(["default"]);
-    case "codex":
-      if (mode === "full-access") return firstOf(["agent-full-access"]);
-      return firstOf(["agent", "default", "auto"]) ?? available.find((m) => !/full[-_]?access/i.test(m));
-    case "agy":
-      if (mode === "full-access") return firstOf(["bypassPermissions", "full-access", "auto", "accept-edits", "default"]);
-      if (mode === "auto-edits") return firstOf(["accept-edits", "default"]);
-      return firstOf(["default"]);
-    case "opencode":
-      return undefined;
-    default:
-      if (mode === "full-access") return firstOf(["bypassPermissions", "agent-full-access", "auto"]);
-      if (mode === "auto-edits") return firstOf(["acceptEdits", "accept-edits", "default"]);
-      return firstOf(["default"]);
-  }
+  const declared = (AGENTS.find((a) => a.id === agentId) ?? BUILTIN_AGENTS.find((a) => a.id === agentId))?.modes;
+  if (declared === "none") return undefined;
+  if (declared?.[mode]) return firstOf(declared[mode]!);
+  if (mode === "full-access") return firstOf(["bypassPermissions", "agent-full-access", "session", "auto"]);
+  if (mode === "auto-edits") return firstOf(["acceptEdits", "accept-edits", "workspace_session", "default"]);
+  return firstOf(["default", "ask"]);
 }
 
 /** Apply `mode` to a live session, switching its ACP session `mode` option when supported. */
@@ -381,7 +370,7 @@ async function applyPermissionMode(a: AgentProcess, s: LiveSession, mode: Permis
   const want = pickSessionMode(a.agent.id, mode, s.config.modes);
   if (!want || s.config.mode === want) return;
   try {
-    const res = await a.conn.setSessionConfigOption({ sessionId: s.id, configId: "mode", value: want });
+    const res = await a.conn.setSessionConfigOption({ sessionId: s.id, configId: s.config.modeId ?? "mode", value: want });
     s.config = res?.configOptions ? configOf(res.configOptions) : { ...s.config, mode: want };
   } catch (e) {
     if (!(e instanceof acp.RequestError)) throw e;
@@ -520,9 +509,14 @@ export async function agentProcess(id: string): Promise<AgentProcess> {
   return started;
 }
 
-/** Check whether an agent that uses ACP `authenticate` is signed in using the user's real home. */
+/**
+ * Check whether an agent is signed in using the user's real home: an agent
+ * with an ACP `authenticate` method is asked to authenticate (Antigravity),
+ * one without is read off the auth methods it names at `initialize` (Hermes
+ * names a provider of its own only where its credentials resolve; a terminal
+ * method is setup the person has yet to run).
+ */
 export async function signedInBy(agent: AcpAgent, bin: string): Promise<{ signedIn: boolean | null; account?: string }> {
-  if (!agent.authenticate) return { signedIn: null };
   const agentScratch = scratchDir(agent.id);
   if (agent.prepare) await agent.prepare(agentScratch);
   const { command, args, env } = agent.launch(bin, agentScratch, homes.told.guide());
@@ -538,7 +532,11 @@ export async function signedInBy(agent: AcpAgent, bin: string): Promise<{ signed
   );
   const answer = <T>(p: Promise<T>) => within(Promise.race([p, exited]), START_MS, "");
   try {
-    await answer(conn.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }));
+    const opened = await answer(conn.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }));
+    if (!agent.authenticate) {
+      const methods = ((opened as { authMethods?: Array<{ type?: string }> } | undefined)?.authMethods ?? []);
+      return { signedIn: methods.length ? methods.some((method) => !method.type) : null };
+    }
     const said = await answer(conn.authenticate({ methodId: agent.authenticate }));
     const plan = (said?._meta as { antigravity?: { tier?: { name?: unknown } } } | undefined)?.antigravity?.tier?.name;
     return { signedIn: true, ...(typeof plan === "string" ? { account: plan } : {}) };
@@ -564,7 +562,7 @@ function configOf(options: acp.SessionConfigOption[] | null | undefined): Sessio
     o?.type === "select" ? (o.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>).flatMap((x) => ("options" in x ? x.options : [x])).map((x) => ({ value: x.value, name: x.name })) : [];
   const model = options?.find((o) => o.id === "model");
   const effort = options?.find((o) => o.id !== "model" && (o.category === "thought_level" || /effort/i.test(o.id)));
-  const mode = options?.find((o) => o.id === "mode");
+  const mode = options?.find((o) => o.type === "select" && (o.category === "mode" || o.id === "mode"));
   const allModels = select(model);
   const nonDefaultModels = allModels.filter((m) => m.value !== "default");
   const allEfforts = select(effort).map((x) => x.value);
@@ -574,7 +572,7 @@ function configOf(options: acp.SessionConfigOption[] | null | undefined): Sessio
     models: nonDefaultModels.length ? nonDefaultModels : allModels,
     ...(effort ? { effortId: effort.id } : {}),
     efforts: nonDefaultEfforts.length ? nonDefaultEfforts : allEfforts,
-    ...(mode?.type === "select" ? { mode: mode.currentValue } : {}),
+    ...(mode?.type === "select" ? { mode: mode.currentValue, ...(mode.id !== "mode" ? { modeId: mode.id } : {}) } : {}),
     modes: select(mode).map((x) => x.value),
   };
 }
@@ -597,9 +595,15 @@ function mcpServer(a: AgentProcess, server: AcpServer, secret: string): acp.McpS
   };
 }
 
+/** What the conversation was handed at its head: the opening, and with it the guide for an agent handed its instructions in the first message (turn.ts). */
+function toldHead(doc: string, server: string, agentId: string): string {
+  const opening = homes.told.opening(doc, server);
+  return instructionsOf(AGENTS.find((a) => a.id === agentId)) === "prompt" ? [opening, homes.told.guide()].filter(Boolean).join("\n\n") : opening;
+}
+
 async function opening(a: AgentProcess, doc: SessionDoc, server: AcpServer, secret: string) {
   const cwd = await homes.open(doc);
-  const told = a.agent.instructions === "session" ? [homes.told.opening(doc.id, server.name), homes.told.guide()].filter(Boolean).join("\n\n") : undefined;
+  const told = instructionsOf(a.agent) === "session" ? [homes.told.opening(doc.id, server.name), homes.told.guide()].filter(Boolean).join("\n\n") : undefined;
   const meta = a.agent.meta?.(told, server.name);
   return { cwd, mcpServers: [mcpServer(a, server, secret)], ...(meta ? { _meta: meta } : {}) };
 }
@@ -805,7 +809,7 @@ export async function conversationOf(whole: SessionDoc, server: AcpServer, turns
   const live = await kept(whole, agent, server).catch(() => undefined);
   const from = lostAt ?? 0;
   const since = turnsOf(turns, from);
-  const messages = live ? stamped(live.transcript.messages, since, homes.told.opening(whole.id, live.server), from, agent) : [];
+  const messages = live ? stamped(live.transcript.messages, since, toldHead(whole.id, live.server, agent), from, agent) : [];
   if (!lostAt) return messages;
   const notice: UIMessage = { id: `lost-${session}`, role: "assistant", parts: [{ type: "data-notice", data: { level: "info", text: lostWords(agent) } }] };
   return headed(messages, notice, from, since[0]?.turn);
@@ -902,7 +906,7 @@ function onToolConfigChanged(id: string): void {
 /** Mark running agents that read the modeling guide once at process launch stale so new conversations pick up guide changes (such as toggling Labs). */
 export function onGuideChanged(): void {
   for (const id of processes.keys()) {
-    if (AGENTS.find((a) => a.id === id)?.instructions === "process") stale.add(id);
+    if (AGENTS.find((a) => a.id === id) && instructionsOf(AGENTS.find((a) => a.id === id)) !== "session") stale.add(id);
   }
 }
 

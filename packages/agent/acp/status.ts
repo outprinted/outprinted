@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { perProcess } from "@platform/shared/process.ts";
 import type { AgentSetup } from "../protocol";
-import { AGENTS, type AcpAgent, opencodeProviders } from "./agents";
+import { AGENTS, type AcpAgent, type AgentSetupSpec } from "./agents";
 import { MARKS } from "./marks";
 import { INSTALLED_IN } from "./places";
 import { agentChildEnv, forgetListed, signedInBy } from "./session";
@@ -16,85 +16,24 @@ import { agentChildEnv, forgetListed, signedInBy } from "./session";
  * installers or interactive logins.
  */
 
-interface Check {
-  status?: {
-    args: string[];
-    read(out: string, code: number | null): { signedIn: boolean | null; account?: string };
-  };
-  free?: string;
-  needs?: Array<{ args: string[]; said: RegExp }>;
-}
+const checkOf = (agent: AcpAgent): AgentSetupSpec => agent.setup ?? {};
 
 /** Platform-aware copyable install commands keyed by agent id. */
 export function installCommands(platform: NodeJS.Platform = process.platform): Record<string, string> {
-  if (platform === "win32") {
-    return {
-      claude: "irm https://claude.ai/install.ps1 | iex",
-      codex: "irm https://chatgpt.com/codex/install.ps1 | iex",
-      opencode: '$z="$env:TEMP\\opencode.zip"; irm https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip -OutFile $z; Expand-Archive -Force $z "$HOME\\.opencode\\bin"',
-      agy: "irm https://antigravity.google/cli/install.ps1 | iex",
-    };
+  const cmds: Record<string, string> = {};
+  for (const a of AGENTS) {
+    const cmd = platform === "win32" ? (a.setup?.install?.win ?? a.setup?.install?.posix) : a.setup?.install?.posix;
+    if (cmd) cmds[a.id] = cmd;
   }
-  return {
-    claude: "curl -fsSL https://claude.ai/install.sh | bash",
-    codex: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-    opencode: "curl -fsSL https://opencode.ai/v2/install | bash",
-    agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-  };
+  return cmds;
 }
 
 /** Copyable login commands keyed by agent id, the same on every platform. */
 export function loginCommands(): Record<string, string> {
-  return {
-    claude: "claude auth login",
-    codex: "codex login",
-    opencode: "opencode auth login --standalone",
-    agy: "agy acp --login",
-  };
+  const cmds: Record<string, string> = {};
+  for (const a of AGENTS) if (a.setup?.login) cmds[a.id] = a.setup.login;
+  return cmds;
 }
-
-const CHECKS: Record<string, Check> = {
-  claude: {
-    needs: [{ args: ["auth", "--help"], said: /claude auth/i }],
-    status: {
-      args: ["auth", "status"],
-      read(out) {
-        try {
-          const said = JSON.parse(out.slice(out.indexOf("{"))) as { loggedIn?: unknown; email?: unknown; subscriptionType?: unknown };
-          const account = typeof said.email === "string" ? said.email : typeof said.subscriptionType === "string" ? `Claude ${said.subscriptionType}` : undefined;
-          return { signedIn: said.loggedIn === true, ...(account ? { account } : {}) };
-        } catch {
-          return { signedIn: null };
-        }
-      },
-    },
-  },
-  codex: {
-    status: {
-      args: ["login", "status"],
-      read: (out, code) => (code === 0 ? { signedIn: true, account: out.trim().split("\n")[0] } : /not logged in/i.test(out) ? { signedIn: false } : { signedIn: null }),
-    },
-  },
-  opencode: {
-    needs: [
-      { args: ["acp", "--help"], said: /Agent Client Protocol/i },
-      { args: ["auth", "login", "--help"], said: /--standalone/ },
-    ],
-    status: {
-      args: ["auth", "list", "--standalone"],
-      read(out, code) {
-        const set = opencodeProviders();
-        const signed = code === 0 && out.trim() !== "" && !/no authenticated/i.test(out);
-        const account = [signed ? "a provider signed in" : "", set.length ? `${set.join(", ")} in its settings` : ""].filter(Boolean).join(", ");
-        return code === 0 || set.length ? { signedIn: signed || set.length > 0, ...(account ? { account } : {}) } : { signedIn: null };
-      },
-    },
-    free: "Offers opencode's own free models with no sign-in.",
-  },
-  agy: {
-    needs: [{ args: ["acp", "--help"], said: /Agent Client Protocol/i }],
-  },
-};
 
 const runOf = (bin: string, args: string[]) => (/\.(js|mjs|cjs)$/i.test(bin) ? { command: process.execPath, args: [bin, ...args] } : { command: bin, args });
 
@@ -135,7 +74,7 @@ function versionOf(bin: string): Promise<string> {
   return known;
 }
 
-function lacking(bin: string, check: Check): Promise<boolean> {
+function lacking(bin: string, check: AgentSetupSpec): Promise<boolean> {
   if (!check.needs?.length) return Promise.resolve(false);
   const key = fileKey(bin);
   let known = lacks.get(key);
@@ -154,7 +93,7 @@ function tooOldWords(agent: AcpAgent, version: string, bin: string): string {
 }
 
 async function statusOf(agent: AcpAgent, installCmd: string, loginCmd: string): Promise<AgentSetup> {
-  const check = CHECKS[agent.id]!;
+  const check = checkOf(agent);
   const base = {
     id: agent.id,
     name: agent.name,
@@ -162,6 +101,7 @@ async function statusOf(agent: AcpAgent, installCmd: string, loginCmd: string): 
     installCmd,
     loginCmd,
     ...(check.free ? { free: check.free } : {}),
+    ...(agent.custom ? { custom: true as const } : {}),
   };
   const bin = agent.find();
   if (!bin) return { ...base, installed: false, version: null, signedIn: null };
@@ -179,7 +119,7 @@ export async function setupStatus(fresh = false): Promise<AgentSetup[]> {
   const install = installCommands();
   const login = loginCommands();
   return Promise.all(
-    AGENTS.filter((a) => CHECKS[a.id]).map(async (agent) => {
+    AGENTS.map(async (agent) => {
       let status = statuses.get(agent.id);
       if (!status || fresh) {
         const was = status;

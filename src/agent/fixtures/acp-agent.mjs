@@ -292,7 +292,7 @@ const conn = new acp.AgentSideConnection(
           return { stopReason: "cancelled" };
         }
         if (text.includes("told")) {
-          await say(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `instructions ${JSON.stringify(s.told)} guide ${process.env.FAKE_ACP_GUIDE} opened ${text.startsWith("OPENING") ? "yes" : "no"}` } });
+          await say(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `instructions ${JSON.stringify(s.told)} guide ${process.env.FAKE_ACP_GUIDE} opened ${text.startsWith("OPENING") ? "yes" : "no"} guidein ${process.env.FAKE_ACP_GUIDE && text.includes(process.env.FAKE_ACP_GUIDE) ? "yes" : "no"}` } });
           return { stopReason: "end_turn" };
         }
         if (text.includes("long answer")) {

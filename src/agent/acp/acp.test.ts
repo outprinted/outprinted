@@ -63,7 +63,8 @@ vi.mock("@platform/agent/acp/agents.ts", async (original) => {
     find: () => (fake.out ? process.execPath : null),
     launch: (_bin: string, _home: string, guide: string) => launch(guide, { FAKE_ACP_SIGNED_OUT: "1" }),
   };
-  return { ...real, AGENTS: [agent, cc, unusable, out] };
+  const prompt = { ...agent, id: "fake-prompt", name: "Fake Prompt", instructions: "prompt" as const };
+  return { ...real, AGENTS: [agent, cc, unusable, out, prompt] };
 });
 
 const post = (body: unknown) => new Request("http://app.test/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -210,6 +211,14 @@ describe("ACP coding agents", () => {
     expect(plain.acp).not.toHaveProperty("server");
   }, 60_000);
 
+  it("hands a prompt agent the opening and the guide in its first message, and shows the person only their own words", async () => {
+    const d = await doc();
+    const parts = await turnOn(d, "told", { model: "acp/fake-prompt/m1" });
+    expect(words(parts)).toContain("guidein yes");
+    const [asked] = (await shown(d)).messages;
+    expect(asked.parts).toMatchObject([{ type: "text", text: "told" }]);
+  }, 60_000);
+
   it("maps agent session modes accurately for claude, codex, agy, and opencode", () => {
     expect(pickSessionMode("claude", "full-access", ["default", "acceptEdits", "bypassPermissions", "auto"])).toBe("bypassPermissions");
     expect(pickSessionMode("claude", "full-access", ["default", "auto"])).toBe("auto");
@@ -221,6 +230,9 @@ describe("ACP coding agents", () => {
     expect(pickSessionMode("agy", "full-access", ["default", "accept-edits"])).toBe("accept-edits");
     expect(pickSessionMode("agy", "ask", ["default", "accept-edits"])).toBe("default");
     expect(pickSessionMode("opencode", "full-access", ["default"])).toBeUndefined();
+    expect(pickSessionMode("hermes", "full-access", ["ask", "workspace_session", "session"])).toBe("session");
+    expect(pickSessionMode("hermes", "auto-edits", ["ask", "workspace_session", "session"])).toBe("workspace_session");
+    expect(pickSessionMode("hermes", "ask", ["ask", "workspace_session", "session"])).toBe("ask");
   });
 
   it("handles full-access, auto-edits, and ask permission modes with interactive allow, allow-session, deny, and abort cancellation", async () => {
@@ -494,7 +506,7 @@ describe("ACP coding agents", () => {
     try {
       const fresh = createAgent({ dataDir: mkdtempSync(join(tmpdir(), "acp-models-")) });
       const listed = await fresh.agentModels();
-      expect(listed.map((a) => a.id)).toEqual(["acp/fake", "acp/fake-cc", "acp/fake-unusable", "acp/fake-out"]);
+      expect(listed.map((a) => a.id)).toEqual(["acp/fake", "acp/fake-cc", "acp/fake-unusable", "acp/fake-out", "acp/fake-prompt"]);
       expect(listed[0].models).toMatchObject([
         { id: "acp/fake/m1", label: "Model One", levels: ["low", "high"] },
         { id: "acp/fake/vendor/m2", label: "Model Two", levels: ["low", "medium", "high", "max"], group: "vendor" },

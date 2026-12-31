@@ -97,6 +97,8 @@ interface ServerPatterns {
    * brand's id <id>. Antigravity adds eight hex digits to the id of a server
    * it already holds under that name with another session's header,
    * "mcp_<id>_1d5705d0_<tool>": one document's session while another's is live.
+   * Hermes prefixes its session's servers with "editor_" and an eight-hex-digit
+   * tag, "mcp__editor_<id>_1d5705d0__<tool>", and titles the call "<tool>: <preview>".
    */
   prefix: RegExp;
   /** Full-string match for a single MCP tool identifier belonging to `server` (no shell metacharacters or spaces). */
@@ -112,8 +114,8 @@ function serverPatterns(server: string): ServerPatterns {
     const e = escaped(server);
     cached = {
       id: new RegExp(`^${e}(?:_[0-9a-f]{8})?$`),
-      prefix: new RegExp(`^(Run(ning)? )?(mcp(__|\\.|_))?${e}(_[0-9a-f]{8}(?=_))?(__|[_:./])`),
-      tool: new RegExp(`^(?:Run(?:ning)? )?(?:mcp(?:__|\\.|_))?${e}(?:_[0-9a-f]{8}(?=_))?(?:__|[_:./])[A-Za-z][A-Za-z0-9_-]*\\??$`),
+      prefix: new RegExp(`^(Run(ning)? )?(mcp(__|\\.|_))?(editor_)?${e}(_[0-9a-f]{8}(?=_))?(__|[_:./])`),
+      tool: new RegExp(`^(?:Run(?:ning)? )?(?:mcp(?:__|\\.|_))?(?:editor_)?${e}(?:_[0-9a-f]{8}(?=_))?(?:__|[_:./])[A-Za-z][A-Za-z0-9_-]*\\??(?:\\s*:.*)?$`),
       dotted: new RegExp(`^mcp\\.${e}\\.[A-Za-z][A-Za-z0-9_-]*$`),
     };
     serverPatternsCache.set(server, cached);
@@ -152,7 +154,7 @@ export function toolName(u: Called, server: string): string {
           ? pat.dotted.test(named.value)
           : pat.tool.test(named.value)
         : pat.tool.test(named.value);
-  return isServerName ? named.value.replace(pat.prefix, "").replace(/\?$/, "") : named.value;
+  return isServerName ? named.value.replace(pat.prefix, "").replace(/:.*$/, "").replace(/\?$/, "") : named.value;
 }
 
 /** The tool call's arguments, unwrapped when sent through `call_mcp_tool`. */

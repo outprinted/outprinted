@@ -12,11 +12,12 @@ import { INSTALLED_IN, SYSTEM_PLACES } from "./places";
 /**
  * The coding agents a person may already have, which a turn can run on over
  * the Agent Client Protocol: Claude Code and Codex through their
- * adapters, and opencode and Antigravity directly. Each runs with the person's
+ * adapters, opencode and Antigravity directly, and Hermes through its own
+ * `acp` command. Each runs with the person's
  * real home directory, config, MCP servers, skills, rules, memory, and full
  * native tools; the document's MCP server is passed beside them per session
- * (session.ts), and the domain's guide is attached as session or process
- * instructions (`instructions`). Of the person's MCP servers, the one their
+ * (session.ts), and the domain's guide is attached as session, process or
+ * first-message instructions (`instructions`). Of the person's MCP servers, the one their
  * Settings connected to this app (`SERVER_NAME`) is left out where the agent
  * can be told to, taken the place of by the session's own under its name
  * (`serverName`), or left out of Antigravity's folder of files given it in
@@ -37,8 +38,13 @@ export interface AcpAgent {
   meta?(told?: string, server?: string): Record<string, unknown>;
   /** What each tool of the document's MCP server says of itself to it alone (`_meta`). */
   toolMeta?: Record<string, unknown>;
-  /** Where its instructions are set: each session's (`meta`) or the process's (`launch`, with opening heading the first message). */
-  instructions: "session" | "process";
+  /**
+   * Where its instructions are set: each session's (`meta`), the process's
+   * (`launch`, with opening heading the first message), or the conversation's
+   * own first message (`prompt`, with the opening, for an agent whose ACP
+   * session takes no system prompt: Hermes).
+   */
+  instructions: "session" | "process" | "prompt";
   /** Every cache write of its sessions is kept an hour, as `meta` tells them. */
   cacheHour?: true;
   /** How its replay of a conversation says a turn was stopped, in a message as if from the person. */
@@ -310,6 +316,20 @@ export const AGENTS: AcpAgent[] = [
       };
       return Object.keys(antigravity).length ? { antigravity } : {};
     },
+  },
+  {
+    id: "hermes",
+    name: "Hermes",
+    find: () => {
+      const at = which("hermes", INSTALLED_IN.hermes!(home));
+      const real = at ? launched(at) : {};
+      return real.exe ?? real.script ?? at;
+    },
+    instructions: "prompt",
+    launch: (bin) =>
+      /\.(js|mjs|cjs)$/i.test(bin) || (windows && !/\.(exe|com)$/i.test(bin))
+        ? { command: process.execPath, args: [bin, "acp"], env: {} }
+        : { command: bin, args: ["acp"], env: {} },
   },
 ];
 

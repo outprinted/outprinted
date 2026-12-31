@@ -22,6 +22,7 @@ const HARNESSES: Array<{ harness: string; client: RegExp; resolve?: (clue: Clue)
   { harness: "opencode", client: /^opencode$/ },
   { harness: "Antigravity", client: /^antigravity/ },
   { harness: "Cursor", client: /^cursor/i },
+  { harness: "Hermes", client: /^hermes/i },
   { harness: "Claude", client: /^claude-ai$/ },
   { harness: "Gemini CLI", client: /^gemini-cli/ },
   { harness: "VS Code", client: /^visual.studio.code/i },

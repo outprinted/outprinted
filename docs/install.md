@@ -76,7 +76,7 @@ gemini extensions install https://github.com/outprinted/outprinted
 
 ## The desktop app
 
-Windowed app with chat for Claude Code, Codex, opencode or Antigravity (Cursor connects over MCP). Download at [outprinted.com/#download](https://outprinted.com/#download) or install from a terminal:
+Windowed app with chat for Claude Code, Codex, opencode, Antigravity or Hermes (Cursor over MCP). Download at [outprinted.com/#download](https://outprinted.com/#download) or install from a terminal:
 
 ```bash
 # macOS and Linux
@@ -91,7 +91,7 @@ brew install --cask outprinted/tap/outprinted
 irm https://outprinted.com/install.ps1 | iex
 ```
 
-Settings, MCP connects the same agents with a click. For remote access over a VPN or reverse proxy, put `APP_HOSTS` and `APP_LINKS` in `~/.outprinted/.env`.
+Settings, MCP connects Claude Code, Codex, opencode and Antigravity with a click. For remote access over a VPN or reverse proxy, put `APP_HOSTS` and `APP_LINKS` in `~/.outprinted/.env`.
 
 ## Any other MCP client
 

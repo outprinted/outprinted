@@ -10,7 +10,7 @@
 export const DEFAULT_MCP_TOOLS = "Claude Code, Codex, Cursor, Antigravity, opencode";
 
 /** Fallback ACP coding-agent names before `/api/agent/setup` has answered. */
-export const DEFAULT_ACP_AGENTS = ["Claude Code", "Codex", "opencode", "Antigravity"] as const;
+export const DEFAULT_ACP_AGENTS = ["Claude Code", "Codex", "opencode", "Antigravity", "Hermes"] as const;
 
 /** The MCP server's address, for the origin the app itself is reached at. */
 export const mcpAddress = (origin: string) => `${origin}/api/mcp`;

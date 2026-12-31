@@ -33,6 +33,7 @@ export function installCommands(platform: NodeJS.Platform = process.platform): R
       codex: "irm https://chatgpt.com/codex/install.ps1 | iex",
       opencode: '$z="$env:TEMP\\opencode.zip"; irm https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip -OutFile $z; Expand-Archive -Force $z "$HOME\\.opencode\\bin"',
       agy: "irm https://antigravity.google/cli/install.ps1 | iex",
+      hermes: "iex (irm https://hermesagent.com/install.ps1)",
     };
   }
   return {
@@ -40,6 +41,7 @@ export function installCommands(platform: NodeJS.Platform = process.platform): R
     codex: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
     opencode: "curl -fsSL https://opencode.ai/v2/install | bash",
     agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    hermes: "curl -fsSL https://hermesagent.com/install.sh | bash",
   };
 }
 
@@ -50,6 +52,7 @@ export function loginCommands(): Record<string, string> {
     codex: "codex login",
     opencode: "opencode auth login --standalone",
     agy: "agy acp --login",
+    hermes: "hermes setup",
   };
 }
 
@@ -93,6 +96,10 @@ const CHECKS: Record<string, Check> = {
   },
   agy: {
     needs: [{ args: ["acp", "--help"], said: /Agent Client Protocol/i }],
+  },
+  // Its acp subcommand, and the auth methods it names at initialize: it has no login status command.
+  hermes: {
+    needs: [{ args: ["acp", "--help"], said: /ACP/i }],
   },
 };
 

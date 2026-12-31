@@ -121,8 +121,9 @@ async function runAcpTurn(h: { book: Bookkeeping<AgentDoc> }, input: TurnInput<A
     stopWatch = watchWorkspace(doc, { turn, ahead: true });
 
     const files = input.files ?? [];
-    const first = !s.prompted && s.transcript.messages.length === 0 && a.agent.instructions === "process";
-    const openWords = first ? acpConfig.opening(doc.id, s.server) : "";
+    const first = !s.prompted && s.transcript.messages.length === 0 && a.agent.instructions !== "session";
+    // A prompt agent takes its guide beside the opening here, in the conversation's first message: it has no other way to be handed it.
+    const openWords = first ? [acpConfig.opening(doc.id, s.server), ...(a.agent.instructions === "prompt" ? [acpConfig.guide()] : [])].filter(Boolean).join("\n\n") : "";
     const handed = openWords && input.text ? `${openWords}\n\n${input.text}` : `${openWords}${input.text}`;
     const prompt = promptOf(handed, files, a.init.agentCapabilities?.promptCapabilities?.image === true, workspace);
     const typed = input.display ?? input.text;

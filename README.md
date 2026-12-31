@@ -9,7 +9,7 @@
 
 <h1 align="center">Your coding agent can make parts that fit</h1>
 
-<p align="center">outprinted gives Claude Code, Codex, Cursor, Antigravity, Gemini CLI and opencode a local CAD workshop — editable <a href="https://github.com/build123d/build123d">build123d</a> Python, sliders, print checks and <a href="https://github.com/OrcaSlicer/OrcaSlicer">OrcaSlicer</a> slicing on your computer.<br>
+<p align="center">outprinted gives Claude Code, Codex, Cursor, Antigravity, Gemini CLI, opencode and Hermes a local CAD workshop — editable <a href="https://github.com/build123d/build123d">build123d</a> Python, sliders, print checks and <a href="https://github.com/OrcaSlicer/OrcaSlicer">OrcaSlicer</a> slicing on your computer.<br>
 <b>Open-source, local alternative to <a href="https://outprinted.com/compare/claude-3d-builds">Claude 3D Builds</a>.</b></p>
 
 ```bash

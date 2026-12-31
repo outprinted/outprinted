@@ -25,8 +25,8 @@ it("an agent is started in no session of the one that started the app, and with 
 });
 
 describe("un-nerfed ACP agent launches and instructions", () => {
-  it("runs all 4 agents with real user homes and no tool/MCP/setting stripping but the app's own server", () => {
-    const [claude, codex, opencode, agy] = ["claude", "codex", "opencode", "agy"].map((id) => AGENTS.find((a) => a.id === id)!);
+  it("runs all 5 agents with real user homes and no tool/MCP/setting stripping but the app's own server", () => {
+    const [claude, codex, opencode, agy, hermes] = ["claude", "codex", "opencode", "agy", "hermes"].map((id) => AGENTS.find((a) => a.id === id)!);
 
     // Claude Code: real settings/MCP/tools/memory preserved; thinking & prompt cache env kept.
     const claudeLaunch = claude.launch("/usr/local/bin/claude", `${home}-data/claude`, "GUIDE");
@@ -70,7 +70,12 @@ describe("un-nerfed ACP agent launches and instructions", () => {
     });
     expect(agy.meta!()).toEqual({});
 
-    expect([claude.instructions, codex.instructions, opencode.instructions, agy.instructions]).toEqual(["session", "process", "process", "session"]);
+    // Hermes: its own `acp`, no session meta or env at launch; the guide goes in the first message (turn.ts), marked "prompt".
+    const hermesLaunch = hermes.launch("/usr/local/bin/hermes", `${home}-data/hermes`, "GUIDE");
+    expect(hermesLaunch).toEqual({ command: "/usr/local/bin/hermes", args: ["acp"], env: {} });
+    expect(hermes.meta).toBeUndefined();
+
+    expect([claude.instructions, codex.instructions, opencode.instructions, agy.instructions, hermes.instructions]).toEqual(["session", "process", "process", "session", "prompt"]);
   });
 
   it("gives a session no second door to the app: the person's own entry for it is switched off where the agent can be told to", () => {
@@ -191,17 +196,20 @@ describe("the agents on Windows", () => {
     file(join(npm, "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"));
     file(join(home, "bin/opencode.exe"));
     file(join(home, "AppData/Local/agy/bin/agy.exe"));
-    const [claude, codex, opencode, agy] = await onWindows();
+    file(join(home, "AppData/Local/hermes/bin/hermes.exe"));
+    const [claude, codex, opencode, agy, hermes] = await onWindows();
     expect(claude!.find()).toBe(join(npm, "node_modules/@anthropic-ai/claude-code/cli.js"));
     expect(codex!.find()).toBe(join(npm, "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"));
     expect(opencode!.find()).toBe(join(home, "bin/opencode.exe"));
     expect(agy!.find()).toBe(join(home, "AppData/Local/agy/bin/agy.exe"));
+    expect(hermes!.find()).toBe(join(home, "AppData/Local/hermes/bin/hermes.exe"));
 
     file(join(npm, "node_modules/@anthropic-ai/claude-code/bin/claude.exe"));
     expect((await onWindows())[0]!.find()).toBe(join(npm, "node_modules/@anthropic-ai/claude-code/bin/claude.exe"));
     rmSync(join(npm), { recursive: true });
     rmSync(join(home, "bin"), { recursive: true });
     rmSync(join(home, "AppData/Local/agy"), { recursive: true });
+    rmSync(join(home, "AppData/Local/hermes"), { recursive: true });
   });
 
   it("starts opencode's script with Node, where its launcher has no program of its own", async () => {

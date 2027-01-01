@@ -16,10 +16,10 @@
 npx outprinted install
 ```
 
-<p align="center"><a href="#install">Install</a> · <a href="https://outprinted.com/fit">Try in browser</a> · <a href="https://outprinted.com/p/wZdaMyydLP">Live iris</a> · <a href="https://outprinted.com/how-it-works">How it works</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="docs/install.md">Guide</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="https://outprinted.com/fit">Try in browser</a> · <a href="https://outprinted.com/how-it-works">How it works</a> · <a href="https://outprinted.com/integrations">Integrations</a> · <a href="https://outprinted.com/compare">Compare</a> · <a href="https://outprinted.com/parts">Parts</a> · <a href="https://outprinted.com/install">Guide</a></p>
 
 <p align="center">
-  <img src="docs/demo-hero.webp" width="100%" alt="14-second walkthrough: prompt to parametric 3D headphone mount, live 20 to 27.8 mm desk thickness slider drag, OrcaSlicer layer preview, and real printed mount holding headphones on the desk">
+  <img src="docs/demo-hero.webp" width="100%" alt="Walkthrough: prompt to parametric headphone mount, live 20–27.8 mm desk slider, OrcaSlicer preview, and printed mount on desk">
 </p>
 
 > A headphone mount for my Philips Fidelio X2HR that fits the angled bevel edge of an IKEA bamboo desk.
@@ -54,7 +54,7 @@ npx outprinted install
 
 It connects Claude Code, Codex, Cursor, Antigravity and opencode, and downloads the app once (250 to 450 MB). Start your agent again and ask it for a part.
 
-Prefer a window? [Download the desktop app](https://outprinted.com/#download) for macOS, Windows or Linux. Plugins (including Gemini CLI) and other MCP clients are in the [install guide](docs/install.md).
+Prefer a window? [Download the desktop app](https://outprinted.com/#download) (macOS, Windows, Linux). Plugins and other MCP clients: [install guide](https://outprinted.com/install) ([local](docs/install.md)).
 
 ## What it does
 

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { CustomAgentSpec } from "@platform/agent/acp/agents.ts";
 import type { Connected, Connections } from "@platform/agent/connect.ts";
 import { FILAMENT_PROFILES, type FilamentProfile, type PrinterPick } from "../cad/print/printers";
 import { type SetupState, TOOL_TIMEOUT_S } from "../shared/door";
@@ -43,6 +44,8 @@ export interface Setup extends SetupState {
   bambuBridge?: BambuBridgeSettings;
   /** Opt-in beta Labs features (Try it physics and Stress test FEA). */
   labs?: boolean;
+  /** ACP agents the person added themselves (Settings' Coding agents), beside the built-in ones. */
+  customAgents?: CustomAgentSpec[];
 }
 
 const KEY = "setup";
@@ -78,6 +81,21 @@ function bridgeOf(raw: unknown): { bambuBridge: BambuBridgeSettings } | undefine
   return { bambuBridge: { command, ...(pluginDir ? { pluginDir } : {}), ...(mode ? { mode } : {}) } };
 }
 
+function customAgentsOf(raw: unknown): { customAgents: CustomAgentSpec[] } | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = raw.flatMap((item): CustomAgentSpec[] => {
+    if (!item || typeof item !== "object") return [];
+    const o = item as Record<string, unknown>;
+    const id = typeof o.id === "string" ? o.id.trim() : "";
+    const name = typeof o.name === "string" ? o.name.trim() : "";
+    const command = typeof o.command === "string" ? o.command.trim() : "";
+    if (!id || !name || !command) return [];
+    const args = Array.isArray(o.args) ? o.args.filter((a): a is string => typeof a === "string" && a !== "") : [];
+    return [{ id, name, command, ...(args.length ? { args } : {}) }];
+  });
+  return list.length ? { customAgents: list } : undefined;
+}
+
 function parseSetup(raw: string): Setup {
   const s = JSON.parse(raw) as Partial<Setup> | null;
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("setup is not a JSON object");
@@ -96,6 +114,7 @@ function parseSetup(raw: string): Setup {
     ...(active ? { activeBambuPrinter: active } : {}),
     ...(bridgeOf(s.bambuBridge) ?? {}),
     ...(s.labs === true ? { labs: true } : {}),
+    ...(customAgentsOf(s.customAgents) ?? {}),
   };
 }
 

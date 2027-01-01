@@ -931,7 +931,7 @@ test("with no coding agent found, a notice points to Settings' Coding agents, an
   await open(page, id);
   const panel = page.getByRole("complementary", { name: "Conversation" });
   const notice = panel.getByRole("note").filter({ hasText: "No AI coding agent connected yet" });
-  await expect(notice).toContainText("Install or sign in to a coding agent — Claude Code, Codex, opencode or Antigravity — on your own subscription in Settings' Coding agents.");
+  await expect(notice).toContainText("Install or sign in to a coding agent — Claude Code, Codex, opencode, Antigravity or Hermes — on your own subscription in Settings' Coding agents.");
   await expect(panel.getByRole("note")).toHaveCount(1);
   // With nothing to offer the model button does not open, so it cannot be what looks again.
   await expect(panel.getByLabel("Model", { exact: true })).toBeDisabled();

@@ -40,6 +40,7 @@ export const INSTALLED_IN: Record<string, (home: string) => string[]> = {
   codex: (h) => [join(h, ".local", "bin"), ...(windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin")] : [])],
   opencode: (h) => [join(h, ".opencode", "bin")],
   agy: (h) => [join(h, ".local", "bin"), ...(windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "agy", "bin")] : [])],
+  hermes: (h) => [join(h, ".local", "bin"), ...(windows && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "hermes", "bin")] : [])],
 };
 
 /** Where an agent's program may be besides the PATH, by its id, under `under`: its installer's folders and the system's (`which`'s); undefined for an id no agent has. */

@@ -47,10 +47,34 @@ const AGY_ACP = `require("node:readline").createInterface({ input: process.stdin
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...answer }) + "\\n");
 });`;
 
+const HERMES = `case "$1" in
+  --version) echo "Hermes Agent v1.1.999 (2026.1.1) · stable" ;;
+  acp)
+    if [ "$2" = "--help" ]; then echo "Start Hermes Agent in ACP mode for editor integration"; exit 0; fi
+    exec "${process.execPath}" "${join(home, "hermes-acp.cjs")}" ;;
+esac`;
+/** Hermes names a provider of its own at initialize only where its credentials resolve (session.ts `signedInBy`). */
+const HERMES_ACP = `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const signed = require("node:fs").existsSync(process.env.HOME + "/hermes-signed");
+  const authMethods = [
+    ...(signed ? [{ id: "deepseek", name: "deepseek runtime credentials" }] : []),
+    { id: "hermes-setup", name: "Configure Hermes provider", type: "terminal", args: ["--setup"] },
+  ];
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize" ? { protocolVersion: 1, authMethods } : {} }) + "\\n");
+});`;
+
+/** A command a person added themselves: its version, and the ACP auth methods HERMES_ACP names. */
+const CUSTOM_ACP = `case "$1" in
+  --version) echo "custom 1.2.3" ;;
+  *) exec "${process.execPath}" "${join(home, "hermes-acp.cjs")}" ;;
+esac`;
+
 beforeEach(() => {
   rmSync(home, { recursive: true, force: true });
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(home, "acp.cjs"), AGY_ACP);
+  writeFileSync(join(home, "hermes-acp.cjs"), HERMES_ACP);
   vi.stubEnv("HOME", home);
   vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
@@ -66,7 +90,7 @@ describe("platform CLI commands", () => {
     const mac = installCommands("darwin");
     const win = installCommands("win32");
     const login = loginCommands();
-    for (const id of ["claude", "codex", "opencode", "agy"]) {
+    for (const id of ["claude", "codex", "opencode", "agy", "hermes"]) {
       expect(posix[id]).toContain("curl ");
       expect(mac[id]).toEqual(posix[id]);
       expect(win[id]).toContain("irm ");
@@ -78,7 +102,7 @@ describe("platform CLI commands", () => {
 describe.skipIf(process.platform === "win32")("read-only coding agent status", () => {
   it("reports uninstalled, installed/signed-out, and signed-in states with marks and copyable commands", async () => {
     const empty = await setupStatus(true);
-    expect(empty.map((a) => a.id)).toEqual(["claude", "codex", "opencode", "agy"]);
+    expect(empty.map((a) => a.id)).toEqual(["claude", "codex", "opencode", "agy", "hermes"]);
     for (const a of empty) {
       expect(a.installed).toBe(false);
       expect(a.version).toBeNull();
@@ -92,16 +116,19 @@ describe.skipIf(process.platform === "win32")("read-only coding agent status", (
     program("codex", CODEX);
     program("opencode", OPENCODE);
     program("agy", AGY);
+    program("hermes", HERMES);
     expect(await status()).toMatchObject({
       claude: { installed: true, version: "2.1.999", signedIn: false },
       codex: { installed: true, version: "0.999.0", signedIn: false },
       opencode: { installed: true, version: "2.9.9", signedIn: false, free: expect.any(String) },
       agy: { installed: true, version: "1.5.99", signedIn: false },
+      hermes: { installed: true, version: "1.1.999", signedIn: false },
     });
 
     writeFileSync(join(home, "claude-signed"), "");
     writeFileSync(join(home, "codex-signed"), "");
     writeFileSync(join(home, "agy-signed"), "");
+    writeFileSync(join(home, "hermes-signed"), "");
     mkdirSync(join(home, ".config/opencode"), { recursive: true });
     writeFileSync(join(home, ".config/opencode/opencode.json"), JSON.stringify({ provider: { "local-proxy": { options: { baseURL: "http://127.0.0.1:8080/v1" } } } }));
     expect(await status()).toMatchObject({
@@ -109,7 +136,21 @@ describe.skipIf(process.platform === "win32")("read-only coding agent status", (
       codex: { signedIn: true, account: "Logged in using ChatGPT" },
       opencode: { signedIn: true, account: "local-proxy in its settings" },
       agy: { signedIn: true },
+      hermes: { signedIn: true },
     });
+  });
+
+  it("checks a person's own ACP agent by its command and the auth methods it names", async () => {
+    program("custom-acp", CUSTOM_ACP);
+    const { setCustomAgents } = await import("./agents");
+    setCustomAgents([{ id: "custom-mine", name: "Mine", command: join(bin, "custom-acp") }]);
+    try {
+      expect((await status())["custom-mine"]).toMatchObject({ installed: true, version: "1.2.3", signedIn: false, custom: true });
+      writeFileSync(join(home, "hermes-signed"), "");
+      expect((await status())["custom-mine"]).toMatchObject({ installed: true, signedIn: true });
+    } finally {
+      setCustomAgents([]);
+    }
   });
 
   it("flags an outdated binary when required CLI help flags are missing", async () => {

@@ -35,6 +35,10 @@ describe("a coding agent's tool calls, as their cards", () => {
     expect(named({ title: `Run mcp_${SERVER}_1d5705d0_check_motion`, name: `mcp_${SERVER}_1d5705d0_check_motion`, kind: "other" })).toEqual({ toolName: "check_motion" });
     expect(named({ title: `Run mcp_${SERVER}_1d5705d0_look?` })).toEqual({ toolName: "look" });
     expect(ofServer({ title: `Run mcp_${SERVER}_1d5705d0_inventory?` }, SERVER)).toBe(true);
+    // Hermes: session servers under "editor_" and an eight-hex-digit tag, titled "<tool>: <preview>".
+    expect(named({ title: `mcp__editor_${SERVER}_1d5705d0_build_project: the part, 80 mm`, kind: "other" })).toEqual({ toolName: "build_project" });
+    expect(ofServer({ title: `mcp__editor_${SERVER}_1d5705d0_build_project: the part, 80 mm`, kind: "other" }, SERVER)).toBe(true);
+    expect(ofServer({ title: `mcp__editor_github_1d5705d0_look: README`, kind: "other" }, SERVER)).toBe(false);
     // Another server's tool, and one whose name only begins as the suffix does, stay as they are.
     expect(named({ title: "Run mcp_github_list", name: "mcp_github_list", kind: "other" })).toEqual({ toolName: "mcp_github_list", title: "Run mcp_github_list" });
     expect(named({ title: `mcp__${SERVER}__add_file` })).toEqual({ toolName: "add_file" });

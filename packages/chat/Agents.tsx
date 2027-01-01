@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@platform/ui/button.tsx";
 import { CopyButton } from "@platform/ui/copy.tsx";
 import { MarkTile } from "@platform/ui/mark.tsx";
-import { getJson } from "@platform/ui/fetch.ts";
+import { getJson, sendJson } from "@platform/ui/fetch.ts";
 import type { AgentSetup } from "@platform/agent/protocol.ts";
 
 /** Coding agents settings view: shows each coding agent on this machine with its status, copyable install/login CLI commands, and "Check again" refresh. */
@@ -65,7 +65,24 @@ export interface AgentSetupQuery {
 
 export function AgentsView({ setup, onRecheck, intro }: { setup: AgentSetupQuery; onRecheck?: () => void; intro: string }) {
   const [looking, setLooking] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [command, setCommand] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const agents = setup.data ?? [];
+  const change = async (body: Record<string, unknown>) => {
+    setLooking(true);
+    try {
+      const res = await sendJson("/api/agent/setup", body);
+      const answer = (await res.json()) as { error?: string };
+      if (!res.ok) setError(answer.error ?? "The app's server did not take that.");
+      else await setup.refetch();
+    } catch {
+      setError("The app's server did not answer. Try again in a moment.");
+    } finally {
+      setLooking(false);
+    }
+  };
 
   useEffect(() => {
     void setup.refetch();
@@ -118,10 +135,53 @@ export function AgentsView({ setup, onRecheck, intro }: { setup: AgentSetupQuery
                   </>
                 )}
                 {a.installed && !a.tooOld && !a.signedIn && a.loginCmd && <CommandLine label="Sign in in a terminal" command={a.loginCmd} />}
+                {a.custom && (
+                  <div className="mt-1.5 flex justify-end">
+                    <Button size="xs" variant="outline" disabled={looking} onClick={() => void change({ do: "remove", id: a.id })}>
+                      Remove {a.name}
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           })}
       </ul>
+      <form
+        className="mt-4 rounded-lg border border-border px-3 py-2.5"
+        aria-label="Add your own ACP agent"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          setAdding(true);
+          void change({ do: "add", name, command })
+            .then(() => {
+              setName("");
+              setCommand("");
+            })
+            .finally(() => setAdding(false));
+        }}
+      >
+        <p className="font-medium text-body text-foreground">Your own ACP agent</p>
+        <p className="mt-0.5 text-meta text-muted-foreground">Point it at a command that speaks the Agent Client Protocol: it gets the guide in the first message and its sign-in from the auth methods it names.</p>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1 text-meta text-dim">
+            Name
+            <input className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2 py-1 text-body text-foreground" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
+          </label>
+          <label className="min-w-0 flex-[2] text-meta text-dim">
+            Command
+            <input className="mt-1 w-full rounded-md border border-border bg-surface-2 px-2 py-1 font-mono text-body text-foreground" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="my-agent --acp" required />
+          </label>
+          <Button size="sm" variant="outline" type="submit" disabled={adding || !command.trim()}>
+            {adding ? "Adding…" : "Add agent"}
+          </Button>
+        </div>
+        {error && (
+          <p className="mt-1.5 text-meta text-destructive" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
       <div className="mt-4 flex items-center gap-2">
         <p className="min-w-0 flex-1 text-meta text-dim">Already installed or signed in? Check again.</p>
         <Button

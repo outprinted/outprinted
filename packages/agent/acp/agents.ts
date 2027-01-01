@@ -7,16 +7,18 @@ import { brand } from "@platform/shared/built.ts";
 import { perProcess } from "@platform/shared/process.ts";
 import { geminiDir } from "./antigravity";
 import { claudeAdapterPath, ensureClaudeAdapter } from "./claudeAdapter";
+import type { PermissionMode } from "../protocol";
 import { INSTALLED_IN, SYSTEM_PLACES } from "./places";
 
 /**
  * The coding agents a person may already have, which a turn can run on over
  * the Agent Client Protocol: Claude Code and Codex through their
- * adapters, and opencode and Antigravity directly. Each runs with the person's
+ * adapters, opencode and Antigravity directly, and Hermes through its own
+ * `acp` command. Each runs with the person's
  * real home directory, config, MCP servers, skills, rules, memory, and full
  * native tools; the document's MCP server is passed beside them per session
- * (session.ts), and the domain's guide is attached as session or process
- * instructions (`instructions`). Of the person's MCP servers, the one their
+ * (session.ts), and the domain's guide is attached as session, process or
+ * first-message instructions (`instructions`). Of the person's MCP servers, the one their
  * Settings connected to this app (`SERVER_NAME`) is left out where the agent
  * can be told to, taken the place of by the session's own under its name
  * (`serverName`), or left out of Antigravity's folder of files given it in
@@ -37,8 +39,13 @@ export interface AcpAgent {
   meta?(told?: string, server?: string): Record<string, unknown>;
   /** What each tool of the document's MCP server says of itself to it alone (`_meta`). */
   toolMeta?: Record<string, unknown>;
-  /** Where its instructions are set: each session's (`meta`) or the process's (`launch`, with opening heading the first message). */
-  instructions: "session" | "process";
+  /**
+   * Where its instructions are set: each session's (`meta`), the process's
+   * (`launch`, with opening heading the first message), or the conversation's
+   * own first message (`prompt`, with the opening, the default where an agent
+   * names no channel of its own).
+   */
+  instructions?: "session" | "process" | "prompt";
   /** Every cache write of its sessions is kept an hour, as `meta` tells them. */
   cacheHour?: true;
   /** How its replay of a conversation says a turn was stopped, in a message as if from the person. */
@@ -53,7 +60,25 @@ export interface AcpAgent {
   relaunchOnConfig?: true;
   /** Supports full-duplex realtime voice sessions outside the ACP adapter. */
   realtimeVoice?: true;
+  /** Its install and login commands, readiness checks and sign-in reading; absent, it is checked by its program and the auth methods it names at initialize. */
+  setup?: AgentSetupSpec;
+  /** Session mode ids for each permission mode; "none" where it has no mode option to switch. */
+  modes?: Partial<Record<PermissionMode, string[]>> | "none";
+  /** Read from the person's own entry, not built in (`setCustomAgents`). */
+  custom?: true;
 }
+
+/** An agent's install and login commands by platform, readiness checks, and how its own sign-in status is read. */
+export interface AgentSetupSpec {
+  install?: { posix: string; win?: string };
+  login?: string;
+  needs?: Array<{ args: string[]; said: RegExp }>;
+  status?: { args: string[]; read(out: string, code: number | null): { signedIn: boolean | null; account?: string } };
+  free?: string;
+}
+
+/** Where an agent takes the domain's instructions, by the channel it supports; first message where it names none. */
+export const instructionsOf = (agent: AcpAgent | undefined): "session" | "process" | "prompt" => agent?.instructions ?? "prompt";
 
 /**
  * What Claude Code tells the programs it starts of the session they are started in, by the variables' names. An app the
@@ -168,8 +193,8 @@ function programIn(dir: string, name: string): string | undefined {
   return undefined;
 }
 
-/** Providers configured in the user's real `~/.config/opencode/opencode.json[c]` (for status.ts detection). */
-export function opencodeProviders(): string[] {
+/** Providers configured in the user's real `~/.config/opencode/opencode.json[c]` (for their status reading). */
+function opencodeProviders(): string[] {
   const dir = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "opencode");
   for (const file of ["opencode.json", "opencode.jsonc"]) {
     try {
@@ -206,7 +231,7 @@ function opencodeGuide(at: string, guide: string): string {
   return file;
 }
 
-export const AGENTS: AcpAgent[] = [
+export const BUILTIN_AGENTS: AcpAgent[] = [
   {
     id: "claude",
     name: "Claude Code",
@@ -220,6 +245,24 @@ export const AGENTS: AcpAgent[] = [
     toolMeta: { "anthropic/alwaysLoad": true },
     stopped: /^\[Request interrupted by user[^\]\n]*\]$/,
     instructions: "session",
+    setup: {
+      install: { posix: "curl -fsSL https://claude.ai/install.sh | bash", win: "irm https://claude.ai/install.ps1 | iex" },
+      login: "claude auth login",
+      needs: [{ args: ["auth", "--help"], said: /claude auth/i }],
+      status: {
+        args: ["auth", "status"],
+        read(out) {
+          try {
+            const said = JSON.parse(out.slice(out.indexOf("{"))) as { loggedIn?: unknown; email?: unknown; subscriptionType?: unknown };
+            const account = typeof said.email === "string" ? said.email : typeof said.subscriptionType === "string" ? `Claude ${said.subscriptionType}` : undefined;
+            return { signedIn: said.loggedIn === true, ...(account ? { account } : {}) };
+          } catch {
+            return { signedIn: null };
+          }
+        },
+      },
+    },
+    modes: { "full-access": ["bypassPermissions", "auto"], "auto-edits": ["acceptEdits", "default"], ask: ["default"] },
     prepare: (at) => ensureClaudeAdapter(at),
     launch: (bin, at) => ({ command: process.execPath, args: [claudeAdapterPath(at)], env: { CLAUDE_CODE_EXECUTABLE: bin } }),
     meta: (told) => ({
@@ -247,6 +290,15 @@ export const AGENTS: AcpAgent[] = [
       return (at && launched(at).exe) ?? at;
     },
     instructions: "process",
+    setup: {
+      install: { posix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", win: "irm https://chatgpt.com/codex/install.ps1 | iex" },
+      login: "codex login",
+      status: {
+        args: ["login", "status"],
+        read: (out, code) => (code === 0 ? { signedIn: true, account: out.trim().split("\n")[0] } : /not logged in/i.test(out) ? { signedIn: false } : { signedIn: null }),
+      },
+    },
+    modes: { "full-access": ["agent-full-access"], "auto-edits": ["agent", "default", "auto"], ask: ["agent", "default", "auto"] },
     launch: (bin, _at, guide) => {
       const prev = envJsonObject("CODEX_CONFIG");
       return {
@@ -275,6 +327,28 @@ export const AGENTS: AcpAgent[] = [
       return real.exe ?? real.script ?? at;
     },
     instructions: "process",
+    setup: {
+      install: {
+        posix: "curl -fsSL https://opencode.ai/v2/install | bash",
+        win: '$z="$env:TEMP\\opencode.zip"; irm https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip -OutFile $z; Expand-Archive -Force $z "$HOME\\.opencode\\bin"',
+      },
+      login: "opencode auth login --standalone",
+      needs: [
+        { args: ["acp", "--help"], said: /Agent Client Protocol/i },
+        { args: ["auth", "login", "--help"], said: /--standalone/ },
+      ],
+      status: {
+        args: ["auth", "list", "--standalone"],
+        read(out, code) {
+          const set = opencodeProviders();
+          const signed = code === 0 && out.trim() !== "" && !/no authenticated/i.test(out);
+          const account = [signed ? "a provider signed in" : "", set.length ? `${set.join(", ")} in its settings` : ""].filter(Boolean).join(", ");
+          return code === 0 || set.length ? { signedIn: signed || set.length > 0, ...(account ? { account } : {}) } : { signedIn: null };
+        },
+      },
+      free: "Offers opencode's own free models with no sign-in.",
+    },
+    modes: "none",
     launch: (bin, at, guide) => {
       const prev = envJsonObject("OPENCODE_CONFIG_CONTENT");
       const prevInstructions = Array.isArray(prev.instructions) ? prev.instructions.filter((x): x is string => typeof x === "string") : [];
@@ -298,6 +372,12 @@ export const AGENTS: AcpAgent[] = [
     relaunchOnConfig: true,
     find: () => which("agy", INSTALLED_IN.agy!(home)),
     instructions: "session",
+    setup: {
+      install: { posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash", win: "irm https://antigravity.google/cli/install.ps1 | iex" },
+      login: "agy acp --login",
+      needs: [{ args: ["acp", "--help"], said: /Agent Client Protocol/i }],
+    },
+    modes: { "full-access": ["bypassPermissions", "full-access", "auto", "accept-edits", "default"], "auto-edits": ["accept-edits", "default"], ask: ["default"] },
     authenticate: "oauth-personal",
     launch: (bin, at) => {
       const gemini = geminiDir(at, home, SERVER_NAME);
@@ -311,7 +391,60 @@ export const AGENTS: AcpAgent[] = [
       return Object.keys(antigravity).length ? { antigravity } : {};
     },
   },
+  {
+    id: "hermes",
+    name: "Hermes",
+    find: () => {
+      const at = which("hermes", INSTALLED_IN.hermes!(home));
+      const real = at ? launched(at) : {};
+      return real.exe ?? real.script ?? at;
+    },
+    instructions: "prompt",
+    setup: {
+      install: { posix: "curl -fsSL https://hermesagent.com/install.sh | bash", win: "iex (irm https://hermesagent.com/install.ps1)" },
+      login: "hermes setup",
+      needs: [{ args: ["acp", "--help"], said: /ACP/i }],
+    },
+    modes: { "full-access": ["session", "dont_ask", "bypassPermissions"], "auto-edits": ["workspace_session", "accept_edits", "acceptEdits"], ask: ["ask", "default"] },
+    launch: (bin) =>
+      /\.(js|mjs|cjs)$/i.test(bin) || (windows && !/\.(exe|com)$/i.test(bin))
+        ? { command: process.execPath, args: [bin, "acp"], env: {} }
+        : { command: bin, args: ["acp"], env: {} },
+  },
 ];
+
+/** What a person's own ACP agent is: its program and arguments, under a name they gave it. */
+export interface CustomAgentSpec {
+  id: string;
+  name: string;
+  command: string;
+  args?: string[];
+}
+
+function customAgent(spec: CustomAgentSpec): AcpAgent {
+  const args = spec.args ?? [];
+  const exe = (bin: string) => /\.(js|mjs|cjs)$/i.test(bin) || (windows && !/\.(exe|com)$/i.test(bin));
+  return {
+    id: spec.id,
+    name: spec.name,
+    custom: true,
+    find: () => {
+      const at = /[\\/]/.test(spec.command) ? (existsSync(spec.command) ? spec.command : null) : which(spec.command, []);
+      const real = at ? launched(at) : {};
+      return real.exe ?? real.script ?? at;
+    },
+    // First message, auth methods and mode options: the generic channels (session.ts).
+    launch: (bin) => (exe(bin) ? { command: process.execPath, args: [bin, ...args], env: {} } : { command: bin, args: [...args], env: {} }),
+  };
+}
+
+/** The built-in agents followed by the person's own, in place so every holder of the list sees the same. */
+export const AGENTS: AcpAgent[] = [...BUILTIN_AGENTS];
+
+/** Replace the person's own agents in `AGENTS`, keeping the built-in ones. */
+export function setCustomAgents(specs: readonly CustomAgentSpec[]): void {
+  AGENTS.splice(0, AGENTS.length, ...BUILTIN_AGENTS, ...specs.map(customAgent));
+}
 
 /** Keep SSH_CONNECTION so agy never spontaneously opens a browser during auth checks. */
 const AGY_ENV: Record<string, string> = { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" };

@@ -662,6 +662,8 @@ export interface AgentSetup {
   installCmd: string;
   loginCmd: string;
   free?: string;
+  /** The person's own ACP agent, not one of the built-in ones. */
+  custom?: true;
 }
 
 /**

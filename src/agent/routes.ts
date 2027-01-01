@@ -5,7 +5,7 @@ import type { Answered } from "../document/driver";
 import { actingFor } from "../document/session";
 import type { ForAgent } from "../mcp/http";
 import { json } from "@platform/shared/response.ts";
-import { setup as readSetup } from "../store/setup";
+import { setup as readSetup, changeSetup } from "../store/setup";
 import { DOCS } from "../store/store";
 import { ACP_HEADER, acpBinding, acpSession, acpToolMeta, acpToolsOff, theHarness, withRun } from "./turns";
 
@@ -16,28 +16,76 @@ import { ACP_HEADER, acpBinding, acpSession, acpToolMeta, acpToolsOff, theHarnes
 
 const agentOff = () => (readSetup().agent === false ? json({ ok: false, error: "agent is off" }, 404) : null);
 
+/** What the person added to the built-in coding agents, in the acp registry, as it was last set. */
+let customKey = "";
+async function syncCustomAgents(): Promise<void> {
+  const specs = readSetup().customAgents ?? [];
+  const key = JSON.stringify(specs);
+  if (key === customKey) return;
+  const { setCustomAgents } = await import("@platform/agent/acp/agents.ts");
+  setCustomAgents(specs);
+  customKey = key;
+}
+
+async function harness() {
+  await syncCustomAgents();
+  return theHarness();
+}
+
 type Asked = { request: Request };
 type OnDocument = Asked & { params: { id: string } & Record<string, string> };
 
-export const chat = async ({ request }: Asked) => agentOff() ?? (await theHarness()).routes.chat.POST(request);
+export const chat = async ({ request }: Asked) => agentOff() ?? (await harness()).routes.chat.POST(request);
 
-export const busy = async () => agentOff() ?? (await theHarness()).routes.busy.GET();
+export const busy = async () => agentOff() ?? (await harness()).routes.busy.GET();
 
 export const codingAgents = {
   GET: async () => {
     const off = agentOff();
     if (off) return off;
-    return json({ agents: await (await theHarness()).agentModels() });
+    return json({ agents: await (await harness()).agentModels() });
   },
 };
+
+type AgentBody = { do?: unknown; id?: unknown; name?: unknown; command?: unknown } | null;
+
+/** A command line as a program and its arguments: quoted words kept together. */
+const commandWords = (line: string): string[] => (line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
 
 export const setup = {
   GET: async ({ request }: Asked) => {
     const off = agentOff();
     if (off) return off;
-    await theHarness();
+    await harness();
     const { setupStatus } = await import("@platform/agent/acp/status.ts");
     return json({ agents: await setupStatus(new URL(request.url).searchParams.has("fresh")) });
+  },
+  POST: async ({ request }: Asked) => {
+    const off = agentOff();
+    if (off) return off;
+    const body = (await request.json().catch(() => null)) as AgentBody;
+    if (body?.do === "remove") {
+      if (typeof body.id !== "string") return json({ error: "remove expects the agent's id" }, 400);
+      changeSetup((s) => ({ ...s, customAgents: (s.customAgents ?? []).filter((a) => a.id !== body.id) }));
+    } else if (body?.do === "add") {
+      const words = typeof body.command === "string" ? commandWords(body.command.trim()) : [];
+      if (!words.length) return json({ error: "add expects a command line: the program and any arguments" }, 400);
+      const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : words[0]!.split(/[\\/]/).pop()!;
+      if (name.length > 60) return json({ error: "the name is too long" }, 400);
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "agent";
+      await syncCustomAgents();
+      const { AGENTS } = await import("@platform/agent/acp/agents.ts");
+      const now = readSetup();
+      const taken = new Set([...AGENTS.map((a) => a.id), ...(now.customAgents ?? []).map((a) => a.id)]);
+      let id = `custom-${slug}`;
+      for (let n = 2; taken.has(id); n += 1) id = `custom-${slug}-${n}`;
+      changeSetup((s) => ({ ...s, customAgents: [...(s.customAgents ?? []), { id, name, command: words[0]!, ...(words.length > 1 ? { args: words.slice(1) } : {}) }] }));
+    } else {
+      return json({ error: "do is add with a command line (and an optional name), or remove with an id" }, 400);
+    }
+    await syncCustomAgents();
+    const { setupStatus } = await import("@platform/agent/acp/status.ts");
+    return json({ agents: await setupStatus(true) });
   },
 };
 
@@ -65,30 +113,30 @@ export const speech = {
 export const speechReady = { POST: () => json(prepareSpeech(SPEECH_FOLDER)) };
 
 export const onDocument = {
-  conversation: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.conversation.GET(request, params.id) },
+  conversation: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.conversation.GET(request, params.id) },
   queue: {
-    POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.queue.POST(request, params.id),
-    DELETE: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.queue.DELETE(request, params.id),
+    POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.queue.POST(request, params.id),
+    DELETE: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.queue.DELETE(request, params.id),
   },
-  stream: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.stream.GET(request, params.id) },
-  stop: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.stop.POST(request, params.id) },
-  permission: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.permission.POST(request, params.id) },
-  question: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.question.POST(request, params.id) },
-  messages: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.messages.GET(request, params.id) },
-  media: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.media.GET(request, params.id, params.hash) },
-  turns: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.turns.GET(request, params.id) },
+  stream: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.stream.GET(request, params.id) },
+  stop: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.stop.POST(request, params.id) },
+  permission: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.permission.POST(request, params.id) },
+  question: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.question.POST(request, params.id) },
+  messages: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.messages.GET(request, params.id) },
+  media: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.media.GET(request, params.id, params.hash) },
+  turns: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.turns.GET(request, params.id) },
   conversations: {
-    GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.conversations.GET(request, params.id),
-    POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.conversations.POST(request, params.id),
+    GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.conversations.GET(request, params.id),
+    POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.conversations.POST(request, params.id),
   },
-  voiceStart: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.voiceStart.POST(request, params.id) },
-  voiceStream: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.voiceStream.GET(request, params.id) },
-  voiceStop: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await theHarness()).routes.voiceStop.POST(request, params.id) },
+  voiceStart: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.voiceStart.POST(request, params.id) },
+  voiceStream: { GET: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.voiceStream.GET(request, params.id) },
+  voiceStop: { POST: async ({ request, params }: OnDocument) => agentOff() ?? (await harness()).routes.voiceStop.POST(request, params.id) },
 };
 
 export async function sendAnswers({ doc, message, model, effort }: Answered): Promise<{ sent: boolean; error?: string }> {
   if (readSetup().agent === false) return { sent: false, error: "agent is off" };
-  const turn = await (await theHarness()).send({
+  const turn = await (await harness()).send({
     sessionId: doc.id,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),

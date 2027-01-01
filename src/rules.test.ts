@@ -54,7 +54,7 @@ describe("options", () => {
 });
 
 describe("names", () => {
-  const AGENTS = /Claude Code|claude-code|\bcodex\b|opencode|\bantigravity\b/i;
+  const AGENTS = /Claude Code|claude-code|\bcodex\b|opencode|\bantigravity\b|\bhermes\b/i;
   /** Where a coding agent is an integration of the app's own, and may be named. Elsewhere the code asks what is available. */
   const INTEGRATIONS = [/^src\/agent\/acp\//, /^packages\/agent\/acp\//, /^packages\/agent\/connect\.ts$/, /^packages\/agent\/resolve\.ts$/, /^packages\/chat\/mcpInvite\.ts$/];
   /** Where one is still named outside its integration. */
